@@ -232,28 +232,32 @@ jobs:
           cp dist/dev/manifest-amd64.json dist/dev/manifest.json
           (cd dist/dev && sha256sum * > checksums.txt)
 
-          # Remove legacy dev-latest and all superseded *-dev pre-releases/tags.
-          OLD_DEV_TAGS="$(gh release list --repo lightrlabs/lightr --limit 100 --json tagName,isPrerelease \
-            -q '.[] | select(.isPrerelease == true and (.tagName == "dev-latest" or (.tagName | test("^v[0-9]+\\.[0-9]+\\.[0-9]+-dev")))) | .tagName')"
-          for OLD_TAG in $OLD_DEV_TAGS; do
-            if [[ "$OLD_TAG" != "$DEV_TAG" ]]; then
-              gh release delete "$OLD_TAG" --repo lightrlabs/lightr --yes --cleanup-tag || true
-            fi
-          done
-
-          if [[ -n "$BASE_TAG" ]]; then
-            COMMIT_LOG="$(git log --no-merges --pretty='- %s (%h)' "${BASE_TAG}..HEAD" || true)"
-          else
-            COMMIT_LOG="$(git log --no-merges -n 50 --pretty='- %s (%h)' HEAD || true)"
+          # Keep all previous vX.Y.Z-dev releases intact for full history.
+          # Remove only the legacy dev-latest rolling tag if it ever exists.
+          if gh release view "dev-latest" --repo lightrlabs/lightr >/dev/null 2>&1; then
+            gh release delete "dev-latest" --repo lightrlabs/lightr --yes --cleanup-tag || true
           fi
-          NOTES="$(printf 'Rolling development pre-release built from `dev` at `%s` (version `%s`, channel `dev`). Production installs track only stable `light` releases.\n\n### Commits\n%s\n' "$SHORT_SHA" "$DEV_VER" "${COMMIT_LOG:-No commit summary available.}")"
+
+          # Find previous dev or stable tag (excluding current DEV_TAG) so notes cover only this release's changes.
+          PREV_TAG="$(git tag --list 'v*' --sort=-creatordate | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+(-dev)?$' | grep -vxF "$DEV_TAG" | head -n1 || true)"
+          if [[ -z "$PREV_TAG" ]]; then
+            PREV_TAG="${BASE_TAG:-}"
+          fi
+
+          bash .github/actions/release-notes/generate.sh \
+            --channel dev \
+            --version "$VER" \
+            --tag "$DEV_TAG" \
+            --prev-tag "$PREV_TAG" \
+            --sha "$FULL_SHA" \
+            --out dist/dev/notes.md
 
           if gh release view "$DEV_TAG" --repo lightrlabs/lightr >/dev/null 2>&1; then
             gh release upload "$DEV_TAG" dist/dev/* --repo lightrlabs/lightr --clobber
             gh release edit "$DEV_TAG" --repo lightrlabs/lightr \
               --target "$FULL_SHA" \
               --title "dev ${VER}" \
-              --notes "$NOTES" \
+              --notes-file dist/dev/notes.md \
               --prerelease \
               --latest=false
           else
@@ -261,7 +265,7 @@ jobs:
               --repo lightrlabs/lightr \
               --target "$FULL_SHA" \
               --title "dev ${VER}" \
-              --notes "$NOTES" \
+              --notes-file dist/dev/notes.md \
               --prerelease \
               --latest=false
           fi
