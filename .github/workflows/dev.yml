@@ -13,8 +13,8 @@ permissions:
   contents: write
 
 jobs:
-  check:
-    if: github.repository == 'lightrlabs/lightr' && !contains(github.event.head_commit.message, '[skip ci]')
+  verify:
+    if: github.repository == 'lightrlabs/lightr'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -22,103 +22,49 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Auto-version and sync dev branch
-        id: devver
-        env:
-          EVENT_NAME: ${{ github.event_name }}
+      - name: Check exact VERSION parity
+        id: ver
         run: |
-          python3 - <<'PY'
-          import os, re, subprocess
-          from pathlib import Path
-
-          def sh(cmd):
-              return subprocess.check_output(cmd, text=True).strip()
-
-          cur = Path("VERSION").read_text(encoding="utf-8").strip().lstrip("v")
-          m = re.match(r"^(\d+)\.(\d+)\.(\d+)$", cur)
-          if not m:
-              raise SystemExit(f"Invalid VERSION: {cur}")
-          maj, min_, pat = map(int, m.groups())
-
-          event = os.environ.get("EVENT_NAME", "")
-          if event == "push":
-              try:
-                  prev_ver = sh(["git", "show", "HEAD~1:VERSION"]).lstrip("v")
-                  changed = sh(["git", "diff", "--name-only", "HEAD~1", "HEAD"]).splitlines()
-                  already_bumped = (prev_ver != cur)
-              except Exception:
-                  changed = []
-                  already_bumped = True
-
-              if not already_bumped and changed:
-                  eng = any(p.startswith("engine/") for p in changed)
-                  pan = any(p.startswith("panel/") for p in changed)
-                  msg = sh(["git", "log", "-1", "--pretty=%s"])
-                  if eng and pan and ("[major]" in msg or "!:" in msg):
-                      maj, min_, pat = maj + 1, 0, 0
-                  elif (eng or pan) and ("[minor]" in msg or "feat" in msg.lower()):
-                      min_, pat = min_ + 1, 0
-                  else:
-                      pat += 1
-
-          ver = f"{maj}.{min_}.{pat}"
-          for vp in ["VERSION", "engine/VERSION", "panel/VERSION"]:
-              p = Path(vp)
-              if p.parent.exists():
-                  p.write_text(ver + "\n", encoding="utf-8")
-
-          # Refresh README version line and live tracked tree
-          files = sh(["git", "ls-files"]).splitlines()
-          tree = {}
-          for f in files:
-              node = tree
-              for part in f.split("/"):
-                  node = node.setdefault(part, {})
-
-          def render(node, prefix="", depth=0):
-              items = sorted(node.items(), key=lambda kv: (len(kv[1]) == 0, kv[0]))
-              out = []
-              for i, (name, children) in enumerate(items):
-                  last = i == len(items) - 1
-                  conn = "└── " if last else "├── "
-                  suf = "/" if children else ""
-                  out.append(f"{prefix}{conn}{name}{suf}")
-                  if children and depth < 1:
-                      ext = "    " if last else "│   "
-                      out.extend(render(children, prefix + ext, depth + 1))
-              return out
-
-          tree_block = "<!-- LIGHTR:TREE:START -->\n```text\n" + "\n".join(render(tree)) + "\n```\n<!-- LIGHTR:TREE:END -->"
-          ver_block = (
-              "<!-- LIGHTR:VERSION:START -->\n"
-              f"**Version:** `{ver}` · **Release branch:** `light` · **Development branch:** `dev` · **Schema:** 38 tables (SQLite WAL)\n"
-              "<!-- LIGHTR:VERSION:END -->"
-          )
-
-          readme = Path("README.md")
-          if readme.exists():
-              txt = readme.read_text(encoding="utf-8")
-              txt = re.sub(r"<!-- LIGHTR:VERSION:START -->.*?<!-- LIGHTR:VERSION:END -->", ver_block, txt, flags=re.S)
-              txt = re.sub(r"<!-- LIGHTR:TREE:START -->.*?<!-- LIGHTR:TREE:END -->", tree_block, txt, flags=re.S)
-              readme.write_text(txt, encoding="utf-8")
-
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as gh:
-              gh.write(f"version={ver}\n")
-          print(f"dev version: {ver}")
-          PY
-
-      - name: Commit auto-bumped dev version back to dev
-        if: github.event_name == 'push'
-        env:
-          VER: ${{ steps.devver.outputs.version }}
-        run: |
-          git config user.name "lightr-bot"
-          git config user.email "bot@lightrlabs.invalid"
-          git add VERSION engine/VERSION panel/VERSION README.md
-          if ! git diff --cached --quiet; then
-            git commit -m "chore(dev): bump version to ${VER} [skip ci]"
-            git push origin dev
+          set -euo pipefail
+          ROOT_VER="$(tr -d '[:space:]' < VERSION)"
+          ENG_VER="$(tr -d '[:space:]' < engine/VERSION)"
+          PAN_VER="$(tr -d '[:space:]' < panel/VERSION)"
+          if [[ ! "$ROOT_VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "ERROR: root VERSION '${ROOT_VER}' is not valid MAJOR.MINOR.PATCH" >&2
+            exit 1
           fi
+          if [[ "$ROOT_VER" != "$ENG_VER" || "$ROOT_VER" != "$PAN_VER" ]]; then
+            echo "ERROR: VERSION mismatch (root=${ROOT_VER}, engine=${ENG_VER}, panel=${PAN_VER})" >&2
+            exit 1
+          fi
+          echo "base=${ROOT_VER}" >> "$GITHUB_OUTPUT"
+          echo "VERSION parity OK: ${ROOT_VER}"
+
+      - name: Release-readiness gate for PRs targeting light
+        if: github.event_name == 'pull_request' && github.base_ref == 'light'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin "$BASE_REF"
+          CHANGED="$(git diff --name-only "origin/${BASE_REF}...HEAD" | grep -E '^(engine|panel)/' | grep -vE '(VERSION|\.md)$' || true)"
+          if [[ -z "$CHANGED" ]]; then
+            echo "No significant engine/panel code changes; release gate passed."
+            exit 0
+          fi
+          HEAD_VER="$(tr -d '[:space:]' < VERSION)"
+          if git show "origin/${BASE_REF}:VERSION" >/dev/null 2>&1; then
+            BASE_VER="$(git show "origin/${BASE_REF}:VERSION" | tr -d '[:space:]')"
+            if [[ "$HEAD_VER" == "$BASE_VER" ]]; then
+              echo "ERROR: significant changes under engine/panel require bumping VERSION (currently ${BASE_VER})." >&2
+              exit 1
+            fi
+          fi
+          if ! grep -qE "^## v?${HEAD_VER}(\s|$)" docs/engine/changelog.md; then
+            echo "ERROR: missing documented release entry '## ${HEAD_VER}' in docs/engine/changelog.md." >&2
+            exit 1
+          fi
+          echo "Release-readiness gate OK for ${HEAD_VER}."
 
       - name: Configure Go toolchain
         uses: actions/setup-go@v5
@@ -126,11 +72,48 @@ jobs:
           go-version-file: engine/go.mod
           cache-dependency-path: engine/go.sum
 
-      - name: Vet, test, and verify static dev build
+      - name: Run vet and race test suite
         working-directory: engine
-        env:
-          DEV_VERSION: ${{ steps.devver.outputs.version }}
         run: |
           go vet ./...
           go test -race -timeout 150s ./tests/...
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w -X main.Version=${DEV_VERSION}" -o /tmp/lightr-dev ./cmd
+
+      - name: Build and publish dev pre-release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BASE_VER: ${{ steps.ver.outputs.base }}
+        run: |
+          set -euo pipefail
+          SHORT_SHA="$(printf '%s' "${GITHUB_SHA}" | cut -c1-7)"
+          DEV_VER="${BASE_VER}-dev.${GITHUB_RUN_NUMBER}.${SHORT_SHA}"
+          mkdir -p dist/dev
+          for ARCH in amd64 arm64; do
+            (
+              cd engine
+              CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build \
+                -trimpath -buildvcs=false \
+                -ldflags="-s -w -X main.Version=${DEV_VER}" \
+                -o "../dist/dev/lightr-linux-${ARCH}" ./cmd
+            )
+          done
+          (cd dist/dev && sha256sum lightr-linux-* > checksums.txt)
+
+          TAG="dev-latest"
+          NOTES="Automatic pre-release built from \`dev\` at \`${SHORT_SHA}\` (version \`${DEV_VER}\`). Not for production installs; pull stable releases from \`light\`."
+          if gh release view "$TAG" --repo lightrlabs/lightr >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/dev/* --repo lightrlabs/lightr --clobber
+            gh release edit "$TAG" --repo lightrlabs/lightr \
+              --title "dev ${DEV_VER}" \
+              --notes "$NOTES" \
+              --prerelease \
+              --latest=false
+          else
+            gh release create "$TAG" dist/dev/* \
+              --repo lightrlabs/lightr \
+              --target dev \
+              --title "dev ${DEV_VER}" \
+              --notes "$NOTES" \
+              --prerelease \
+              --latest=false
+          fi
