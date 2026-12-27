@@ -3,7 +3,7 @@
 A self-hosted Linux deployment engine compiled into a single static binary. Zero CGo, zero external databases, zero runtime bloat.
 
 <!-- LIGHTR:VERSION:START -->
-**Version:** `0.1.1` · **Release branch:** `light` · **Development branch:** `dev` · **Schema:** 38 tables (SQLite WAL)
+**Version:** `0.1.2` · **Release branch:** `light` · **Development branch:** `dev` · **Schema:** 38 tables (SQLite WAL)
 <!-- LIGHTR:VERSION:END -->
 
 ---
