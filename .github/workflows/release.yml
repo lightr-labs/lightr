@@ -162,7 +162,4 @@ jobs:
             --prerelease=false \
             --latest \
             --notes-file dist/release/notes.md
-          # Keep all previous vX.Y.Z-dev releases for history; remove only legacy dev-latest if present.
-          if gh release view "dev-latest" --repo lightrlabs/lightr >/dev/null 2>&1; then
-            gh release delete "dev-latest" --repo lightrlabs/lightr --yes --cleanup-tag || true
-          fi
+          # Preserve all existing releases and tags — never delete any version history.

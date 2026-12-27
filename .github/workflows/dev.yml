@@ -232,11 +232,7 @@ jobs:
           cp dist/dev/manifest-amd64.json dist/dev/manifest.json
           (cd dist/dev && sha256sum * > checksums.txt)
 
-          # Keep all previous vX.Y.Z-dev releases intact for full history.
-          # Remove only the legacy dev-latest rolling tag if it ever exists.
-          if gh release view "dev-latest" --repo lightrlabs/lightr >/dev/null 2>&1; then
-            gh release delete "dev-latest" --repo lightrlabs/lightr --yes --cleanup-tag || true
-          fi
+          # Preserve all existing releases and tags — never delete any version history.
 
           # Find previous dev or stable tag (excluding current DEV_TAG) so notes cover only this release's changes.
           PREV_TAG="$(git tag --list 'v*' --sort=-creatordate | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+(-dev)?$' | grep -vxF "$DEV_TAG" | head -n1 || true)"
