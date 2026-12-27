@@ -18,7 +18,7 @@ export interface NavItem {
 }
 
 export const NAV_ITEMS: readonly NavItem[] = [
-  { label: "Overview", href: "/", icon: DashboardSquare01Icon },
+  { label: "Overview", href: "/overview", icon: DashboardSquare01Icon },
   { label: "Workloads", href: "/workloads", icon: Layers01Icon },
   { label: "Databases", href: "/databases", icon: Database01Icon },
   { label: "Domains & TLS", href: "/domains", icon: Globe02Icon },

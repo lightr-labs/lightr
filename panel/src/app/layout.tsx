@@ -5,7 +5,7 @@ import type { ReactNode } from "react";
 import { Providers } from "@/components/providers";
 import { AppShell } from "@/components/shell/shell";
 import { BRAND_ASSETS, BRAND_NAME } from "@/lib/brand";
-import { getEngineStatus } from "@/lib/status";
+import { getSessionSnapshot } from "@/lib/session";
 import { getPanelVersion } from "@/lib/version";
 
 import "./globals.css";
@@ -41,8 +41,8 @@ export default async function RootLayout({
 }: {
   children: ReactNode;
 }) {
-  const [status, panelVersion] = await Promise.all([
-    getEngineStatus(),
+  const [snapshot, panelVersion] = await Promise.all([
+    getSessionSnapshot(),
     Promise.resolve(getPanelVersion()),
   ]);
 
@@ -54,7 +54,11 @@ export default async function RootLayout({
     >
       <body className="font-sans">
         <Providers>
-          <AppShell panelVersion={panelVersion} initialStatus={status}>
+          <AppShell
+            panelVersion={panelVersion}
+            initialStatus={snapshot.status}
+            user={snapshot.user}
+          >
             {children}
           </AppShell>
         </Providers>

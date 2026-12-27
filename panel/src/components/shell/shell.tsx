@@ -1,14 +1,16 @@
 "use client";
 
 import {
+  Logout01Icon,
   Menu01Icon,
   Moon02Icon,
+  PlugSocketIcon,
   Search01Icon,
   SidebarLeftIcon,
   Sun03Icon,
+  UserCircleIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useQuery } from "@tanstack/react-query";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useTheme } from "next-themes";
@@ -19,10 +21,11 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
+import { toast } from "sonner";
 
 import { BrandMark } from "@/components/shell/brand";
-import { NAV_ITEMS } from "@/components/shell/nav";
 import { StatusDot, getStatusLabel } from "@/components/shell/dot";
+import { NAV_ITEMS } from "@/components/shell/nav";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -35,6 +38,15 @@ import {
   CommandSeparator,
   CommandShortcut,
 } from "@/components/ui/command";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/menu";
 import { Separator } from "@/components/ui/separator";
 import {
   Sheet,
@@ -49,16 +61,23 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { useEngineStatus, useLogout } from "@/lib/api/endpoints";
+import { errorMessage } from "@/lib/api/errors";
+import type { components } from "@/lib/api/schema";
 import { BRAND_NAME } from "@/lib/brand";
 import type { EngineStatus } from "@/lib/status";
 import { cn } from "@/lib/utils";
+
+type Principal = components["schemas"]["PrincipalDTO"];
 
 interface AppShellProps {
   children: ReactNode;
   panelVersion: string;
   initialStatus: EngineStatus;
+  user: Principal | null;
 }
 
+const STANDALONE_PATHS = new Set(["/login", "/setup", "/connect", "/callback"]);
 const emptySubscribe = () => () => {};
 
 function useMounted() {
@@ -82,13 +101,15 @@ function SidebarNav({
     <nav className="flex flex-col gap-0.5 px-2 py-2.5" aria-label="Primary">
       {NAV_ITEMS.map((item) => {
         const active =
-          item.href === "/" ? pathname === "/" : pathname.startsWith(item.href);
+          item.href === "/overview"
+            ? pathname === "/" || pathname === "/overview"
+            : pathname.startsWith(item.href);
 
         const linkEl = (
           <Link
             key={item.href}
             href={item.href}
-            prefetch={item.href === "/"}
+            prefetch={item.href === "/overview"}
             onClick={onNavigate}
             className={cn(
               "flex h-9 items-center gap-2.5 rounded-md px-2.5 text-[13px] font-medium transition-colors duration-150 ease-[var(--ease-out-ui)] active:scale-[0.98] motion-reduce:transform-none",
@@ -126,33 +147,28 @@ export function AppShell({
   children,
   panelVersion,
   initialStatus,
+  user,
 }: AppShellProps) {
   const pathname = usePathname();
   const router = useRouter();
   const { resolvedTheme, setTheme } = useTheme();
   const mounted = useMounted();
+  const logout = useLogout();
 
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
 
-  const { data: status = initialStatus } = useQuery<EngineStatus>({
-    queryKey: ["engine-status"],
-    queryFn: async () => {
-      const res = await fetch("/api/status", { cache: "no-store" });
-      if (!res.ok) throw new Error("status check failed");
-      return (await res.json()) as EngineStatus;
-    },
-    initialData: initialStatus,
-    refetchInterval: 30_000,
-    staleTime: 15_000,
-  });
+  const isStandalone = STANDALONE_PATHS.has(pathname);
+
+  const { data: status = initialStatus } = useEngineStatus(initialStatus);
 
   const toggleTheme = useCallback(() => {
     setTheme(resolvedTheme === "dark" ? "light" : "dark");
   }, [resolvedTheme, setTheme]);
 
   useEffect(() => {
+    if (isStandalone) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
@@ -161,7 +177,22 @@ export function AppShell({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [isStandalone]);
+
+  if (isStandalone) {
+    return <>{children}</>;
+  }
+
+  const handleLogout = async () => {
+    try {
+      await logout.mutateAsync();
+      toast.success("Signed out.");
+      router.replace("/login");
+      router.refresh();
+    } catch (err) {
+      toast.error(errorMessage(err, "Failed to sign out."));
+    }
+  };
 
   const statusLabel = getStatusLabel(status.state);
 
@@ -181,7 +212,7 @@ export function AppShell({
           )}
         >
           <Link
-            href="/"
+            href="/overview"
             className="flex items-center transition-opacity hover:opacity-80"
             aria-label={BRAND_NAME}
           >
@@ -194,9 +225,10 @@ export function AppShell({
         </div>
 
         <Separator className="bg-sidebar-border" />
-        <div
+        <Link
+          href="/connect"
           className={cn(
-            "flex flex-col gap-1 px-3 py-2.5 text-xs text-muted-foreground",
+            "flex flex-col gap-1 px-3 py-2.5 text-xs text-muted-foreground transition-colors hover:bg-sidebar-accent/50",
             collapsed && "items-center px-0",
           )}
         >
@@ -225,7 +257,7 @@ export function AppShell({
               </div>
             </>
           )}
-        </div>
+        </Link>
       </aside>
 
       {/* Main area */}
@@ -290,18 +322,20 @@ export function AppShell({
             {/* Live engine connection status pill */}
             <Tooltip>
               <TooltipTrigger asChild>
-                <Badge
-                  variant="outline"
-                  className="h-7 gap-2 px-2.5 text-xs font-normal"
-                >
-                  <StatusDot state={status.state} />
-                  <span>{statusLabel}</span>
-                  {status.engineHost && (
-                    <span className="hidden font-mono text-[11px] text-muted-foreground sm:inline">
-                      {status.engineHost}
-                    </span>
-                  )}
-                </Badge>
+                <Link href="/connect">
+                  <Badge
+                    variant="outline"
+                    className="h-7 gap-2 px-2.5 text-xs font-normal transition-colors hover:bg-accent"
+                  >
+                    <StatusDot state={status.state} />
+                    <span>{statusLabel}</span>
+                    {status.engineHost && (
+                      <span className="hidden font-mono text-[11px] text-muted-foreground sm:inline">
+                        {status.engineHost}
+                      </span>
+                    )}
+                  </Badge>
+                </Link>
               </TooltipTrigger>
               <TooltipContent side="bottom">
                 {status.reason ?? `Authenticated to ${status.engineHost ?? "engine"}`}
@@ -342,20 +376,70 @@ export function AppShell({
               onClick={toggleTheme}
               aria-label="Toggle theme"
             >
-              {mounted && resolvedTheme === "dark" ? (
-                <HugeiconsIcon
-                  icon={Sun03Icon}
-                  className="size-4"
-                  strokeWidth={1.75}
-                />
-              ) : (
-                <HugeiconsIcon
-                  icon={Moon02Icon}
-                  className="size-4"
-                  strokeWidth={1.75}
-                />
-              )}
+              <HugeiconsIcon
+                icon={mounted && resolvedTheme === "dark" ? Sun03Icon : Moon02Icon}
+                className="size-4"
+                strokeWidth={1.75}
+              />
             </Button>
+
+            {/* Account menu */}
+            {user && (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="size-8 active:scale-[0.97] motion-reduce:transform-none"
+                    aria-label="Account menu"
+                  >
+                    <HugeiconsIcon
+                      icon={UserCircleIcon}
+                      className="size-4"
+                      strokeWidth={1.75}
+                    />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-52">
+                  <DropdownMenuLabel className="flex flex-col gap-0.5 font-normal">
+                    <span className="truncate text-xs font-medium text-foreground">
+                      {user.name || user.username || user.role}
+                    </span>
+                    {user.email && (
+                      <span className="truncate text-[11px] text-muted-foreground">
+                        {user.email}
+                      </span>
+                    )}
+                  </DropdownMenuLabel>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuGroup>
+                    <DropdownMenuItem asChild>
+                      <Link href="/connect">
+                        <HugeiconsIcon
+                          icon={PlugSocketIcon}
+                          className="size-4"
+                          strokeWidth={1.75}
+                        />
+                        Engine connection
+                      </Link>
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      variant="destructive"
+                      onSelect={() => {
+                        void handleLogout();
+                      }}
+                    >
+                      <HugeiconsIcon
+                        icon={Logout01Icon}
+                        className="size-4"
+                        strokeWidth={1.75}
+                      />
+                      Sign out
+                    </DropdownMenuItem>
+                  </DropdownMenuGroup>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
           </div>
         </header>
 
@@ -390,6 +474,20 @@ export function AppShell({
                 <span>{item.label}</span>
               </CommandItem>
             ))}
+            <CommandItem
+              value="Engine connection"
+              onSelect={() => {
+                setCmdOpen(false);
+                router.push("/connect");
+              }}
+            >
+              <HugeiconsIcon
+                icon={PlugSocketIcon}
+                className="size-4"
+                strokeWidth={1.75}
+              />
+              <span>Engine connection</span>
+            </CommandItem>
           </CommandGroup>
           <CommandSeparator />
           <CommandGroup heading="Preferences">
@@ -410,6 +508,22 @@ export function AppShell({
                 {mounted && resolvedTheme === "dark" ? "Light" : "Dark"}
               </CommandShortcut>
             </CommandItem>
+            {user && (
+              <CommandItem
+                value="Sign out"
+                onSelect={() => {
+                  setCmdOpen(false);
+                  void handleLogout();
+                }}
+              >
+                <HugeiconsIcon
+                  icon={Logout01Icon}
+                  className="size-4"
+                  strokeWidth={1.75}
+                />
+                <span>Sign out</span>
+              </CommandItem>
+            )}
           </CommandGroup>
         </CommandList>
       </CommandDialog>

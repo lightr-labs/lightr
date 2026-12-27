@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 
 import { getServerEnv } from "@/lib/env";
+import { SESSION_COOKIE } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
 
@@ -16,6 +17,19 @@ const HOP_BY_HOP_HEADERS = new Set([
   "host",
   "content-length",
 ]);
+
+function isPublicAuthPath(joined: string): boolean {
+  return (
+    joined === "healthz" ||
+    joined === "v1/auth/status" ||
+    joined === "v1/auth/capabilities" ||
+    joined === "v1/auth/setup" ||
+    joined === "v1/auth/login" ||
+    joined === "v1/auth/passkey/login/options" ||
+    joined === "v1/auth/passkey/login/verify" ||
+    /^v1\/auth\/oauth\/[a-z]+\/(start|callback)$/.test(joined)
+  );
+}
 
 function isSafePath(segments: string[]): boolean {
   if (segments.length === 0) return false;
@@ -48,7 +62,7 @@ async function forward(
   context: { params: Promise<{ path: string[] }> },
 ): Promise<NextResponse> {
   const { env, issues } = getServerEnv();
-  if (issues.length > 0 || !env.API_URL || !env.API_KEY) {
+  if (issues.length > 0 || !env.API_URL) {
     return NextResponse.json(
       { error: "Engine proxy is not configured on the server." },
       { status: 503 },
@@ -70,6 +84,17 @@ async function forward(
     );
   }
 
+  const joined = path.join("/");
+  const publicRoute = isPublicAuthPath(joined);
+  const sessionToken = request.cookies.get(SESSION_COOKIE)?.value?.trim() || "";
+
+  if (!publicRoute && !sessionToken && !env.API_KEY) {
+    return NextResponse.json(
+      { error: "Engine API credentials are not configured." },
+      { status: 503 },
+    );
+  }
+
   const target = new URL(
     `${env.API_URL}/${path.map(encodeURIComponent).join("/")}`,
   );
@@ -82,7 +107,12 @@ async function forward(
       headers.set(key, value);
     }
   });
-  headers.set("Authorization", `Bearer ${env.API_KEY}`);
+
+  if (sessionToken && !publicRoute) {
+    headers.set("Authorization", `Bearer ${sessionToken}`);
+  } else if (!publicRoute && env.API_KEY) {
+    headers.set("Authorization", `Bearer ${env.API_KEY}`);
+  }
 
   const hasBody =
     request.method !== "GET" &&

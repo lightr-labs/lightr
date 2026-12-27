@@ -3,28 +3,34 @@ import { getServerEnv } from "@/lib/env";
 import type { paths } from "./schema";
 
 /**
- * Browser-safe API client targeting the local server-side BFF proxy.
- * Never receives or transmits API_KEY in client JavaScript.
+ * Browser-safe typed client routed strictly through /api/engine.
+ * API_KEY is never present in client JavaScript or browser requests.
  */
+export const engineClient = createClient<paths>({
+  baseUrl: "/api/engine",
+  credentials: "same-origin",
+});
+
 export function createBrowserEngineClient() {
-  return createClient<paths>({
-    baseUrl: "/api/engine",
-    credentials: "same-origin",
-  });
+  return engineClient;
 }
 
 /**
- * Server-only authenticated client forwarding API_KEY directly to the engine.
+ * Server-only authenticated client forwarding API_KEY directly to API_URL.
  */
-export function createServerEngineClient() {
+export function createServerEngineClient(bearerToken?: string) {
   const { env, issues } = getServerEnv();
-  if (issues.length > 0 || !env.API_URL || !env.API_KEY) {
-    throw new Error("Server engine credentials (API_URL, API_KEY) are not configured.");
+  if (issues.length > 0 || !env.API_URL) {
+    throw new Error("Server engine API_URL is not configured.");
+  }
+  const token = bearerToken || env.API_KEY;
+  if (!token) {
+    throw new Error("Server engine credentials (API_KEY) are not configured.");
   }
   return createClient<paths>({
     baseUrl: env.API_URL,
     headers: {
-      Authorization: `Bearer ${env.API_KEY}`,
+      Authorization: `Bearer ${token}`,
     },
   });
 }
