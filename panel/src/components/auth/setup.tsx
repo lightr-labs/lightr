@@ -23,7 +23,6 @@ import {
 import {
   Form,
   FormControl,
-  FormDescription,
   FormField,
   FormItem,
   FormLabel,
@@ -91,7 +90,7 @@ export function SetupView({ panelVersion, initialized }: SetupViewProps) {
       <AuthFrame
         panelVersion={panelVersion}
         title="Setup locked"
-        description="First-run onboarding is already complete on this engine."
+        description="Instance initialized"
         footer={
           <Link href="/connect" className="hover:text-foreground hover:underline">
             Engine status
@@ -106,10 +105,10 @@ export function SetupView({ panelVersion, initialized }: SetupViewProps) {
                 className="size-4 text-muted-foreground"
                 strokeWidth={1.75}
               />
-              Public signup is permanently closed
+              Signup closed
             </CardTitle>
             <CardDescription>
-              This instance already has an owner account. Sign in with an existing credential or invite link.
+              Owner exists.
             </CardDescription>
           </CardHeader>
           <CardFooter>
@@ -141,11 +140,11 @@ export function SetupView({ panelVersion, initialized }: SetupViewProps) {
   return (
     <AuthFrame
       panelVersion={panelVersion}
-      title="First-run setup"
-      description="Create the owner account, organization, and initial project in one atomic step."
+      title="Setup"
+      description="Owner · Org · Project"
       footer={
         <>
-          <span>Public signup closes permanently afterward.</span>
+          <span className="font-mono">atomic</span>
           <Link href="/connect" className="hover:text-foreground hover:underline">
             Engine status
           </Link>
@@ -220,14 +219,11 @@ export function SetupView({ panelVersion, initialized }: SetupViewProps) {
                     <FormControl>
                       <Input
                         type="password"
-                        placeholder="Minimum 12 characters"
+                        placeholder="12+ chars"
                         autoComplete="new-password"
                         {...field}
                       />
                     </FormControl>
-                    <FormDescription className="text-xs">
-                      Hashed on the engine with Argon2id.
-                    </FormDescription>
                     <FormMessage />
                   </FormItem>
                 )}

@@ -29,7 +29,6 @@ import {
 import {
   Form,
   FormControl,
-  FormDescription,
   FormField,
   FormItem,
   FormLabel,
@@ -132,10 +131,10 @@ export function PairView({
     <AuthFrame
       panelVersion={panelVersion}
       title="Engine connection"
-      description="Inspect server environment variables and verify connectivity with your lightr engine."
+      description="PANEL_URL · API_URL · API_KEY"
       footer={
         <>
-          <span>Credentials stay strictly server-side.</span>
+          <span className="font-mono">server-only</span>
           {nextHref && (
             <Link href={nextHref} className="font-medium text-foreground hover:underline">
               {nextLabel}
@@ -201,7 +200,7 @@ export function PairView({
                 name="apiUrl"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel className="text-xs">Probe endpoint (optional)</FormLabel>
+                    <FormLabel className="text-xs">Probe URL</FormLabel>
                     <FormControl>
                       <Input
                         placeholder="https://api.example.com"
@@ -209,9 +208,6 @@ export function PairView({
                         {...field}
                       />
                     </FormControl>
-                    <FormDescription className="text-xs">
-                      Leave empty to test the configured server API_URL with API_KEY.
-                    </FormDescription>
                     <FormMessage />
                   </FormItem>
                 )}
@@ -298,9 +294,8 @@ export function PairView({
           )}
         </CardContent>
 
-        <CardFooter className="border-t pt-3 text-xs text-muted-foreground">
-          Update <code className="mx-1 font-mono">.env</code> or{" "}
-          <code className="mx-1 font-mono">.env.local</code> on the panel host to change credentials.
+        <CardFooter className="border-t pt-3 font-mono text-[11px] text-muted-foreground">
+          .env / .env.local
         </CardFooter>
       </Card>
     </AuthFrame>

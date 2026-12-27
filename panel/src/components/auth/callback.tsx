@@ -55,12 +55,8 @@ export function CallbackView({ panelVersion }: { panelVersion: string }) {
   return (
     <AuthFrame
       panelVersion={panelVersion}
-      title={error ? "Sign-in failed" : "Completing sign-in"}
-      description={
-        error
-          ? "The identity provider callback could not be verified."
-          : "Verifying session with your lightr engine."
-      }
+      title={error ? "Sign-in failed" : "Verifying"}
+      description={error ? "Callback rejected" : "Checking session"}
     >
       <Card>
         <CardContent className="flex items-center gap-3 py-6 text-sm text-muted-foreground">

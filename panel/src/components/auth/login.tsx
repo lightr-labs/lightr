@@ -153,8 +153,8 @@ export function LoginView({ panelVersion, capabilities }: LoginViewProps) {
     return (
       <AuthFrame
         panelVersion={panelVersion}
-        title="Two-factor verification"
-        description="Confirm your identity with a 6-digit authenticator code or recovery code."
+        title="Two-factor"
+        description="6-digit OTP or recovery code"
         footer={
           <button
             type="button"
@@ -254,13 +254,13 @@ export function LoginView({ panelVersion, capabilities }: LoginViewProps) {
     <AuthFrame
       panelVersion={panelVersion}
       title="Sign in"
-      description="Authenticate to manage your connected lightr engine."
+      description="Control plane access"
       footer={
         <>
           <Link href="/connect" className="hover:text-foreground hover:underline">
             Engine status
           </Link>
-          <span>Private instance</span>
+          <span className="font-mono">private</span>
         </>
       }
     >
