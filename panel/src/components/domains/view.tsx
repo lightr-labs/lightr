@@ -169,7 +169,7 @@ export function DomainsView({ initialTab = "domains" }: { initialTab?: "domains"
 
         <TabsContent value="domains" className="flex flex-col gap-4 pt-4">
           <Select value={filterSvc} onValueChange={setFilterSvc}>
-            <SelectTrigger className="h-8 w-[220px] text-xs">
+            <SelectTrigger className="h-8 w-full text-xs sm:w-[220px]">
               <SelectValue placeholder="All services" />
             </SelectTrigger>
             <SelectContent>

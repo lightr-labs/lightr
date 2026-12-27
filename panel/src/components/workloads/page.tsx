@@ -1,13 +1,20 @@
 "use client";
 
 import {
+  Activity01Icon,
   ArrowLeft01Icon,
+  CommandLineIcon,
   Copy01Icon,
+  EyeIcon,
   Globe02Icon,
-  Link01Icon,
+  Home03Icon,
+  Key01Icon,
   PlayIcon,
   RefreshIcon,
   Rocket01Icon,
+  ScrollIcon,
+  Settings02Icon,
+  Shield01Icon,
   StopIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -16,6 +23,7 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
 
+import { HttpAccessPanel } from "@/components/domains/access";
 import { AttachDomains } from "@/components/domains/attach";
 import { LogsPanel } from "@/components/live/logs";
 import { TerminalPanel } from "@/components/live/terminal";
@@ -23,6 +31,8 @@ import { FadeIn } from "@/components/motion/motion";
 import { StateBadge } from "@/components/shared/badge";
 import { ConfirmDialog } from "@/components/shared/confirm";
 import { EnvEditor } from "@/components/shared/envs";
+import { RuntimeMark } from "@/components/shared/marks";
+import { ResourceMetrics } from "@/components/shared/metrics";
 import { MountsEditor } from "@/components/shared/mounts";
 import { useOrgContext } from "@/components/shell/context";
 import { Button } from "@/components/ui/button";
@@ -48,19 +58,21 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { WorkloadPreview } from "@/components/workloads/preview";
 import { errorMessage } from "@/lib/api/errors";
-import { useUpdateServiceLimits } from "@/lib/api/platform";
+import { useCancelJob, useMounts, useUpdateServiceLimits } from "@/lib/api/platform";
 import {
   useActivateBuild,
-  useAssignMagicDomain,
   useBuilds,
   useDeleteService,
   useDeployService,
   useDetectService,
   useDomainsWithTarget,
-  useRotateHook,
+  useEnvs,
+  useRules,
   useService,
   useServiceAction,
+  useServiceJobs,
 } from "@/lib/api/workloads";
 import { BUILD_ENGINES } from "@/lib/learning";
 
@@ -69,18 +81,20 @@ export function WorkloadPage({ id }: { id: string }) {
   const { href } = useOrgContext();
   const { data: service, isLoading, error } = useService(id);
   const { data: buildData } = useBuilds(id);
+  const { data: serviceJobs = [] } = useServiceJobs(id);
   const { data: domainMeta } = useDomainsWithTarget(id);
+  const { data: envs = [] } = useEnvs(id);
+  const { data: mounts = [] } = useMounts(id);
+  const { data: rules = [] } = useRules();
   const action = useServiceAction();
   const deploy = useDeployService();
+  const cancelJob = useCancelJob();
   const detect = useDetectService();
-  const magic = useAssignMagicDomain();
-  const rotateHook = useRotateHook();
   const activate = useActivateBuild(id);
   const update = useUpdateServiceLimits();
   const del = useDeleteService();
 
   const [tab, setTab] = useState("overview");
-  const [hookToken, setHookToken] = useState<string | null>(null);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [draftName, setDraftName] = useState("");
   const [draftEnv, setDraftEnv] = useState("");
@@ -88,14 +102,12 @@ export function WorkloadPage({ id }: { id: string }) {
   const [draftPort, setDraftPort] = useState("");
   const [draftAutoPort, setDraftAutoPort] = useState<boolean | null>(null);
   const [draftRestart, setDraftRestart] = useState("");
-  const [draftMem, setDraftMem] = useState("");
-  const [draftCpu, setDraftCpu] = useState("");
-  const [draftPids, setDraftPids] = useState("");
 
   if (isLoading) {
     return (
       <div className="flex flex-col gap-4">
         <Skeleton className="h-10 w-64" />
+        <Skeleton className="h-9 w-full" />
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           <Skeleton className="h-56 w-full rounded-lg" />
           <Skeleton className="h-56 w-full rounded-lg" />
@@ -108,13 +120,13 @@ export function WorkloadPage({ id }: { id: string }) {
     return (
       <div className="flex flex-col items-start gap-3">
         <Button variant="ghost" size="sm" asChild>
-          <Link href={href("/workloads")}>
+          <Link href={href("/projects")}>
             <HugeiconsIcon icon={ArrowLeft01Icon} data-icon="inline-start" strokeWidth={1.75} />
-            Workloads
+            Projects
           </Link>
         </Button>
         <div className="w-full rounded-lg border border-dashed py-12 text-center font-mono text-xs text-muted-foreground">
-          {error ? errorMessage(error) : "Workload not found."}
+          {error ? errorMessage(error) : "Project not found."}
         </div>
       </div>
     );
@@ -125,25 +137,28 @@ export function WorkloadPage({ id }: { id: string }) {
   const serverIpv6 = domainMeta?.serverIpv6;
   const serverHostname = domainMeta?.serverHostname;
 
+  const domainIdSet = new Set(domains.map((d) => d.id));
+  const serviceRuleCount = rules.filter((r) => r.domain_id && domainIdSet.has(r.domain_id) && r.enabled).length;
+  const previewDomains = domains.filter((d) => d.kind === "preview");
+
   const svcMeta = service as typeof service & {
     restart_policy?: string;
-    memory_mb?: number;
-    cpu_limit?: number;
-    pids_limit?: number;
+    queued_job_id?: string;
+    queue_position?: number;
   };
   const displayName = service.name?.trim() || service.code;
   const endpoint = service.port > 0 ? `${service.code}:${service.port}` : service.code;
   const isRunning = service.state === "running" || service.state === "deploying";
   const builds = buildData?.builds ?? [];
+  const queuedJobs = serviceJobs.filter((j) => j.status === "queued" && (j.kind === "deploy" || j.kind === "rollback"));
+  const queuePos = svcMeta.queue_position || queuedJobs[0]?.queue_position || 0;
+  const queuedJobId = svcMeta.queued_job_id || queuedJobs[0]?.id || "";
   const effectiveName = draftName || displayName;
   const effectiveEnv = draftEnv || service.environment;
   const effectiveEngine = draftEngine || service.engine;
   const effectiveAutoPort = draftAutoPort ?? service.auto_port;
   const effectivePort = draftPort || String(service.port || "");
   const effectiveRestart = draftRestart || svcMeta.restart_policy || "unless-stopped";
-  const effectiveMem = draftMem || String(svcMeta.memory_mb || 512);
-  const effectiveCpu = draftCpu || String(svcMeta.cpu_limit || 1);
-  const effectivePids = draftPids || String(svcMeta.pids_limit || 256);
 
   const saveSettings = async () => {
     try {
@@ -155,9 +170,6 @@ export function WorkloadPage({ id }: { id: string }) {
         auto_port: effectiveAutoPort,
         port: effectiveAutoPort ? 0 : Number.parseInt(effectivePort, 10) || service.port,
         restart_policy: effectiveRestart,
-        memory_mb: Number.parseInt(effectiveMem, 10) || undefined,
-        cpu_limit: Number.parseFloat(effectiveCpu) || undefined,
-        pids_limit: Number.parseInt(effectivePids, 10) || undefined,
       });
       toast.success("Settings saved.");
     } catch (err) {
@@ -168,17 +180,26 @@ export function WorkloadPage({ id }: { id: string }) {
   return (
     <FadeIn className="flex w-full flex-col gap-5 pb-10">
       {/* Cohesive full-width resource header */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <h1 className="truncate text-xl font-semibold tracking-tight text-foreground">
-              {displayName}
-            </h1>
-            <StateBadge state={service.state} />
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex min-w-0 items-center gap-3">
+          <RuntimeMark runtime={service.engine} size="md" />
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h1 className="truncate text-xl font-semibold tracking-tight text-foreground">
+                {displayName}
+              </h1>
+              <StateBadge state={service.state} queuePosition={queuePos} />
+              {queuePos > 0 && service.state !== "queued" && (
+                <StateBadge state="queued" queuePosition={queuePos} />
+              )}
+              {queuePos > 0 && (
+                <span className="text-xs text-muted-foreground">On hold</span>
+              )}
+            </div>
+            <p className="mt-0.5 truncate font-mono text-xs text-muted-foreground">
+              {service.engine} · {endpoint}
+            </p>
           </div>
-          <p className="mt-0.5 truncate font-mono text-xs text-muted-foreground">
-            {service.engine} · {endpoint}
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -228,6 +249,21 @@ export function WorkloadPage({ id }: { id: string }) {
               </Button>
             </>
           )}
+          {queuedJobId && (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={cancelJob.isPending}
+              onClick={() => {
+                void cancelJob
+                  .mutateAsync(queuedJobId)
+                  .then(() => toast.success("Queued deploy canceled."))
+                  .catch((err) => toast.error(errorMessage(err)));
+              }}
+            >
+              Cancel queued
+            </Button>
+          )}
           <Button
             variant={isRunning ? "default" : "outline"}
             size="sm"
@@ -235,35 +271,75 @@ export function WorkloadPage({ id }: { id: string }) {
             onClick={() => {
               void deploy
                 .mutateAsync({ id: service.id })
-                .then(() => toast.success("Deploy queued."))
+                .then((res) =>
+                  toast.success(
+                    res.queue_position && res.queue_position > 0
+                      ? `Deploy queued (#${res.queue_position}) — on hold.`
+                      : "Deploy started.",
+                  ),
+                )
                 .catch((err) => toast.error(errorMessage(err)));
             }}
           >
             <HugeiconsIcon icon={Rocket01Icon} data-icon="inline-start" strokeWidth={1.75} />
-            Deploy
+            {queuePos > 0 ? `Deploy (#${queuePos} queued)` : "Deploy"}
           </Button>
         </div>
       </div>
 
-      {/* 5 cohesive tabs */}
-      <Tabs value={tab} onValueChange={setTab} className="w-full">
-        <div className="overflow-x-auto pb-0.5">
-          <TabsList>
-            <TabsTrigger value="overview">Overview</TabsTrigger>
-            <TabsTrigger value="domains">Domains</TabsTrigger>
-            <TabsTrigger value="console">Console</TabsTrigger>
-            <TabsTrigger value="logs">Logs</TabsTrigger>
-            <TabsTrigger value="settings">Settings</TabsTrigger>
-          </TabsList>
-        </div>
+      {/* Exact 9-tab full-width workspace strip */}
+      <Tabs value={tab} onValueChange={setTab}>
+        <TabsList>
+          <TabsTrigger value="overview">
+            <HugeiconsIcon icon={Home03Icon} className="size-3.5" strokeWidth={1.75} />
+            Overview
+          </TabsTrigger>
+          <TabsTrigger value="preview">
+            <HugeiconsIcon icon={EyeIcon} className="size-3.5" strokeWidth={1.75} />
+            Preview
+          </TabsTrigger>
+          <TabsTrigger value="environment">
+            <HugeiconsIcon icon={Key01Icon} className="size-3.5" strokeWidth={1.75} />
+            Environment
+          </TabsTrigger>
+          <TabsTrigger value="access">
+            <HugeiconsIcon icon={Shield01Icon} className="size-3.5" strokeWidth={1.75} />
+            HTTP Access
+          </TabsTrigger>
+          <TabsTrigger value="domains">
+            <HugeiconsIcon icon={Globe02Icon} className="size-3.5" strokeWidth={1.75} />
+            Domains
+          </TabsTrigger>
+          <TabsTrigger value="logs">
+            <HugeiconsIcon icon={ScrollIcon} className="size-3.5" strokeWidth={1.75} />
+            Logs
+          </TabsTrigger>
+          <TabsTrigger value="console">
+            <HugeiconsIcon icon={CommandLineIcon} className="size-3.5" strokeWidth={1.75} />
+            Console
+          </TabsTrigger>
+          <TabsTrigger value="monitor">
+            <HugeiconsIcon icon={Activity01Icon} className="size-3.5" strokeWidth={1.75} />
+            Monitor
+          </TabsTrigger>
+          <TabsTrigger value="settings">
+            <HugeiconsIcon icon={Settings02Icon} className="size-3.5" strokeWidth={1.75} />
+            Settings
+          </TabsTrigger>
+        </TabsList>
 
+        {/* 1. Config-First Overview */}
         <TabsContent value="overview" className="flex flex-col gap-4 pt-4">
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             <Card className="gap-0 py-0">
               <CardHeader className="border-b py-3.5">
-                <CardTitle>Endpoints and access</CardTitle>
+                <CardTitle>Runtime and endpoints</CardTitle>
               </CardHeader>
               <CardContent className="flex flex-col gap-3 py-4 text-xs">
+                <div className="flex items-center justify-between gap-4">
+                  <span className="text-muted-foreground">Builder</span>
+                  <span className="font-mono text-foreground">{service.engine}</span>
+                </div>
                 <div className="flex min-w-0 items-center justify-between gap-4">
                   <span className="shrink-0 text-muted-foreground">Internal endpoint</span>
                   <button
@@ -278,102 +354,81 @@ export function WorkloadPage({ id }: { id: string }) {
                     <HugeiconsIcon icon={Copy01Icon} className="size-3 shrink-0 text-muted-foreground" strokeWidth={1.75} />
                   </button>
                 </div>
-
                 <div className="flex min-w-0 items-center justify-between gap-4">
-                  <span className="shrink-0 text-muted-foreground">Public domain</span>
-                  {domains.length > 0 ? (
-                    <button
-                      type="button"
-                      onClick={() => setTab("domains")}
-                      className="inline-flex min-w-0 items-center gap-1.5 font-mono text-foreground hover:underline"
-                    >
-                      <HugeiconsIcon icon={Globe02Icon} className="size-3 shrink-0 text-status-connected" strokeWidth={1.75} />
-                      <span className="truncate">{domains[0]?.hostname}</span>
-                    </button>
-                  ) : (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className="h-6 px-2 text-[11px]"
-                      onClick={() => setTab("domains")}
-                    >
-                      Add domain
-                    </Button>
-                  )}
+                  <span className="shrink-0 text-muted-foreground">Active domains</span>
+                  <button
+                    type="button"
+                    onClick={() => setTab("domains")}
+                    className="font-mono text-foreground hover:underline"
+                  >
+                    {domains.length > 0 ? domains[0]?.hostname : "None configured"}
+                  </button>
                 </div>
-
+                <div className="flex items-center justify-between gap-4">
+                  <span className="text-muted-foreground">Preview URLs</span>
+                  <button
+                    type="button"
+                    onClick={() => setTab("preview")}
+                    className="font-mono tabular-nums text-foreground hover:underline"
+                  >
+                    {previewDomains.length}
+                  </button>
+                </div>
                 <div className="flex items-center justify-between gap-4">
                   <span className="text-muted-foreground">Port mode</span>
                   <span className="font-mono text-foreground">
                     {service.auto_port ? "auto" : `pinned:${service.port}`}
                   </span>
                 </div>
-
-                <div className="flex items-center justify-between gap-4">
-                  <span className="text-muted-foreground">Service ID</span>
-                  <span className="truncate font-mono text-foreground">{service.id}</span>
-                </div>
-
-                {hookToken && (
-                  <div className="flex items-center justify-between gap-2 rounded-md border bg-muted/40 px-2.5 py-1.5 font-mono text-[11px]">
-                    <span className="truncate">/v1/hooks/{hookToken}</span>
-                    <Button
-                      size="icon-xs"
-                      variant="ghost"
-                      aria-label="Copy webhook path"
-                      onClick={() => {
-                        void navigator.clipboard.writeText(`/v1/hooks/${hookToken}`);
-                        toast.success("Copied.");
-                      }}
-                    >
-                      <HugeiconsIcon icon={Copy01Icon} className="size-3" strokeWidth={1.75} />
-                    </Button>
+                {service.image && (
+                  <div className="flex min-w-0 items-center justify-between gap-4">
+                    <span className="shrink-0 text-muted-foreground">Image</span>
+                    <span className="truncate font-mono text-foreground">{service.image}</span>
                   </div>
                 )}
               </CardContent>
               <CardFooter className="flex-wrap gap-2 border-t py-3">
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={magic.isPending}
-                  onClick={() => {
-                    void magic
-                      .mutateAsync(service.id)
-                      .then((d) => toast.success(d.hostname))
-                      .catch((err) => toast.error(errorMessage(err)));
-                  }}
-                >
-                  <HugeiconsIcon icon={Globe02Icon} data-icon="inline-start" strokeWidth={1.75} />
-                  Magic domain
+                <Button variant="outline" size="sm" onClick={() => setTab("domains")}>
+                  Domains
                 </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={rotateHook.isPending}
-                  onClick={() => {
-                    void rotateHook
-                      .mutateAsync(service.id)
-                      .then((res) => {
-                        if (typeof res.token === "string") setHookToken(res.token);
-                        toast.success("Hook rotated.");
-                      })
-                      .catch((err) => toast.error(errorMessage(err)));
-                  }}
-                >
-                  <HugeiconsIcon icon={Link01Icon} data-icon="inline-start" strokeWidth={1.75} />
-                  Rotate webhook
+                <Button variant="outline" size="sm" onClick={() => setTab("preview")}>
+                  Preview
+                </Button>
+                <Button variant="outline" size="sm" onClick={() => setTab("access")}>
+                  HTTP Access
                 </Button>
               </CardFooter>
             </Card>
 
             <Card className="gap-0 py-0">
               <CardHeader className="border-b py-3.5">
-                <CardTitle>Runtime and deployments</CardTitle>
+                <CardTitle>Active configuration</CardTitle>
               </CardHeader>
               <CardContent className="flex flex-col gap-3 py-4 text-xs">
                 <div className="flex items-center justify-between gap-4">
-                  <span className="text-muted-foreground">Builder</span>
-                  <span className="font-mono text-foreground">{service.engine}</span>
+                  <span className="text-muted-foreground">Container status</span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <StateBadge state={service.state} queuePosition={queuePos} />
+                    {queuePos > 0 && service.state !== "queued" && (
+                      <StateBadge state="queued" queuePosition={queuePos} />
+                    )}
+                    {queuedJobId && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="h-6 px-2 text-[11px]"
+                        disabled={cancelJob.isPending}
+                        onClick={() => {
+                          void cancelJob
+                            .mutateAsync(queuedJobId)
+                            .then(() => toast.success("Queued deploy canceled."))
+                            .catch((err) => toast.error(errorMessage(err)));
+                        }}
+                      >
+                        Cancel
+                      </Button>
+                    )}
+                  </div>
                 </div>
                 <div className="flex items-center justify-between gap-4">
                   <span className="text-muted-foreground">Environment</span>
@@ -384,17 +439,17 @@ export function WorkloadPage({ id }: { id: string }) {
                   <span className="font-mono text-foreground">{effectiveRestart}</span>
                 </div>
                 <div className="flex items-center justify-between gap-4">
-                  <span className="text-muted-foreground">Resource limits</span>
-                  <span className="font-mono text-foreground">
-                    {effectiveMem} MiB · {effectiveCpu} CPU · {effectivePids} PIDs
-                  </span>
+                  <span className="text-muted-foreground">Environment variables</span>
+                  <span className="font-mono tabular-nums text-foreground">{envs.length}</span>
                 </div>
-                {service.image && (
-                  <div className="flex min-w-0 items-center justify-between gap-4">
-                    <span className="shrink-0 text-muted-foreground">Image</span>
-                    <span className="truncate font-mono text-foreground">{service.image}</span>
-                  </div>
-                )}
+                <div className="flex items-center justify-between gap-4">
+                  <span className="text-muted-foreground">Mounted volumes</span>
+                  <span className="font-mono tabular-nums text-foreground">{mounts.length}</span>
+                </div>
+                <div className="flex items-center justify-between gap-4">
+                  <span className="text-muted-foreground">Active HTTP access rules</span>
+                  <span className="font-mono tabular-nums text-foreground">{serviceRuleCount}</span>
+                </div>
                 <div className="flex items-center justify-between gap-4">
                   <span className="text-muted-foreground">Latest build</span>
                   {builds[0] ? (
@@ -419,64 +474,37 @@ export function WorkloadPage({ id }: { id: string }) {
                   Detect runtime
                 </Button>
                 <Button variant="outline" size="sm" onClick={() => setTab("logs")}>
-                  View logs
+                  Logs
                 </Button>
                 <Button variant="outline" size="sm" onClick={() => setTab("console")}>
-                  Open console
+                  Console
                 </Button>
               </CardFooter>
             </Card>
           </div>
-
-          {builds.length > 0 && (
-            <Card className="gap-0 py-0">
-              <CardHeader className="border-b py-3.5">
-                <CardTitle>Recent deployments</CardTitle>
-              </CardHeader>
-              <CardContent className="p-0">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead className="h-8 text-xs">Build</TableHead>
-                      <TableHead className="h-8 text-xs">Status</TableHead>
-                      <TableHead className="h-8 text-right text-xs">Action</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {builds.slice(0, 10).map((b) => (
-                      <TableRow key={b.job_id}>
-                        <TableCell className="py-2 font-mono text-xs">
-                          {b.commit_sha ? b.commit_sha.slice(0, 7) : b.job_id.slice(0, 8)}
-                        </TableCell>
-                        <TableCell className="py-2">
-                          <StateBadge state={b.status} />
-                        </TableCell>
-                        <TableCell className="py-2 text-right">
-                          {!b.active && (
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              className="h-7 text-[11px]"
-                              onClick={() => {
-                                void activate
-                                  .mutateAsync(b.job_id)
-                                  .then(() => toast.success("Build queued."))
-                                  .catch((err) => toast.error(errorMessage(err)));
-                              }}
-                            >
-                              Activate
-                            </Button>
-                          )}
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              </CardContent>
-            </Card>
-          )}
         </TabsContent>
 
+        {/* 2. Preview */}
+        <TabsContent value="preview" className="pt-4">
+          <WorkloadPreview serviceId={service.id} domains={domains} />
+        </TabsContent>
+
+        {/* 3. Environment */}
+        <TabsContent value="environment" className="pt-4">
+          <EnvEditor serviceId={service.id} />
+        </TabsContent>
+
+        {/* 4. HTTP Access */}
+        <TabsContent value="access" className="pt-4">
+          <HttpAccessPanel
+            domains={domains}
+            serverIpv4={serverIpv4}
+            serverIpv6={serverIpv6}
+            serverHostname={serverHostname}
+          />
+        </TabsContent>
+
+        {/* 5. Domains */}
         <TabsContent value="domains" className="pt-4">
           <AttachDomains
             serviceId={service.id}
@@ -488,21 +516,29 @@ export function WorkloadPage({ id }: { id: string }) {
           />
         </TabsContent>
 
-        <TabsContent value="console" className="pt-4">
-          <TerminalPanel mode="exec" initialServiceId={service.id} hidePicker />
-        </TabsContent>
-
+        {/* 6. Logs */}
         <TabsContent value="logs" className="pt-4">
           <LogsPanel initialServiceId={service.id} />
         </TabsContent>
 
+        {/* 7. Console */}
+        <TabsContent value="console" className="pt-4">
+          <TerminalPanel mode="exec" initialServiceId={service.id} hidePicker />
+        </TabsContent>
+
+        {/* 8. Monitor */}
+        <TabsContent value="monitor" className="pt-4">
+          <ResourceMetrics serviceId={service.id} />
+        </TabsContent>
+
+        {/* 9. Settings */}
         <TabsContent value="settings" className="flex flex-col gap-4 pt-4">
           <Card className="gap-0 py-0">
             <CardHeader className="border-b py-3.5">
               <CardTitle>Workload settings</CardTitle>
             </CardHeader>
             <CardContent className="flex flex-col gap-3 py-4">
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
                 <div className="flex flex-col gap-1.5">
                   <Label className="text-xs">Name</Label>
                   <Input
@@ -561,37 +597,6 @@ export function WorkloadPage({ id }: { id: string }) {
                     </SelectContent>
                   </Select>
                 </div>
-                <div className="flex flex-col gap-1.5">
-                  <Label className="text-xs">Memory (MiB)</Label>
-                  <Input
-                    type="number"
-                    min={64}
-                    value={effectiveMem}
-                    onChange={(e) => setDraftMem(e.target.value)}
-                    className="h-8 font-mono text-xs"
-                  />
-                </div>
-                <div className="flex flex-col gap-1.5">
-                  <Label className="text-xs">CPU (cores)</Label>
-                  <Input
-                    type="number"
-                    step="0.25"
-                    min={0.25}
-                    value={effectiveCpu}
-                    onChange={(e) => setDraftCpu(e.target.value)}
-                    className="h-8 font-mono text-xs"
-                  />
-                </div>
-                <div className="flex flex-col gap-1.5">
-                  <Label className="text-xs">PIDs limit</Label>
-                  <Input
-                    type="number"
-                    min={32}
-                    value={effectivePids}
-                    onChange={(e) => setDraftPids(e.target.value)}
-                    className="h-8 font-mono text-xs"
-                  />
-                </div>
               </div>
               <div className="flex items-center justify-between rounded-md border px-3 py-2 text-xs">
                 <span>Auto-detect exposed port</span>
@@ -608,15 +613,97 @@ export function WorkloadPage({ id }: { id: string }) {
             </CardFooter>
           </Card>
 
-          <EnvEditor serviceId={service.id} />
           <MountsEditor serviceId={service.id} />
+
+          {(queuedJobs.length > 0 || builds.length > 0) && (
+            <Card className="gap-0 py-0">
+              <CardHeader className="border-b py-3.5">
+                <CardTitle>Deployments and rollback</CardTitle>
+              </CardHeader>
+              <CardContent className="p-0">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead className="h-8 text-xs">Build</TableHead>
+                      <TableHead className="h-8 text-xs">Status</TableHead>
+                      <TableHead className="h-8 text-right text-xs">Action</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {queuedJobs.map((qj) => (
+                      <TableRow key={qj.id}>
+                        <TableCell className="py-2 font-mono text-xs">
+                          {qj.commit_sha ? qj.commit_sha.slice(0, 7) : qj.id.slice(0, 8)}
+                        </TableCell>
+                        <TableCell className="py-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <StateBadge state="queued" queuePosition={qj.queue_position} />
+                            <span className="text-[11px] text-muted-foreground">On hold</span>
+                          </div>
+                        </TableCell>
+                        <TableCell className="py-2 text-right">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 text-[11px]"
+                            disabled={cancelJob.isPending}
+                            onClick={() => {
+                              void cancelJob
+                                .mutateAsync(qj.id)
+                                .then(() => toast.success("Queued deploy canceled."))
+                                .catch((err) => toast.error(errorMessage(err)));
+                            }}
+                          >
+                            Cancel
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                    {builds.slice(0, 10).map((b) => (
+                      <TableRow key={b.job_id}>
+                        <TableCell className="py-2 font-mono text-xs">
+                          {b.commit_sha ? b.commit_sha.slice(0, 7) : b.job_id.slice(0, 8)}
+                        </TableCell>
+                        <TableCell className="py-2">
+                          <StateBadge state={b.status} />
+                        </TableCell>
+                        <TableCell className="py-2 text-right">
+                          {!b.active && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-7 text-[11px]"
+                              onClick={() => {
+                                void activate
+                                  .mutateAsync(b.job_id)
+                                  .then((res) =>
+                                    toast.success(
+                                      res.queue_position && res.queue_position > 0
+                                        ? `Build queued (#${res.queue_position}) — on hold.`
+                                        : "Build started.",
+                                    ),
+                                  )
+                                  .catch((err) => toast.error(errorMessage(err)));
+                              }}
+                            >
+                              Activate
+                            </Button>
+                          )}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+          )}
         </TabsContent>
       </Tabs>
 
       <ConfirmDialog
         open={deleteOpen}
         onOpenChange={setDeleteOpen}
-        title="Delete workload"
+        title="Delete project"
         description={`${displayName} (${service.code})`}
         confirmLabel="Delete"
         destructive
@@ -625,8 +712,8 @@ export function WorkloadPage({ id }: { id: string }) {
           void del
             .mutateAsync(service.id)
             .then(() => {
-              toast.success("Workload deleted.");
-              router.push(href("/workloads"));
+              toast.success("Project deleted.");
+              router.push(href("/projects"));
             })
             .catch((err) => toast.error(errorMessage(err)));
         }}

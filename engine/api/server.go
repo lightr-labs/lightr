@@ -101,6 +101,9 @@ func NewServer(d Deps) *Server {
 		tickets: newTicketStore(d.Cipher), wsTickets: newWSTicketStore(), challenges: auth.NewChallenges(), oauth: oa, bus: bus,
 		jail: jail, guard: guard, license: lic, mig: &migrateState{}, mux: http.NewServeMux(),
 	}
+	if d.Queue != nil {
+		d.Queue.SetRebuilder(s.rebuildDeployJob)
+	}
 	lic.SetEventHook(func(kind, msg string, meta map[string]any) {
 		s.publishShieldEvent(context.Background(), kind, kind, msg, meta)
 		if d.Notify != nil {
@@ -358,13 +361,6 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/keys", s.auth(s.createKey))
 	s.mux.HandleFunc("DELETE /v1/keys/{id}", s.auth(s.deleteKey))
 
-	s.mux.HandleFunc("GET /v1/projects", s.auth(s.listProjects))
-	s.mux.HandleFunc("POST /v1/projects", s.auth(s.createProject))
-	s.mux.HandleFunc("GET /v1/projects/{id}", s.auth(s.getProject))
-	s.mux.HandleFunc("PATCH /v1/projects/{id}", s.auth(s.updateProject))
-	s.mux.HandleFunc("POST /v1/projects/{id}/move", s.auth(s.moveProject))
-	s.mux.HandleFunc("DELETE /v1/projects/{id}", s.auth(s.deleteProject))
-
 	s.mux.HandleFunc("GET /v1/providers", s.auth(s.listProviders))
 	s.mux.HandleFunc("POST /v1/providers", s.auth(s.createProvider))
 	s.mux.HandleFunc("GET /v1/providers/{id}", s.auth(s.getProvider))
@@ -441,6 +437,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /v1/domains/{id}", s.auth(s.deleteDomain))
 	s.mux.HandleFunc("POST /v1/domains/{id}/verify", s.auth(s.verifyDomain))
 	s.mux.HandleFunc("POST /v1/domains/{id}/tls", s.auth(s.updateDomainTLS))
+	s.mux.HandleFunc("POST /v1/domains/{id}/tls/retry", s.auth(s.retryDomainTLS))
 	s.mux.HandleFunc("POST /v1/dns/check", s.requireRole("developer", s.dnsCheck))
 	s.mux.HandleFunc("GET /v1/domains/{id}/logs", s.auth(s.domainLogs))
 

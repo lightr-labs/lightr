@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -96,6 +97,9 @@ func RailpackCommands(req Request, planPath, infoPath string) (prepArgs, buildAr
 }
 
 func (r *Railpack) Build(ctx context.Context, req Request, log LogFunc) (Result, error) {
+	if _, err := exec.LookPath("railpack"); err != nil {
+		return Result{}, fmt.Errorf("railpack CLI is not installed on this server; install it via POST /v1/builders/install ({\"builder\":\"railpack\"})")
+	}
 	for k := range req.Env {
 		if err := ValidateEnvKey(k); err != nil {
 			return Result{}, err

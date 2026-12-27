@@ -86,11 +86,16 @@ func migrate(ctx context.Context, sqlDB *sql.DB) error {
 	if err != nil {
 		return fmt.Errorf("init migration provider: %w", err)
 	}
-	if _, err := provider.Up(ctx); err != nil {
-		return fmt.Errorf("apply migrations: %w", err)
+	if _, err := sqlDB.ExecContext(ctx, `PRAGMA foreign_keys = OFF;`); err != nil {
+		return fmt.Errorf("disable foreign_keys for migration: %w", err)
 	}
-	if _, err := sqlDB.ExecContext(ctx, `PRAGMA foreign_keys = ON;`); err != nil {
-		return fmt.Errorf("enable foreign_keys: %w", err)
+	_, upErr := provider.Up(ctx)
+	_, fkErr := sqlDB.ExecContext(ctx, `PRAGMA foreign_keys = ON;`)
+	if upErr != nil {
+		return fmt.Errorf("apply migrations: %w", upErr)
+	}
+	if fkErr != nil {
+		return fmt.Errorf("enable foreign_keys: %w", fkErr)
 	}
 	return nil
 }

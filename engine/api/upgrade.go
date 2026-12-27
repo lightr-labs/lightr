@@ -106,22 +106,19 @@ func (s *Server) launchMajorDBUpgrade(w http.ResponseWriter, r *http.Request, sv
 		ImageTag:  targetImg,
 		Redactor:  s.serviceRedactor(r.Context(), sv.ID),
 	}, func(ctx context.Context, emit jobs.Emit, _ *core.Job) (int64, error) {
-		proj, err := s.d.DB.GetProject(ctx, sv.ProjectID)
-		if err != nil {
-			return 1, err
-		}
+		orgNet := docker.OrgNetwork(sv.OrgID)
 		var dsp core.DBSpec
 		_ = json.Unmarshal([]byte(sv.SpecJSON), &dsp)
-		oldVol := filepath.Join(sv.ProjectID, sv.ID)
+		oldVol := filepath.Join(sv.OrgID, sv.ID)
 		if dsp.VolumePath != "" {
 			oldVol = dsp.VolumePath
 		}
 		sfx, _ := crypto.NewID()
-		newVolRel := filepath.Join(sv.ProjectID, sv.ID+"_"+sfx[:6])
-		ops := &liveDBUpgradeOps{srv: s, sv: sv, dsp: dsp, dbSpec: specDB, proj: proj}
+		newVolRel := filepath.Join(sv.OrgID, sv.ID+"_"+sfx[:6])
+		ops := &liveDBUpgradeOps{srv: s, sv: sv, dsp: dsp, dbSpec: specDB}
 		out, err := docker.RunMajorDBUpgrade(ctx, ops, docker.MajorUpgradeReq{
 			ServiceID:       sv.ID,
-			Network:         proj.Network,
+			Network:         orgNet,
 			ServiceCode:     sv.Code,
 			OldContainerID:  sv.ContainerID,
 			OldVolume:       oldVol,
@@ -135,8 +132,8 @@ func (s *Server) launchMajorDBUpgrade(w http.ResponseWriter, r *http.Request, sv
 			if s.d.Notify != nil {
 				s.d.Notify.Emit(notify.DeployFailed, "Major upgrade failed: "+sv.Name, err.Error(), nil)
 			}
-			if proj.OrgID != "" && s.bus != nil {
-				s.bus.Publish(BusEvent{OrgID: proj.OrgID, Type: "service.state", Resource: "services", ResourceID: sv.ID, Status: "upgrade_failed", Message: err.Error()})
+			if sv.OrgID != "" && s.bus != nil {
+				s.bus.Publish(BusEvent{OrgID: sv.OrgID, Type: "service.state", Resource: "services", ResourceID: sv.ID, Status: "upgrade_failed", Message: err.Error()})
 			}
 			return 1, err
 		}
@@ -152,8 +149,8 @@ func (s *Server) launchMajorDBUpgrade(w http.ResponseWriter, r *http.Request, sv
 		if s.d.Notify != nil {
 			s.d.Notify.Emit(notify.DeploySuccess, "Major upgrade succeeded: "+sv.Name, plan.FromVersion+" -> "+plan.ToVersion, nil)
 		}
-		if proj.OrgID != "" && s.bus != nil {
-			s.bus.Publish(BusEvent{OrgID: proj.OrgID, Type: "service.state", Resource: "services", ResourceID: sv.ID, Status: "running", Message: fmt.Sprintf("upgraded %s -> %s", plan.FromVersion, plan.ToVersion)})
+		if sv.OrgID != "" && s.bus != nil {
+			s.bus.Publish(BusEvent{OrgID: sv.OrgID, Type: "service.state", Resource: "services", ResourceID: sv.ID, Status: "running", Message: fmt.Sprintf("upgraded %s -> %s", plan.FromVersion, plan.ToVersion)})
 		}
 		return 0, nil
 	})
@@ -182,7 +179,6 @@ type liveDBUpgradeOps struct {
 	sv     *core.Service
 	dsp    core.DBSpec
 	dbSpec docker.DBEngine
-	proj   *core.Project
 }
 
 func (o *liveDBUpgradeOps) DumpLogical(ctx context.Context, emit jobs.Emit) (string, error) {
@@ -239,6 +235,7 @@ func (o *liveDBUpgradeOps) StartCandidate(ctx context.Context, image, volumeName
 		Alias:        "", // Keep live alias detached until verified.
 		Env:          env,
 		Binds:        []string{hostVol + ":" + o.dbSpec.VolumePath},
+		CapAdd:       docker.DBMinimalCaps,
 		InternalPort: o.dbSpec.DefaultPort,
 		MemoryMB:     o.dsp.MemoryMB,
 		CPULimit:     o.dsp.CPULimit,

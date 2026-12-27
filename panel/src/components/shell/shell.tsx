@@ -528,7 +528,13 @@ export function AppShell({
     () => false,
   );
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [prevPathname, setPrevPathname] = useState(pathname);
   const [cmdOpen, setCmdOpen] = useState(false);
+
+  if (pathname !== prevPathname) {
+    setPrevPathname(pathname);
+    setMobileOpen(false);
+  }
 
   const isStandalone = STANDALONE_PATHS.has(pathname);
 
@@ -631,7 +637,7 @@ export function AppShell({
         {/* Desktop collapsible sidebar */}
         <aside
           className={cn(
-            "box-content hidden h-full shrink-0 flex-col overflow-hidden border-r border-neutral-200/80 bg-white transition-[width] duration-200 ease-in-out dark:border-neutral-800 dark:bg-neutral-900 md:flex",
+            "box-content hidden h-full shrink-0 flex-col overflow-hidden border-r border-neutral-200/80 bg-white transition-[width] duration-200 ease-in-out dark:border-neutral-800 dark:bg-neutral-900 lg:flex",
             collapsed ? "w-12" : "w-60",
           )}
         >
@@ -677,15 +683,15 @@ export function AppShell({
 
         {/* Main area */}
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-          <header className="z-10 flex h-14 shrink-0 items-center justify-between gap-3 border-b border-neutral-200 bg-white/80 px-3 backdrop-blur-md dark:border-neutral-800 dark:bg-neutral-900/80 sm:px-6">
-            <div className="flex min-w-0 items-center gap-2 sm:gap-2.5">
-              {/* Mobile drawer trigger */}
+          <header className="z-10 flex h-14 shrink-0 items-center justify-between gap-2 border-b border-neutral-200 bg-white/80 px-3 backdrop-blur-md dark:border-neutral-800 dark:bg-neutral-900/80 sm:gap-3 sm:px-6">
+            <div className="flex min-w-0 items-center gap-1.5 sm:gap-2.5">
+              {/* Mobile and tablet drawer trigger */}
               <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
                 <SheetTrigger asChild>
                   <Button
                     variant="ghost"
                     size="icon-sm"
-                    className="md:hidden"
+                    className="lg:hidden"
                     aria-label="Open navigation"
                   >
                     <HugeiconsIcon
@@ -695,7 +701,7 @@ export function AppShell({
                     />
                   </Button>
                 </SheetTrigger>
-                <SheetContent side="left" className="w-60 gap-0 border-r border-neutral-200/80 bg-white p-0 dark:border-neutral-800 dark:bg-neutral-900">
+                <SheetContent side="left" className="w-[260px] max-w-[calc(100vw-2rem)] gap-0 border-r border-neutral-200/80 bg-white p-0 dark:border-neutral-800 dark:bg-neutral-900">
                   <SheetHeader className="flex h-14 shrink-0 flex-row items-center justify-between py-0 pr-12 pl-1.5">
                     <SheetTitle className="sr-only">{BRAND_NAME}</SheetTitle>
                     <SheetDescription className="sr-only">
@@ -735,7 +741,7 @@ export function AppShell({
                   <Button
                     variant="ghost"
                     size="icon-sm"
-                    className="hidden md:inline-flex"
+                    className="hidden lg:inline-flex"
                     onClick={toggleCollapsed}
                     aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
                   >
@@ -761,7 +767,7 @@ export function AppShell({
                     <DropdownMenuTrigger asChild>
                       <button
                         type="button"
-                        className="inline-flex h-7 max-w-[168px] items-center gap-1.5 rounded-md px-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/25"
+                        className="inline-flex h-7 max-w-[120px] items-center gap-1.5 rounded-md px-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/25 sm:max-w-[168px]"
                       >
                         <MediaAvatar
                           src={(activeOrg as typeof activeOrg & { logo_url?: string }).logo_url}
@@ -867,10 +873,11 @@ export function AppShell({
                   <DropdownMenuTrigger asChild>
                     <button
                       type="button"
-                      className="hidden h-7 min-w-0 items-center gap-2 rounded-md border border-border/80 bg-card px-2.5 text-xs transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/25 sm:inline-flex"
+                      aria-label={`Engine ${statusLabel.toLowerCase()}`}
+                      className="inline-flex h-7 min-w-0 items-center gap-2 rounded-md border border-border/80 bg-card px-2 text-xs transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/25 sm:px-2.5"
                     >
                       <StatusDot state={status.state} />
-                      <span className="shrink-0 font-mono text-[11px] font-medium text-foreground">
+                      <span className="hidden shrink-0 font-mono text-[11px] font-medium text-foreground sm:inline">
                         {statusLabel.toLowerCase()}
                       </span>
                     </button>
@@ -916,10 +923,11 @@ export function AppShell({
                   <TooltipTrigger asChild>
                     <Link
                       href="/connect"
-                      className="hidden h-7 min-w-0 items-center gap-2 rounded-md border border-border/80 bg-card px-2.5 text-xs transition-colors hover:bg-accent sm:inline-flex"
+                      aria-label={`Engine ${statusLabel.toLowerCase()}`}
+                      className="inline-flex h-7 min-w-0 items-center gap-2 rounded-md border border-border/80 bg-card px-2 text-xs transition-colors hover:bg-accent sm:px-2.5"
                     >
                       <StatusDot state={status.state} />
-                      <span className="shrink-0 font-mono text-[11px] font-medium text-foreground">
+                      <span className="hidden shrink-0 font-mono text-[11px] font-medium text-foreground sm:inline">
                         {statusLabel.toLowerCase()}
                       </span>
                     </Link>
@@ -987,8 +995,10 @@ export function AppShell({
             </div>
           </header>
 
-          <main className="flex-1 overflow-y-auto overscroll-contain bg-neutral-50/80 p-5 dark:bg-[#08090C] sm:p-6">
-            {children}
+          <main className="flex-1 overflow-x-hidden overflow-y-auto overscroll-contain bg-neutral-50/80 dark:bg-[#08090C]">
+            <div className="mx-auto w-full max-w-[1200px] px-4 py-5 sm:px-6 sm:py-6 lg:px-8">
+              {children}
+            </div>
           </main>
         </div>
 

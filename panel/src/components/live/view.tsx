@@ -35,15 +35,13 @@ export function LiveView({ initialTab }: { initialTab?: string } = {}) {
       </div>
 
       <Tabs value={activeTab} onValueChange={onTabChange}>
-        <div className="overflow-x-auto pb-0.5">
-          <TabsList>
-            <TabsTrigger value="telemetry">Telemetry</TabsTrigger>
-            <TabsTrigger value="logs">Logs</TabsTrigger>
-            <TabsTrigger value="events">Events</TabsTrigger>
-            <TabsTrigger value="terminal">Terminal</TabsTrigger>
-            <TabsTrigger value="console">DB console</TabsTrigger>
-          </TabsList>
-        </div>
+        <TabsList>
+          <TabsTrigger value="telemetry">Telemetry</TabsTrigger>
+          <TabsTrigger value="logs">Logs</TabsTrigger>
+          <TabsTrigger value="events">Events</TabsTrigger>
+          <TabsTrigger value="terminal">Terminal</TabsTrigger>
+          <TabsTrigger value="console">DB console</TabsTrigger>
+        </TabsList>
 
         <TabsContent value="telemetry" className="pt-4">
           <TelemetryPanel />

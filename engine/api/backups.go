@@ -17,11 +17,6 @@ func (s *Server) knownEntityIDs(ctx context.Context) map[string]bool {
 			known[sv.ID] = true
 		}
 	}
-	if projs, err := s.d.DB.ListProjects(ctx); err == nil {
-		for _, pr := range projs {
-			known[pr.ID] = true
-		}
-	}
 	if orgs, err := s.d.DB.ListOrgs(ctx); err == nil {
 		for _, o := range orgs {
 			known[o.ID] = true

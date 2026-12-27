@@ -114,25 +114,24 @@ All HTTP routes are registered in `engine/api/server.go` using standard-library 
 | `GET` | `/v1/caddy/config` | Returns live Caddy config (or compiled desired config if unreachable) |
 | `POST` | `/v1/caddy/sync` | Recompiles SQLite state and pushes via Caddy `POST /load` |
 
-## Projects & Services
+## Org-Scoped Projects (Apps) & Databases (`/v1/services`)
+
+The obsolete intermediate folder-only `/v1/projects*` routes have been removed. Projects (apps) and Databases are owned directly by Organizations (`org_id`) and run inside isolated `lightr_net_<org_id>` Docker bridge networks.
 
 | Method | Path | Behavior |
 | --- | --- | --- |
-| `GET` | `/v1/projects` | Lists projects |
-| `POST` | `/v1/projects` | Creates project with default bridge network `lightr_net_<project-id>` |
-| `DELETE` | `/v1/projects/{id}` | Admin+ removes project (returns `409` if services exist unless `force=true`), cleans containers/network, syncs Caddy |
-| `GET` | `/v1/services` | Lists services (optional `project_id`, `kind`) |
-| `POST` | `/v1/services` | Creates service (validates typed `spec_json`, supports `environment` and optional `magic_domain: true`) |
-| `GET` | `/v1/services/{id}` | Fetches single service |
+| `GET` | `/v1/services` | Lists org-scoped projects/apps and databases (optional `org_id`, `kind`, `q`, pagination) |
+| `POST` | `/v1/services` | Creates project/app or database directly under `org_id` (auto-enqueues initial detached build/start for apps with repo/image unless `auto_deploy: false`, and immediately pulls/starts databases while surfacing any launch error as `deploy_error`) |
+| `GET` | `/v1/services/{id}` | Fetches single service DTO; for databases, includes structured `connection` object (`engine`, `version`, `internal_host`, `internal_port`, `database`, `username`, `password`, `internal_uri`, `internal_http_uri`, `external_enabled`, `external_host`, `external_ip`, `external_domain`, `external_port`, `external_uri`, `external_ip_uri`, `external_http_uri`) with container env fallback for legacy databases |
 | `DELETE` | `/v1/services/{id}` | Removes active container and replicas, deletes row, syncs Caddy |
-| `POST` | `/v1/services/{id}/deploy` | Queues serial deploy job (auto-cancels older queued deploy; accepts `no_cache: true`) |
+| `POST` | `/v1/services/{id}/deploy` | Enqueues deploy job in strict single-worker FIFO queue (`concurrency = 1`); returns `JobDTO` with `status: "queued"` and 1-based `queue_position` when waiting behind an active deploy (never supersedes earlier queued jobs; accepts `no_cache: true`) |
 | `POST` | `/v1/services/{id}/detect` | Dry-run clone and auto-detection updating `AppSpec` metadata |
 | `POST` | `/v1/services/{id}/start` | Starts active container |
 | `POST` | `/v1/services/{id}/stop` | Stops active container (marked intentional for event watcher) |
 | `POST` | `/v1/services/{id}/restart` | Restarts active container |
 | `GET` | `/v1/databases/versions` | Returns cached official Docker Hub database tags (non-Alpine late-2026 defaults: PostgreSQL `19`, pgvector `pg19`, MySQL `9.7`, MariaDB `12.3`, Redis `8`, Valkey `9.2`, MongoDB `9.0`, ClickHouse `26`) |
-| `GET` | `/v1/services/{id}/connection` | Returns internal/external endpoint details, volume path, network, TLS state, `expose_external`, `external_port`, and (admin+) decrypted credentials + full `connection_url` |
-| `PATCH` | `/v1/services/{id}/access` | Updates database `expose_external` (default `false`), `external_port` (`1024-65535`), and `tls_enabled` |
+| `GET` | `/v1/services/{id}/connection` | Returns structured internal/external database connection fields (`internal_host`, `internal_port`, `database`, `username`, `password`, `internal_uri`, `internal_http_uri`, `external_enabled`, `external_host`, `external_ip`, `external_domain`, `external_port`, `external_uri`, `external_ip_uri`, `external_http_uri`) alongside legacy alias fields; URL-encodes credentials, inspects container env vars if SQLite fields are missing, and never forces TLS on internal private network URIs |
+| `PATCH` | `/v1/services/{id}/access` | Updates database `expose_external` (default `false`), auto-allocates from `20000-29999` when `external_port` is `0` or validates custom port against reserved/allocated/live ports (`409` on conflict), and returns `restart_required` |
 | `GET` | `/v1/services/{id}/logs` | Streams demuxed NDJSON container logs (`tail`, `follow`, `since`, `stream`, `search`) |
 | `GET` | `/v1/services/{id}/exec` | Upgrades to interactive WebSocket PTY exec session |
 | `GET` | `/v1/services/{id}/console` | Upgrades to interactive WebSocket native DB CLI console (`psql`, `mysql`, `mariadb`, `redis-cli`, `valkey-cli`, `mongosh`, `clickhouse-client`) |
@@ -143,16 +142,23 @@ All HTTP routes are registered in `engine/api/server.go` using standard-library 
 | `POST` | `/v1/services/{id}/rollback/{job}` | Redeploys using `image_tag` from a previous job |
 | `POST` | `/v1/services/{id}/hook` | Rotates per-service 64-char deploy webhook token (SHA-256 stored; raw returned once) |
 | `POST` | `/v1/services/{id}/clone` | Clones service spec, strips live state, rotates hook token, and re-encrypts cloned envs/mounts under fresh AADs |
-| `POST` | `/v1/services/{id}/magicdomain` | Registers magic domain (wildcard base or `sslip.io` fallback) and syncs Caddy |
+| `POST` | `/v1/services/{id}/magicdomain` | Registers magic domain (`<slug>.<wildcard_base>` when wildcard base is configured; never emits `sslip.io`) and syncs Caddy |
 | `GET` | `/v1/services/{id}/workflow` | Generates GitHub Actions YAML workflow (`mode`: `registry` or `direct`) using secrets/placeholders only |
+
+Native database URI formats (credentials safely URL-encoded; TLS schemes/parameters apply strictly to external URIs when `tls_enabled` is true):
+- PostgreSQL / pgvector: `postgresql://<user>:<pass>@<host>:<port>/<db>` (external TLS appends `?sslmode=require`)
+- MySQL / MariaDB: `mysql://<user>:<pass>@<host>:<port>/<db>` (external TLS appends `?tls=true`)
+- Redis / Valkey: `redis://:<pass>@<host>:<port>/0` or `redis://<host>:<port>/0` when passwordless (external TLS uses `rediss://`)
+- MongoDB: `mongodb://<user>:<pass>@<host>:<port>/<db>?authSource=admin` (external TLS appends `&tls=true`)
+- ClickHouse: `clickhouse://<user>:<pass>@<host>:<native_port>/<db>` plus HTTP `http://<user>:<pass>@<host>:<http_port>/<db>` (external TLS uses `https://`)
 
 ## Envs, Domains, Rules, Mounts & Files
 
 | Method | Path | Behavior |
 | --- | --- | --- |
-| `GET` | `/v1/envs` | Lists env vars by `service_id` or shared `project_id` + `environment` (encrypted values masked) |
-| `POST` | `/v1/envs` | Upserts single service or shared project env var (`encrypted`, `build_arg`, `environment`) |
-| `POST` | `/v1/envs/bulk` | Parses raw `.env` text and upserts service or shared project entries |
+| `GET` | `/v1/envs` | Lists env vars by `service_id` or shared `org_id` + `environment` (encrypted values masked) |
+| `POST` | `/v1/envs` | Upserts single service or shared org env var (`encrypted`, `build_arg`, `environment`) |
+| `POST` | `/v1/envs/bulk` | Parses raw `.env` text and upserts service or shared org entries |
 | `GET` | `/v1/envs/{id}/reveal` | Returns decrypted or plain value |
 | `DELETE` | `/v1/envs/{id}` | Deletes env var |
 | `GET` | `/v1/domains` | Lists domains (optional `service_id`) |
@@ -160,6 +166,7 @@ All HTTP routes are registered in `engine/api/server.go` using standard-library 
 | `DELETE` | `/v1/domains/{id}` | Deletes domain and syncs Caddy |
 | `POST` | `/v1/domains/{id}/verify` | Runs DNS/Cloudflare/RFC 8659 CAA/CNAME/TLS check, returns exact required records and server target IPs, persists status, syncs Caddy if verified |
 | `POST` | `/v1/domains/{id}/tls` | Sets `tls_mode` (`auto`, `custom` PEM validated + encrypted, or `dns01` with Cloudflare DNS provider) and syncs Caddy |
+| `POST` | `/v1/domains/{id}/tls/retry` | Forces Caddy sync and live TLS verification, returning `{domain_id, hostname, dns_status, ssl_status, tls_state, last_error}` |
 | `POST` | `/v1/dns/check` | Inline live DNS/CNAME/CAA/wildcard check for any `hostname` without saving, returning exact required records |
 | `GET` | `/v1/domains/{id}/logs` | Streams Caddy JSON access logs filtered for that domain's hostname |
 | `GET` | `/v1/rules` | Lists rules (optional `domain_id`, encrypted configs masked) |
@@ -211,10 +218,10 @@ All HTTP routes are registered in `engine/api/server.go` using standard-library 
 | `POST` | `/v1/schedules` | Validates 5-field cron expression, stores, and registers in `gocron` |
 | `DELETE` | `/v1/schedules/{id}` | Unregisters and deletes schedule |
 | `POST` | `/v1/schedules/{id}/trigger` | Executes schedule immediately as a tracked job |
-| `GET` | `/v1/jobs` | Lists jobs (optional `service_id`, `kind`, `limit`) |
-| `GET` | `/v1/jobs/{id}` | Fetches job metadata |
+| `GET` | `/v1/jobs` | Lists jobs (optional `service_id`, `kind`, `limit`); queued deploy/rollback jobs include 1-based FIFO `queue_position` |
+| `GET` | `/v1/jobs/{id}` | Fetches job metadata including `queue_position` when `status` is `queued` |
 | `GET` | `/v1/jobs/{id}/stream` | Streams NDJSON job log with replay, dedupe, and heartbeats |
-| `POST` | `/v1/jobs/{id}/cancel` | Cancels running job process group |
+| `POST` | `/v1/jobs/{id}/cancel` | Cancels a `queued` job cleanly (`status: "cancelled"`, `cancelled: true`) without affecting the active deploy or other queued jobs, or cancels a running job process group (`cancelling: true`) |
 | `POST` | `/v1/jobs/{id}/restore` | Runs pre-restore safety snapshot (unless `skip_safety_snapshot: true`), verifies SHA-256, decrypts if `.enc`, and restores |
 | `POST` | `/v1/jobs/{id}/verify` | Non-destructively downloads artifact, checks SHA-256, tests AES-256-GCM decrypt, and validates gzip stream |
 | `POST` | `/v1/backups/runs/{id}/restore` | Alias for `POST /v1/jobs/{id}/restore` |

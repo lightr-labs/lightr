@@ -16,7 +16,7 @@ type ExportBundle struct {
 	Version   int             `json:"version,omitempty"`
 	Settings  []core.Setting  `json:"settings"`
 	Providers []core.Provider `json:"providers"`
-	Projects  []core.Project  `json:"projects"`
+	Orgs      []core.Org      `json:"orgs,omitempty"`
 	Services  []core.Service  `json:"services"`
 	Envs      []core.Env      `json:"envs"`
 	Domains   []core.Domain   `json:"domains"`
@@ -49,30 +49,22 @@ func Import(ctx context.Context, db *core.DB, cipher *crypto.Cipher, raw []byte,
 		Skip:   map[string]int{},
 	}
 
-	projIDs := map[string]bool{}
-	projNames := map[string]bool{}
-	if ex, err := db.ListProjects(ctx); err == nil {
-		for _, p := range ex {
-			projIDs[p.ID] = true
-			projNames[strings.ToLower(p.Name)] = true
+	orgIDs := map[string]bool{}
+	if ex, err := db.ListOrgs(ctx); err == nil {
+		for _, o := range ex {
+			orgIDs[o.ID] = true
 		}
 	}
-	for _, p := range b.Projects {
-		if p.ID == "" || p.Name == "" {
-			sum.Conflicts = append(sum.Conflicts, "project missing id or name")
+	for _, o := range b.Orgs {
+		if o.ID == "" || o.Name == "" {
 			continue
 		}
-		if projIDs[p.ID] {
-			sum.Skip["projects"]++
+		if orgIDs[o.ID] {
+			sum.Skip["orgs"]++
 			continue
 		}
-		if projNames[strings.ToLower(p.Name)] {
-			sum.Conflicts = append(sum.Conflicts, fmt.Sprintf("project name conflict: %s", p.Name))
-			continue
-		}
-		projIDs[p.ID] = true
-		projNames[strings.ToLower(p.Name)] = true
-		sum.Create["projects"]++
+		orgIDs[o.ID] = true
+		sum.Create["orgs"]++
 	}
 
 	svcIDs := map[string]bool{}
@@ -86,8 +78,8 @@ func Import(ctx context.Context, db *core.DB, cipher *crypto.Cipher, raw []byte,
 			sum.Conflicts = append(sum.Conflicts, fmt.Sprintf("service %s invalid spec: %v", s.Name, err))
 			continue
 		}
-		if !projIDs[s.ProjectID] {
-			sum.Conflicts = append(sum.Conflicts, fmt.Sprintf("service %s references unknown project %s", s.Name, s.ProjectID))
+		if s.OrgID != "" && !orgIDs[s.OrgID] {
+			sum.Conflicts = append(sum.Conflicts, fmt.Sprintf("service %s references unknown org %s", s.Name, s.OrgID))
 			continue
 		}
 		if svcIDs[s.ID] {
@@ -171,11 +163,11 @@ func Import(ctx context.Context, db *core.DB, cipher *crypto.Cipher, raw []byte,
 			return sum, err
 		}
 	}
-	for _, p := range b.Projects {
-		if _, err := db.GetProject(ctx, p.ID); err == nil {
+	for _, o := range b.Orgs {
+		if _, err := db.GetOrg(ctx, o.ID); err == nil {
 			continue
 		}
-		if err := db.CreateProject(ctx, &p); err != nil {
+		if err := db.CreateOrg(ctx, &o); err != nil {
 			return sum, err
 		}
 	}

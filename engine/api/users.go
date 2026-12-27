@@ -9,7 +9,6 @@ import (
 	"engine/auth"
 	"engine/core"
 	"engine/crypto"
-	"engine/docker"
 	"engine/email"
 	"engine/shield"
 )
@@ -62,16 +61,15 @@ func (s *Server) authStatus(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) authSetup(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Email       string `json:"email"`
-		Username    string `json:"username"`
-		Name        string `json:"name"`
-		Password    string `json:"password"`
-		OrgName     string `json:"org_name"`
-		OrgSlug     string `json:"org_slug"`
-		ProjectName string `json:"project_name"`
+		Email    string `json:"email"`
+		Username string `json:"username"`
+		Name     string `json:"name"`
+		Password string `json:"password"`
+		OrgName  string `json:"org_name"`
+		OrgSlug  string `json:"org_slug"`
 	}
 	if err := readJSON(w, r, &req); err != nil || strings.TrimSpace(req.Email) == "" || strings.TrimSpace(req.Name) == "" {
-		writeErr(w, http.StatusBadRequest, "email, name, username, password, org_name, and project_name are required")
+		writeErr(w, http.StatusBadRequest, "email, name, username, password, and org_name are required")
 		return
 	}
 	email := strings.ToLower(strings.TrimSpace(req.Email))
@@ -87,10 +85,6 @@ func (s *Server) authSetup(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(req.OrgSlug) == "" {
 		orgSlug = core.SanitizeCodeBase(orgName)
 	}
-	projName := strings.TrimSpace(req.ProjectName)
-	if projName == "" {
-		projName = "default"
-	}
 	hash, err := auth.HashPassword(req.Password)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -99,14 +93,12 @@ func (s *Server) authSetup(w http.ResponseWriter, r *http.Request) {
 	uid, _ := crypto.NewID()
 	oid, _ := crypto.NewID()
 	mid, _ := crypto.NewID()
-	pid, _ := crypto.NewID()
 	sid, _ := crypto.NewID()
 	rawTok, _ := crypto.NewToken()
 	now := core.NowUTC()
 	exp := time.Now().UTC().Add(7 * 24 * time.Hour)
-	netName := docker.ProjectNetwork(pid)
 
-	// Atomic BEGIN IMMEDIATE guarantees owner + org + member + project + session are created together ONCE.
+	// Atomic BEGIN IMMEDIATE guarantees owner + org + member + session are created together ONCE.
 	conn, err := s.d.DB.SQL().Conn(r.Context())
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -155,13 +147,6 @@ func (s *Server) authSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := conn.ExecContext(r.Context(), `
-		INSERT INTO projects (id, org_id, name, network, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		pid, oid, projName, netName, now, now,
-	); err != nil {
-		writeErr(w, http.StatusConflict, err.Error())
-		return
-	}
-	if _, err := conn.ExecContext(r.Context(), `
 		INSERT INTO sessions (id, user_id, org_id, token_hash, ip, user_agent, expires_at, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		sid, uid, oid, crypto.HashToken(rawTok), clientIP(r), r.UserAgent(), exp.Format(time.RFC3339), now,
@@ -176,10 +161,9 @@ func (s *Server) authSetup(w http.ResponseWriter, r *http.Request) {
 	committed = true
 	setSessionCookie(w, rawTok, exp)
 	writeJSON(w, http.StatusCreated, map[string]any{
-		"user":    core.User{ID: uid, Email: email, Username: username, Name: strings.TrimSpace(req.Name), Role: "owner", CreatedAt: now, UpdatedAt: now},
-		"org":     core.Org{ID: oid, Name: orgName, Slug: orgSlug, Role: "owner", CreatedAt: now, UpdatedAt: now},
-		"project": core.Project{ID: pid, OrgID: oid, Name: projName, Network: netName, CreatedAt: now, UpdatedAt: now},
-		"token":   rawTok,
+		"user":  core.User{ID: uid, Email: email, Username: username, Name: strings.TrimSpace(req.Name), Role: "owner", CreatedAt: now, UpdatedAt: now},
+		"org":   core.Org{ID: oid, Name: orgName, Slug: orgSlug, Role: "owner", CreatedAt: now, UpdatedAt: now},
+		"token": rawTok,
 	})
 }
 

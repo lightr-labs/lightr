@@ -4,7 +4,6 @@ import {
   Add01Icon,
   Building02Icon,
   Database01Icon,
-  Folder01Icon,
   Globe02Icon,
   Layers01Icon,
   Logout01Icon,
@@ -31,7 +30,7 @@ import {
 } from "@/components/ui/command";
 import { useNodes } from "@/lib/api/platform";
 import type { components } from "@/lib/api/schema";
-import { useDomains, useProjects, useServices } from "@/lib/api/workloads";
+import { useDomains, useServices } from "@/lib/api/workloads";
 import { orgHref } from "@/lib/org";
 
 type Org = components["schemas"]["OrgDTO"];
@@ -80,8 +79,7 @@ export function GlobalPalette({
   onLogout: () => void;
 }) {
   const router = useRouter();
-  const { data: projects = [] } = useProjects();
-  const { data: workloads = [] } = useServices("app");
+  const { data: projects = [] } = useServices("app");
   const { data: databases = [] } = useServices("database");
   const { data: domains = [] } = useDomains();
   const { data: nodes = [] } = useNodes();
@@ -98,14 +96,14 @@ export function GlobalPalette({
       title="Search"
       description="Search routes, resources, settings parameters, and actions."
     >
-      <CommandInput placeholder="Search workloads, databases, settings, actions..." />
+      <CommandInput placeholder="Search projects, databases, settings, actions..." />
       <CommandList>
         <CommandEmpty>No matches.</CommandEmpty>
 
         <CommandGroup heading="Quick actions">
-          <CommandItem value="new workload create app deploy" onSelect={() => go("/workloads/new")}>
+          <CommandItem value="new project create app deploy" onSelect={() => go("/projects/new")}>
             <HugeiconsIcon icon={Add01Icon} className="size-4" strokeWidth={1.75} />
-            <span>New workload</span>
+            <span>New project</span>
           </CommandItem>
           <CommandItem value="new database create postgres mysql redis" onSelect={() => go("/databases/new")}>
             <HugeiconsIcon icon={Database01Icon} className="size-4" strokeWidth={1.75} />
@@ -140,15 +138,15 @@ export function GlobalPalette({
           ))}
         </CommandGroup>
 
-        {(workloads.length > 0 || databases.length > 0) && (
+        {(projects.length > 0 || databases.length > 0) && (
           <>
             <CommandSeparator />
-            <CommandGroup heading="Services">
-              {workloads.map((sv) => (
+            <CommandGroup heading="Resources">
+              {projects.map((sv) => (
                 <CommandItem
                   key={sv.id}
-                  value={`workload app ${sv.name} ${sv.code} ${sv.engine}`}
-                  onSelect={() => go(`/workloads/${sv.id}`)}
+                  value={`project app ${sv.name} ${sv.code} ${sv.engine}`}
+                  onSelect={() => go(`/projects/${sv.id}`)}
                 >
                   <HugeiconsIcon icon={Layers01Icon} className="size-4" strokeWidth={1.75} />
                   <span>{sv.name}</span>
@@ -170,21 +168,10 @@ export function GlobalPalette({
           </>
         )}
 
-        {(projects.length > 0 || domains.length > 0 || nodes.length > 0) && (
+        {(domains.length > 0 || nodes.length > 0) && (
           <>
             <CommandSeparator />
             <CommandGroup heading="Infrastructure">
-              {projects.map((p) => (
-                <CommandItem
-                  key={p.id}
-                  value={`project ${p.name} ${p.network}`}
-                  onSelect={() => go("/projects")}
-                >
-                  <HugeiconsIcon icon={Folder01Icon} className="size-4" strokeWidth={1.75} />
-                  <span>{p.name}</span>
-                  <CommandShortcut>project</CommandShortcut>
-                </CommandItem>
-              ))}
               {domains.map((d) => (
                 <CommandItem
                   key={d.id}

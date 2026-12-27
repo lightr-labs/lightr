@@ -187,7 +187,13 @@ function BuildsTab({ serviceId }: { serviceId: string }) {
                           onClick={() => {
                             void activate
                               .mutateAsync(b.job_id)
-                              .then(() => toast.success("Build queued."))
+                              .then((res) =>
+                                toast.success(
+                                  res.queue_position && res.queue_position > 0
+                                    ? `Build queued (#${res.queue_position}) — on hold.`
+                                    : "Build started.",
+                                ),
+                              )
                               .catch((err) => toast.error(errorMessage(err)));
                           }}
                         >
@@ -219,7 +225,7 @@ function PreviewsTab({ serviceId }: { serviceId: string }) {
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-col gap-2 rounded-lg border p-3">
-        <div className="grid grid-cols-2 gap-2">
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           <Input
             placeholder="branch"
             value={branch}
@@ -405,7 +411,7 @@ function WorkloadDetailBody({
           <SheetDescription className="font-mono text-xs">{endpoint}</SheetDescription>
         </SheetHeader>
 
-        <Tabs defaultValue="config" className="px-4 pt-4">
+        <Tabs defaultValue="config" className="px-4 pt-3">
           <TabsList className="grid w-full grid-cols-4">
             <TabsTrigger value="config">Config</TabsTrigger>
             <TabsTrigger value="env">Env</TabsTrigger>
@@ -421,7 +427,13 @@ function WorkloadDetailBody({
                 onClick={() => {
                   void deploy
                     .mutateAsync({ id: service.id })
-                    .then(() => toast.success("Deploy queued."))
+                    .then((res) =>
+                      toast.success(
+                        res.queue_position && res.queue_position > 0
+                          ? `Deploy queued (#${res.queue_position}) — on hold.`
+                          : "Deploy started.",
+                      ),
+                    )
                     .catch((err) => toast.error(errorMessage(err)));
                 }}
               >
@@ -435,7 +447,13 @@ function WorkloadDetailBody({
                 onClick={() => {
                   void deploy
                     .mutateAsync({ id: service.id, noCache: true })
-                    .then(() => toast.success("Rebuild queued."))
+                    .then((res) =>
+                      toast.success(
+                        res.queue_position && res.queue_position > 0
+                          ? `Rebuild queued (#${res.queue_position}) — on hold.`
+                          : "Rebuild started.",
+                      ),
+                    )
                     .catch((err) => toast.error(errorMessage(err)));
                 }}
               >
@@ -488,7 +506,7 @@ function WorkloadDetailBody({
                 Edit
               </Button>
               <Button size="sm" variant="ghost" asChild>
-                <Link href={href(`/workloads/${service.id}`)}>Open page</Link>
+                <Link href={href(`/projects/${service.id}`)}>Open page</Link>
               </Button>
               <Button size="sm" variant="ghost" asChild>
                 <Link href={href(`/live/logs?service=${service.id}`)}>Logs</Link>
@@ -500,7 +518,7 @@ function WorkloadDetailBody({
 
             {editing && (
               <div className="flex flex-col gap-3 rounded-lg border p-3">
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   <div className="flex flex-col gap-1">
                     <Label className="text-xs">Name</Label>
                     <Input value={draftName} onChange={(e) => setDraftName(e.target.value)} className="h-8 text-xs" />

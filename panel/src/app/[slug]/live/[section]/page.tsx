@@ -15,7 +15,7 @@ export default async function OrgLiveSectionPage({
   const sp = await searchParams;
   const serviceId = typeof sp.service === "string" ? sp.service : "";
   if (section === "terminal" && serviceId) {
-    redirect(orgHref(slug, `/workloads/${serviceId}/terminal`));
+    redirect(orgHref(slug, `/projects/${serviceId}/terminal`));
   }
   if (section === "console" && serviceId) {
     redirect(orgHref(slug, `/databases/${serviceId}/console`));

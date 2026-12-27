@@ -7,5 +7,5 @@ export const dynamic = "force-dynamic";
 
 export default async function LegacyWorkloadsPage() {
   const snapshot = await getSessionSnapshot();
-  redirect(resolveOrgPath(snapshot, "/workloads"));
+  redirect(resolveOrgPath(snapshot, "/projects"));
 }

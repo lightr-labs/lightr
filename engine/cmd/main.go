@@ -621,13 +621,11 @@ func (c *ServeCmd) Run() error {
 			}
 			notif.Emit(t, fmt.Sprintf("Container %s: %s", ev.Action, ev.Name), "service_id="+ev.ServiceID, nil)
 			if b := busPtr.Load(); b != nil && ev.ServiceID != "" {
-				if sv, err := db.GetService(ctx, ev.ServiceID); err == nil {
-					if pr, err := db.GetProject(ctx, sv.ProjectID); err == nil && pr.OrgID != "" {
-						b.Publish(api.BusEvent{
-							OrgID: pr.OrgID, Type: "container.event", Resource: "services", ResourceID: ev.ServiceID,
-							Status: ev.Action, Message: "container " + ev.Action + ": " + ev.Name,
-						})
-					}
+				if sv, err := db.GetService(ctx, ev.ServiceID); err == nil && sv.OrgID != "" {
+					b.Publish(api.BusEvent{
+						OrgID: sv.OrgID, Type: "container.event", Resource: "services", ResourceID: ev.ServiceID,
+						Status: ev.Action, Message: "container " + ev.Action + ": " + ev.Name,
+					})
 				}
 			}
 		})
@@ -675,6 +673,11 @@ func (c *ServeCmd) Run() error {
 		Docker: dkr, Caddy: cad, DNS: ver, Cron: cr, Notify: notif, Email: mailer, Files: sb,
 		Metrics: col, Monitor: mon, Janitor: jan, BuildSem: sem, Cluster: cpx, ConfigPath: c.Config,
 	})
+	if n, rErr := q.Recover(ctx); rErr != nil {
+		slog.Warn("deploy queue recovery warning", "err", rErr)
+	} else if n > 0 {
+		slog.Info("resumed queued deploy jobs", "count", n)
+	}
 	busPtr.Store(srv.Bus())
 	hs := &http.Server{
 		Addr:              cfg.APIAddr,

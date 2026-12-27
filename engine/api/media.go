@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -453,23 +454,7 @@ func (s *Server) listDatabaseVersions(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"engines": docker.ListDBEnginesLive(r.Context())})
 }
 
-func (s *Server) serviceConnection(w http.ResponseWriter, r *http.Request) {
-	sv, ok := s.requireServiceAccess(w, r, r.PathValue("id"), "viewer")
-	if !ok {
-		return
-	}
-	p, _ := currentPrincipal(r.Context())
-	proj, _ := s.d.DB.GetProject(r.Context(), sv.ProjectID)
-	if sv.Kind != "database" {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"service_id": sv.ID,
-			"host":       sv.Code,
-			"port":       sv.Port,
-			"network":    projNetwork(proj),
-			"image":      sv.Image,
-		})
-		return
-	}
+func (s *Server) buildDBConnection(ctx context.Context, sv *core.Service, includeSecret bool) (*DBConnectionDTO, core.DBSpec, docker.DBConnectionStrings) {
 	var dsp core.DBSpec
 	_ = json.Unmarshal([]byte(sv.SpecJSON), &dsp)
 	def, _ := docker.LookupDB(sv.Engine)
@@ -477,53 +462,176 @@ func (s *Server) serviceConnection(w http.ResponseWriter, r *http.Request) {
 	if port <= 0 {
 		port = def.DefaultPort
 	}
+	user := strings.TrimSpace(dsp.Username)
+	dbName := strings.TrimSpace(dsp.DBName)
 	pw := ""
-	canReveal := roleRank(p.role) >= roleRank("admin")
-	if proj != nil && proj.OrgID != "" {
-		canReveal = s.hasOrgAccess(r.Context(), p, proj.OrgID, "admin")
-	}
-	if canReveal {
-		if dsp.Encrypted && dsp.PasswordEnc != "" && s.d.Cipher != nil {
-			pw, _ = s.d.Cipher.Decrypt(dsp.PasswordEnc, crypto.AAD("services", "spec_json", sv.ID))
-		} else {
+	if includeSecret {
+		if dsp.PasswordEnc != "" && s.d.Cipher != nil {
+			if dec, err := s.d.Cipher.Decrypt(dsp.PasswordEnc, crypto.AAD("services", "spec_json", sv.ID)); err == nil && dec != "" {
+				pw = dec
+			}
+		}
+		if pw == "" {
 			pw = dsp.PasswordPlain
 		}
-		if pw != "" && proj != nil {
-			s.writeRevealAudit(r.Context(), r, proj.OrgID, "service.connection", sv.ID)
+	}
+	// Legacy/existing container fallback: inspect container env vars when SQLite fields are missing.
+	if s.d.Docker != nil && sv.ContainerID != "" && (user == "" || dbName == "" || (includeSecret && pw == "")) {
+		if insp, err := s.d.Docker.Inspect(ctx, sv.ContainerID); err == nil && insp.Container.Config != nil {
+			eu, ep, ed := docker.ExtractDBCredsFromEnv(sv.Engine, insp.Container.Config.Env)
+			if user == "" {
+				user = eu
+			}
+			if dbName == "" {
+				dbName = ed
+			}
+			if includeSecret && pw == "" {
+				pw = ep
+			}
+		}
+	}
+	if user == "" && def.DefaultUser != "" {
+		user = def.DefaultUser
+	}
+	if dbName == "" && def.DefaultDB != "" {
+		if strings.EqualFold(sv.Engine, "postgres") || strings.EqualFold(sv.Engine, "pgvector") {
+			dbName = user
+		} else {
+			dbName = def.DefaultDB
 		}
 	}
 	ver := dsp.Version
 	if ver == "" {
 		ver = def.DefaultVer
 	}
-	connURL := docker.DBConnURLTLS(sv.Engine, dsp.Username, pw, sv.Code, port, dsp.DBName, dsp.TLSEnabled)
-	resp := map[string]any{
-		"service_id":      sv.ID,
-		"engine":          sv.Engine,
-		"version":         ver,
-		"host":            sv.Code,
-		"port":            port,
-		"db_name":         dsp.DBName,
-		"username":        dsp.Username,
-		"tls_enabled":     dsp.TLSEnabled,
-		"expose_external": dsp.ExposeExternal,
-		"external_port":   dsp.ExternalPort,
-		"has_password":    dsp.PasswordEnc != "" || dsp.PasswordPlain != "",
-		"volume_path":     dsp.VolumePath,
-		"network":         projNetwork(proj),
-		"connection_url":  connURL,
+	pubIP := ""
+	if s.d.DNS != nil {
+		pubIP, _ = s.d.DNS.PublicIPs(ctx)
 	}
-	if canReveal && pw != "" {
-		resp["password"] = pw
+	extDomain := ""
+	if doms, err := s.d.DB.ListDomains(ctx, sv.ID); err == nil {
+		for _, d := range doms {
+			h := strings.TrimSpace(d.Hostname)
+			if d.Kind != "preview" && h != "" && net.ParseIP(h) == nil {
+				extDomain = h
+				break
+			}
+		}
 	}
-	writeJSON(w, http.StatusOK, resp)
+	if extDomain == "" && s.d.Config != nil {
+		h := strings.TrimSpace(s.d.Config.Hostname)
+		if h != "" && net.ParseIP(h) == nil {
+			extDomain = h
+		}
+	}
+	cs := docker.BuildDBConnections(
+		sv.Engine, user, pw, sv.Code, port, dbName,
+		dsp.TLSEnabled, dsp.ExposeExternal, dsp.ExternalPort,
+		extDomain, pubIP,
+	)
+	extEnabled := dsp.ExposeExternal && dsp.ExternalPort > 0
+	internalPort := port
+	if def.NativePort > 0 && def.HTTPPort > 0 {
+		internalPort = def.NativePort
+	}
+	dto := &DBConnectionDTO{
+		Engine:          sv.Engine,
+		Version:         ver,
+		InternalHost:    sv.Code,
+		InternalPort:    internalPort,
+		Database:        dbName,
+		Username:        user,
+		InternalURI:     cs.InternalURL,
+		InternalHTTPURI: cs.InternalHTTPURL,
+		ExternalEnabled: extEnabled,
+		ExternalHost:    cs.ExternalHost,
+		ExternalIP:      cs.ExternalIP,
+		ExternalDomain:  cs.ExternalDomain,
+		ExternalPort:    dsp.ExternalPort,
+		ExternalURI:     cs.ExternalURL,
+		ExternalIPURI:   cs.ExternalIPURL,
+		ExternalHTTPURI: cs.ExternalHTTPURL,
+		TLSEnabled:      dsp.TLSEnabled,
+	}
+	if includeSecret && pw != "" {
+		dto.Password = pw
+	}
+	return dto, dsp, cs
 }
 
-func projNetwork(p *core.Project) string {
-	if p == nil {
-		return ""
+func (s *Server) serviceConnection(w http.ResponseWriter, r *http.Request) {
+	sv, ok := s.requireServiceAccess(w, r, r.PathValue("id"), "viewer")
+	if !ok {
+		return
 	}
-	return p.Network
+	p, _ := currentPrincipal(r.Context())
+	netName := docker.OrgNetwork(sv.OrgID)
+	if sv.Kind != "database" {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"service_id": sv.ID,
+			"host":       sv.Code,
+			"port":       sv.Port,
+			"network":    netName,
+			"image":      sv.Image,
+		})
+		return
+	}
+	canReveal := roleRank(p.role) >= roleRank("admin")
+	if sv.OrgID != "" {
+		canReveal = s.hasOrgAccess(r.Context(), p, sv.OrgID, "admin")
+	}
+	conn, dsp, cs := s.buildDBConnection(r.Context(), sv, canReveal)
+	if canReveal && conn.Password != "" && sv.OrgID != "" {
+		s.writeRevealAudit(r.Context(), r, sv.OrgID, "service.connection", sv.ID)
+	}
+	resp := map[string]any{
+		"service_id":       sv.ID,
+		"engine":           conn.Engine,
+		"version":          conn.Version,
+		"host":             conn.InternalHost,
+		"internal_host":    conn.InternalHost,
+		"port":             conn.InternalPort,
+		"internal_port":    conn.InternalPort,
+		"external_enabled": conn.ExternalEnabled,
+		"external_host":    conn.ExternalHost,
+		"external_ip":      conn.ExternalIP,
+		"external_domain":  conn.ExternalDomain,
+		"db_name":          conn.Database,
+		"database":         conn.Database,
+		"username":         conn.Username,
+		"tls_enabled":      conn.TLSEnabled,
+		"expose_external":  conn.ExternalEnabled,
+		"external_port":    conn.ExternalPort,
+		"has_password":     dsp.PasswordEnc != "" || dsp.PasswordPlain != "" || conn.Password != "",
+		"volume_path":      dsp.VolumePath,
+		"network":          netName,
+		"connection_url":   conn.InternalURI,
+		"internal_url":     conn.InternalURI,
+		"internal_uri":     conn.InternalURI,
+	}
+	if conn.InternalHTTPURI != "" {
+		resp["internal_http_url"] = conn.InternalHTTPURI
+		resp["internal_http_uri"] = conn.InternalHTTPURI
+	}
+	if conn.ExternalURI != "" {
+		resp["external_url"] = conn.ExternalURI
+		resp["external_uri"] = conn.ExternalURI
+	}
+	if cs.ExternalDomainURL != "" {
+		resp["external_domain_url"] = cs.ExternalDomainURL
+	}
+	if conn.ExternalIPURI != "" {
+		resp["external_ip_url"] = conn.ExternalIPURI
+		resp["external_ip_uri"] = conn.ExternalIPURI
+	}
+	if conn.ExternalHTTPURI != "" {
+		resp["external_http_url"] = conn.ExternalHTTPURI
+		resp["external_http_uri"] = conn.ExternalHTTPURI
+	}
+	if canReveal && conn.Password != "" {
+		resp["password"] = conn.Password
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) nodeExec(w http.ResponseWriter, r *http.Request) {

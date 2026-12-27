@@ -45,36 +45,6 @@ async function apiJson<T>(
   return data as T;
 }
 
-/* ── Projects ─────────────────────────────────────────────────────────────── */
-
-export function useCreateProject() {
-  const qc = useQueryClient();
-  return useMutation<S["ProjectDTO"], ApiError, { org_id?: string; name: string; network?: string }>({
-    mutationFn: (body) => apiJson("/v1/projects", { method: "POST", body }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ["projects"] }),
-  });
-}
-
-export function useUpdateProject() {
-  const qc = useQueryClient();
-  return useMutation<S["ProjectDTO"], ApiError, { id: string; name: string }>({
-    mutationFn: ({ id, name }) =>
-      apiJson(`/v1/projects/${encodeURIComponent(id)}`, { method: "PATCH", body: { name } }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ["projects"] }),
-  });
-}
-
-export function useDeleteProject() {
-  const qc = useQueryClient();
-  return useMutation<void, ApiError, string>({
-    mutationFn: (id) => apiJson(`/v1/projects/${encodeURIComponent(id)}`, { method: "DELETE" }),
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ["projects"] });
-      void qc.invalidateQueries({ queryKey: ["services"] });
-    },
-  });
-}
-
 /* ── Providers (Git / Notify / Storage / DNS) ─────────────────────────────── */
 
 export interface ProviderDTO {
@@ -219,7 +189,7 @@ export function usePreviewBlueprint() {
 export function useDeployBlueprint() {
   const qc = useQueryClient();
   return useMutation<
-    { project: S["ProjectDTO"]; service: S["ServiceDTO"]; plan: BlueprintPlan; job?: S["JobDTO"] },
+    { service: S["ServiceDTO"]; plan: BlueprintPlan; job?: S["JobDTO"] },
     ApiError,
     { yaml: string; orgId?: string; domain?: string }
   >({
@@ -236,11 +206,10 @@ export function useDeployBlueprint() {
       });
       const data = (await res.json().catch(() => null)) as unknown;
       if (!res.ok) throw parseApiError(res.status, data, res.headers);
-      return data as { project: S["ProjectDTO"]; service: S["ServiceDTO"]; plan: BlueprintPlan; job?: S["JobDTO"] };
+      return data as { service: S["ServiceDTO"]; plan: BlueprintPlan; job?: S["JobDTO"] };
     },
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["services"] });
-      void qc.invalidateQueries({ queryKey: ["projects"] });
       void qc.invalidateQueries({ queryKey: ["domains"] });
     },
   });
@@ -327,6 +296,10 @@ export function useJobs(serviceId?: string) {
       return res.jobs ?? [];
     },
     staleTime: 10_000,
+    refetchInterval: (query) => {
+      const list = query.state.data ?? [];
+      return list.some((j) => j.status === "queued" || j.status === "running") ? 3_000 : false;
+    },
   });
 }
 
@@ -334,7 +307,12 @@ export function useCancelJob() {
   const qc = useQueryClient();
   return useMutation<unknown, ApiError, string>({
     mutationFn: (id) => apiJson(`/v1/jobs/${encodeURIComponent(id)}/cancel`, { method: "POST" }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ["jobs"] }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["jobs"] });
+      void qc.invalidateQueries({ queryKey: ["services"] });
+      void qc.invalidateQueries({ queryKey: ["service"] });
+      void qc.invalidateQueries({ queryKey: ["builds"] });
+    },
   });
 }
 
@@ -876,12 +854,30 @@ export function useDatabaseVersions() {
 }
 
 export interface ServiceConnectionDTO {
-  service_id: string;
+  service_id?: string;
   engine?: string;
   version?: string;
-  host: string;
-  port: number;
+  host?: string;
+  internal_host?: string;
+  port?: number;
+  internal_port?: number;
+  external_enabled?: boolean;
+  external_host?: string;
+  external_ip?: string;
+  external_domain?: string;
+  external_url?: string;
+  external_uri?: string;
+  external_domain_url?: string;
+  external_ip_url?: string;
+  external_ip_uri?: string;
+  external_http_url?: string;
+  external_http_uri?: string;
+  internal_url?: string;
+  internal_uri?: string;
+  internal_http_url?: string;
+  internal_http_uri?: string;
   db_name?: string;
+  database?: string;
   username?: string;
   password?: string;
   tls_enabled?: boolean;
@@ -923,7 +919,13 @@ export function useServiceConnection(serviceId: string | undefined) {
 export function useUpdateServiceAccess() {
   const qc = useQueryClient();
   return useMutation<
-    { service_id: string; expose_external: boolean; external_port: number; tls_enabled: boolean },
+    {
+      service_id: string;
+      expose_external: boolean;
+      external_port: number;
+      tls_enabled: boolean;
+      restart_required?: boolean;
+    },
     ApiError,
     { id: string; expose_external: boolean; external_port: number; tls_enabled: boolean }
   >({
@@ -935,6 +937,145 @@ export function useUpdateServiceAccess() {
     onSuccess: (_, vars) => {
       void qc.invalidateQueries({ queryKey: ["service", vars.id] });
       void qc.invalidateQueries({ queryKey: ["service-connection", vars.id] });
+    },
+  });
+}
+
+export interface RetryTLSResult {
+  domain_id: string;
+  hostname: string;
+  dns_status: string;
+  ssl_status: string;
+  tls_state: string;
+  last_error?: string;
+}
+
+export function useRetryDomainTLS() {
+  const qc = useQueryClient();
+  return useMutation<RetryTLSResult, ApiError, string>({
+    mutationFn: (domainId) =>
+      apiJson(`/v1/domains/${encodeURIComponent(domainId)}/tls/retry`, {
+        method: "POST",
+      }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["domains"] });
+    },
+  });
+}
+
+export interface MetricPointDTO {
+  ts: string;
+  cpu_pct: number;
+  mem_used: number;
+  mem_limit: number;
+  net_rx: number;
+  net_tx: number;
+  net_rx_rate: number;
+  net_tx_rate: number;
+  block_read: number;
+  block_write: number;
+  pids: number;
+  healthy: boolean;
+}
+
+export interface ServiceMetricsDTO {
+  service_id: string;
+  range: string;
+  points: MetricPointDTO[];
+}
+
+export function useServiceMetrics(
+  serviceId: string | undefined,
+  range: "15m" | "1h" | "6h" | "24h",
+  live: boolean,
+) {
+  return useQuery<ServiceMetricsDTO, ApiError>({
+    queryKey: ["service-metrics", serviceId ?? "", range],
+    enabled: Boolean(serviceId),
+    queryFn: () =>
+      apiJson<ServiceMetricsDTO>(
+        `/v1/services/${encodeURIComponent(serviceId ?? "")}/metrics?range=${encodeURIComponent(range)}`,
+        { method: "GET" },
+      ),
+    refetchInterval: live ? 10_000 : false,
+    refetchIntervalInBackground: false,
+    staleTime: 8_000,
+    retry: false,
+  });
+}
+
+export interface QueryResultDTO {
+  columns: string[];
+  rows: string[][];
+  row_count: number;
+  truncated: boolean;
+  duration_ms: number;
+  raw_output?: string;
+  error?: string;
+}
+
+export function useRunServiceQuery(serviceId: string) {
+  return useMutation<QueryResultDTO, ApiError, { query: string; limit?: number }>({
+    mutationFn: (body) =>
+      apiJson<QueryResultDTO>(
+        `/v1/services/${encodeURIComponent(serviceId)}/query`,
+        { method: "POST", body },
+      ),
+  });
+}
+
+export interface BackupRunDTO {
+  id: string;
+  service_id?: string;
+  provider_id?: string;
+  kind: string;
+  status: string;
+  artifact_key?: string;
+  size_bytes: number;
+  sha256?: string;
+  created_at?: string;
+  finished_at?: string;
+}
+
+export function useBackupRuns(serviceId?: string) {
+  return useQuery<BackupRunDTO[], ApiError>({
+    queryKey: ["backup-runs", serviceId ?? "all"],
+    queryFn: async () => {
+      const qs = serviceId ? `?service_id=${encodeURIComponent(serviceId)}` : "";
+      const res = await apiJson<{ jobs?: BackupRunDTO[] }>(`/v1/backups/runs${qs}`, {
+        method: "GET",
+      });
+      return res.jobs ?? [];
+    },
+    staleTime: 10_000,
+  });
+}
+
+export function useRestoreBackupRun() {
+  const qc = useQueryClient();
+  return useMutation<Record<string, unknown>, ApiError, string>({
+    mutationFn: (jobId) =>
+      apiJson(`/v1/backups/runs/${encodeURIComponent(jobId)}/restore`, {
+        method: "POST",
+        body: {},
+      }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["backup-runs"] });
+      void qc.invalidateQueries({ queryKey: ["jobs"] });
+    },
+  });
+}
+
+export function useVerifyBackupRun() {
+  const qc = useQueryClient();
+  return useMutation<Record<string, unknown>, ApiError, string>({
+    mutationFn: (jobId) =>
+      apiJson(`/v1/backups/runs/${encodeURIComponent(jobId)}/verify`, {
+        method: "POST",
+      }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["backup-runs"] });
+      void qc.invalidateQueries({ queryKey: ["jobs"] });
     },
   });
 }
@@ -1037,9 +1178,6 @@ export function useUpdateServiceLimits() {
       port?: number;
       auto_port?: boolean;
       restart_policy?: string;
-      memory_mb?: number;
-      cpu_limit?: number;
-      pids_limit?: number;
       db_version?: string;
     }
   >({

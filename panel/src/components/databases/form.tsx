@@ -30,7 +30,7 @@ import {
 } from "@/components/ui/select";
 import { errorMessage } from "@/lib/api/errors";
 import { useDatabaseVersions } from "@/lib/api/platform";
-import { useCreateService, useDeployService, useProjects } from "@/lib/api/workloads";
+import { useCreateService, useDeployService } from "@/lib/api/workloads";
 import { cn } from "@/lib/utils";
 
 const DB_PRESETS = [
@@ -56,13 +56,11 @@ function autoDbName(engine: string): string {
 
 export function DatabaseForm() {
   const router = useRouter();
-  const { href } = useOrgContext();
-  const { data: projects = [] } = useProjects();
+  const { activeOrg, href } = useOrgContext();
   const { data: remoteEngines = [] } = useDatabaseVersions();
   const create = useCreateService();
   const deploy = useDeployService();
 
-  const [projectId, setProjectId] = useState("");
   const [name, setName] = useState("");
   const [environment, setEnvironment] = useState("prod");
   const [engine, setEngine] = useState<string>(DB_PRESETS[0].id);
@@ -72,7 +70,6 @@ export function DatabaseForm() {
   const [dbName, setDbName] = useState("");
   const [password, setPassword] = useState("");
 
-  const effectiveProject = projectId || projects[0]?.id || "";
   const activePreset = DB_PRESETS.find((p) => p.id === engine) ?? DB_PRESETS[0];
   const remoteDef = remoteEngines.find((e) => e.name === engine);
   const versionOptions: readonly string[] =
@@ -89,7 +86,6 @@ export function DatabaseForm() {
     : formatDbVersion(engine, effectiveVersion, defaultVer).title;
 
   const onSubmit = async () => {
-    if (!effectiveProject) return;
     const spec = JSON.stringify({
       version: effectiveVersion,
       username: username.trim() || undefined,
@@ -100,7 +96,7 @@ export function DatabaseForm() {
     const resolvedName = name.trim() || autoDbName(engine);
     try {
       const res = await create.mutateAsync({
-        project_id: effectiveProject,
+        org_id: activeOrg?.id,
         kind: "database",
         engine,
         name: resolvedName,
@@ -140,7 +136,7 @@ export function DatabaseForm() {
           <CardTitle className="text-sm">Engine</CardTitle>
         </CardHeader>
         <CardContent className="flex flex-col gap-4 py-4">
-          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
             {DB_PRESETS.map((preset) => {
               const selected = engine === preset.id;
               return (
@@ -173,24 +169,7 @@ export function DatabaseForm() {
             })}
           </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <div className="flex flex-col gap-1.5">
-              <Label className="text-xs">Project</Label>
-              <Select value={effectiveProject} onValueChange={setProjectId}>
-                <SelectTrigger size="sm" className="w-full text-xs">
-                  <SelectValue placeholder="Select project" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectGroup>
-                    {projects.map((p) => (
-                      <SelectItem key={p.id} value={p.id} className="text-xs">
-                        {p.name}
-                      </SelectItem>
-                    ))}
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
-            </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="db-name" className="text-xs">Name</Label>
               <Input
@@ -209,7 +188,7 @@ export function DatabaseForm() {
                     {selectedVersionLabel}
                   </span>
                 </SelectTrigger>
-                <SelectContent className="min-w-[240px]">
+                <SelectContent className="sm:min-w-[240px]">
                   <SelectGroup>
                     {versionOptions.map((v) => {
                       const info = formatDbVersion(engine, v, defaultVer);
@@ -306,7 +285,6 @@ export function DatabaseForm() {
           </Button>
           <Button
             size="sm"
-            disabled={!effectiveProject}
             loading={create.isPending}
             onClick={() => void onSubmit()}
           >

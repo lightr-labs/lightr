@@ -16,22 +16,23 @@ const (
 )
 
 type Job struct {
-	ID          string `json:"id"`
-	ServiceID   string `json:"service_id,omitempty"`
-	ScheduleID  string `json:"schedule_id,omitempty"`
-	ProviderID  string `json:"provider_id,omitempty"`
-	Kind        string `json:"kind"` // deploy, rollback, backup, restore, cron, prune, install
-	Status      string `json:"status"`
-	CommitSHA   string `json:"commit_sha,omitempty"`
-	ImageTag    string `json:"image_tag,omitempty"`
-	ArtifactKey string `json:"artifact_key,omitempty"`
-	SizeBytes   int64  `json:"size_bytes"`
-	SHA256      string `json:"sha256,omitempty"`
-	ExitCode    *int64 `json:"exit_code,omitempty"`
-	LogPath     string `json:"log_path"`
-	CreatedAt   string `json:"created_at"`
-	StartedAt   string `json:"started_at,omitempty"`
-	FinishedAt  string `json:"finished_at,omitempty"`
+	ID            string `json:"id"`
+	ServiceID     string `json:"service_id,omitempty"`
+	ScheduleID    string `json:"schedule_id,omitempty"`
+	ProviderID    string `json:"provider_id,omitempty"`
+	Kind          string `json:"kind"` // deploy, rollback, backup, restore, cron, prune, install
+	Status        string `json:"status"`
+	QueuePosition int    `json:"queue_position,omitempty"`
+	CommitSHA     string `json:"commit_sha,omitempty"`
+	ImageTag      string `json:"image_tag,omitempty"`
+	ArtifactKey   string `json:"artifact_key,omitempty"`
+	SizeBytes     int64  `json:"size_bytes"`
+	SHA256        string `json:"sha256,omitempty"`
+	ExitCode      *int64 `json:"exit_code,omitempty"`
+	LogPath       string `json:"log_path"`
+	CreatedAt     string `json:"created_at"`
+	StartedAt     string `json:"started_at,omitempty"`
+	FinishedAt    string `json:"finished_at,omitempty"`
 }
 
 const jobCols = `id, service_id, schedule_id, provider_id, kind, status, commit_sha, image_tag,
@@ -153,6 +154,66 @@ func (d *DB) FailStaleJobs(ctx context.Context) (int64, error) {
 		return 0, err
 	}
 	return res.RowsAffected()
+}
+
+// ReconcileJobsOnRestart fails interrupted running jobs (all kinds) and non-deploy queued jobs,
+// while preserving queued deploy/rollback jobs so the persistent FIFO queue worker can resume them.
+func (d *DB) ReconcileJobsOnRestart(ctx context.Context) (int64, error) {
+	now := NowUTC()
+	res, err := d.sql.ExecContext(ctx, `
+		UPDATE jobs
+		SET status = ?, exit_code = -1, finished_at = ?
+		WHERE status = ? OR (status = ? AND kind NOT IN ('deploy', 'rollback'))`,
+		JobFailed, now, JobRunning, JobQueued,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// ListQueuedDeployJobs returns all queued deploy/rollback jobs in strict FIFO order.
+func (d *DB) ListQueuedDeployJobs(ctx context.Context) ([]Job, error) {
+	rows, err := d.sql.QueryContext(ctx, `
+		SELECT `+jobCols+` FROM jobs
+		WHERE status = ? AND kind IN ('deploy', 'rollback')
+		ORDER BY created_at ASC, rowid ASC`, JobQueued)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Job{}
+	for rows.Next() {
+		j, err := scanJob(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *j)
+	}
+	return out, rows.Err()
+}
+
+// QueuePositions returns 1-based FIFO positions for all queued deploy/rollback jobs.
+func (d *DB) QueuePositions(ctx context.Context) (map[string]int, error) {
+	rows, err := d.sql.QueryContext(ctx, `
+		SELECT id FROM jobs
+		WHERE status = ? AND kind IN ('deploy', 'rollback')
+		ORDER BY created_at ASC, rowid ASC`, JobQueued)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]int)
+	pos := 1
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = pos
+		pos++
+	}
+	return out, rows.Err()
 }
 
 func (d *DB) DeleteJob(ctx context.Context, id string) error {

@@ -31,14 +31,6 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/menu";
 import { Input } from "@/components/ui/input";
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   Table,
@@ -50,24 +42,22 @@ import {
 } from "@/components/ui/table";
 import { errorMessage } from "@/lib/api/errors";
 import type { components } from "@/lib/api/schema";
-import { useDeleteService, useProjects, useServices } from "@/lib/api/workloads";
+import { useDeleteService, useServices } from "@/lib/api/workloads";
 
 type Service = components["schemas"]["ServiceDTO"];
 
 export function DatabasesView() {
   const router = useRouter();
-  const { href } = useOrgContext();
+  const { activeOrg, href } = useOrgContext();
   const [search, setSearch] = useState("");
-  const [projectId, setProjectId] = useState("all");
   const [createOpen, setCreateOpen] = useState(false);
   const [selected, setSelected] = useState<Service | null>(null);
   const [upgrading, setUpgrading] = useState<Service | null>(null);
   const [toDelete, setToDelete] = useState<Service | null>(null);
 
-  const { data: projects = [] } = useProjects();
   const { data: dbs = [], isLoading } = useServices(
     "database",
-    projectId === "all" ? undefined : projectId,
+    activeOrg?.id,
     search.trim() || undefined,
   );
   const del = useDeleteService();
@@ -88,18 +78,11 @@ export function DatabasesView() {
     <FadeIn className="flex flex-col gap-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-lg font-semibold tracking-tight">Databases</h1>
-        <Button size="sm" asChild={projects.length > 0} disabled={projects.length === 0}>
-          {projects.length > 0 ? (
-            <Link href={href("/databases/new")}>
-              <HugeiconsIcon icon={Add01Icon} data-icon="inline-start" className="size-4" strokeWidth={1.75} />
-              New
-            </Link>
-          ) : (
-            <>
-              <HugeiconsIcon icon={Add01Icon} data-icon="inline-start" className="size-4" strokeWidth={1.75} />
-              New
-            </>
-          )}
+        <Button size="sm" asChild>
+          <Link href={href("/databases/new")}>
+            <HugeiconsIcon icon={Add01Icon} data-icon="inline-start" className="size-4" strokeWidth={1.75} />
+            New
+          </Link>
         </Button>
       </div>
 
@@ -111,27 +94,12 @@ export function DatabasesView() {
             strokeWidth={1.75}
           />
           <Input
-            placeholder="Search"
+            placeholder="Search databases"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             className="h-8 pl-8 text-xs"
           />
         </div>
-        <Select value={projectId} onValueChange={setProjectId}>
-          <SelectTrigger className="h-8 w-[180px] text-xs">
-            <SelectValue placeholder="All projects" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectGroup>
-              <SelectItem value="all">All projects</SelectItem>
-              {projects.map((p) => (
-                <SelectItem key={p.id} value={p.id}>
-                  {p.name}
-                </SelectItem>
-              ))}
-            </SelectGroup>
-          </SelectContent>
-        </Select>
       </div>
 
       {isLoading ? (
@@ -144,11 +112,9 @@ export function DatabasesView() {
           icon={Database01Icon}
           title="No databases"
           action={
-            projects.length > 0 ? (
-              <Button size="sm" variant="outline" asChild>
-                <Link href={href("/databases/new")}>New database</Link>
-              </Button>
-            ) : undefined
+            <Button size="sm" variant="outline" asChild>
+              <Link href={href("/databases/new")}>New database</Link>
+            </Button>
           }
         />
       ) : (
@@ -218,7 +184,7 @@ export function DatabasesView() {
         </div>
       )}
 
-      <CreateDatabaseDialog open={createOpen} onOpenChange={setCreateOpen} projects={projects} />
+      <CreateDatabaseDialog open={createOpen} onOpenChange={setCreateOpen} />
       <DatabaseDetail
         service={selected}
         onClose={() => setSelected(null)}

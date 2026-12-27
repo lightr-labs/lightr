@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -22,6 +24,118 @@ import (
 	"engine/jobs"
 )
 
+// DBMinimalCaps grants official database entrypoints the minimal POSIX capabilities
+// needed to initialize data directories (chown/chmod) and drop privileges cleanly,
+// while keeping NET_RAW, SYS_ADMIN, SYS_PTRACE, and all other capabilities dropped.
+var DBMinimalCaps = []string{"CHOWN", "DAC_OVERRIDE", "DAC_READ_SEARCH", "FOWNER", "SETGID", "SETUID"}
+
+var managedVolRe = regexp.MustCompile(`^lightr_vol_[a-zA-Z0-9][a-zA-Z0-9_.-]{0,120}$`)
+
+// DBNamedVolume returns the deterministic writable Docker named volume for a database service.
+func DBNamedVolume(serviceID string) string {
+	clean := strings.TrimSpace(serviceID)
+	if clean == "" {
+		return ""
+	}
+	return "lightr_vol_" + clean
+}
+
+// IsManagedNamedVolume reports whether src is a valid lightr-managed Docker named volume.
+func IsManagedNamedVolume(src string) bool {
+	return managedVolRe.MatchString(src)
+}
+
+// ExternalDBPortMin/Max define the managed host TCP port pool for optional DB external access.
+const (
+	ExternalDBPortMin = 20000
+	ExternalDBPortMax = 29999
+)
+
+// SystemReservedPorts cannot be assigned to database external TCP bindings.
+var SystemReservedPorts = map[int]string{
+	22:   "SSH",
+	80:   "HTTP / Caddy",
+	443:  "HTTPS / Caddy",
+	2019: "Caddy Admin API",
+	9090: "lightr Engine API",
+}
+
+// IsHostPortFree verifies a TCP port is currently unbound on the host.
+func IsHostPortFree(port int) bool {
+	if port < 1 || port > 65535 {
+		return false
+	}
+	ln, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
+	if err != nil {
+		return false
+	}
+	_ = ln.Close()
+	return true
+}
+
+// ValidateExternalDBPort checks range, reserved system ports, allocated DB ports, and live OS listeners.
+func ValidateExternalDBPort(port int, usedPorts map[int]string, selfID string) error {
+	if port < 1024 || port > 65535 {
+		return fmt.Errorf("external_port must be between 1024 and 65535")
+	}
+	if reason, reserved := SystemReservedPorts[port]; reserved {
+		return fmt.Errorf("port %d is reserved by %s", port, reason)
+	}
+	if ownerID, taken := usedPorts[port]; taken && ownerID != selfID {
+		return fmt.Errorf("port %d is already allocated to another database service", port)
+	}
+	if !IsHostPortFree(port) {
+		if ownerID, ok := usedPorts[port]; ok && ownerID == selfID {
+			return nil
+		}
+		return fmt.Errorf("port %d is already in use on this host", port)
+	}
+	return nil
+}
+
+// AllocateExternalDBPort selects the first free port inside 20000-29999 not in usedPorts and free on the host.
+func AllocateExternalDBPort(usedPorts map[int]string, checkHost func(int) bool) (int, error) {
+	if checkHost == nil {
+		checkHost = IsHostPortFree
+	}
+	for p := ExternalDBPortMin; p <= ExternalDBPortMax; p++ {
+		if _, reserved := SystemReservedPorts[p]; reserved {
+			continue
+		}
+		if _, taken := usedPorts[p]; taken {
+			continue
+		}
+		if checkHost(p) {
+			return p, nil
+		}
+	}
+	return 0, fmt.Errorf("no free ports available in managed range %d-%d", ExternalDBPortMin, ExternalDBPortMax)
+}
+
+// MapContainerState translates Docker inspect state fields into honest lightr service states.
+func MapContainerState(running, restarting, oomKilled bool, dockerStatus string, restartCount, exitCode int) (state, detail string) {
+	st := strings.ToLower(strings.TrimSpace(dockerStatus))
+	if restarting || st == "restarting" {
+		if exitCode != 0 {
+			return "restarting", fmt.Sprintf("restarting (exit=%d, restarts=%d)", exitCode, restartCount)
+		}
+		return "restarting", fmt.Sprintf("restarting (restarts=%d)", restartCount)
+	}
+	if oomKilled {
+		return "crashloop", "killed by OOM"
+	}
+	if running || st == "running" {
+		return "running", ""
+	}
+	if exitCode != 0 {
+		if restartCount >= 3 {
+			return "crashloop", fmt.Sprintf("crash loop (exit=%d, restarts=%d)", exitCode, restartCount)
+		}
+		return "failed", fmt.Sprintf("exited with code %d", exitCode)
+	}
+	return "stopped", ""
+}
+
 // Spec describes a hardened container launched by lightr.
 type Spec struct {
 	Name          string
@@ -32,6 +146,7 @@ type Spec struct {
 	Env           []string
 	Cmd           []string
 	Binds         []string
+	CapAdd        []string
 	Labels        map[string]string
 	InternalPort  int
 	HostPort      int
@@ -77,7 +192,13 @@ func ValidateBindsWithRoots(binds, roots []string) error {
 	}
 	for _, b := range binds {
 		src := strings.SplitN(b, ":", 2)[0]
-		if src == "" || strings.ContainsRune(src, '\x00') || !filepath.IsAbs(src) {
+		if src == "" || strings.ContainsRune(src, '\x00') {
+			return fmt.Errorf("security violation: bind source %q is invalid", src)
+		}
+		if IsManagedNamedVolume(src) {
+			continue
+		}
+		if !filepath.IsAbs(src) {
 			return fmt.Errorf("security violation: bind source %q must be an absolute path under managed roots", src)
 		}
 		clean := filepath.Clean(src)
@@ -116,6 +237,46 @@ func ValidateBindsWithRoots(binds, roots []string) error {
 	return nil
 }
 
+// BuildHostConfig constructs Docker HostConfig for managed containers without imposing
+// default CPU, memory, swap, or PID limits. Resources stay unconstrained (0 / nil) unless
+// explicitly configured with positive values on spec.
+func BuildHostConfig(spec Spec, bindings network.PortMap) *container.HostConfig {
+	rp := container.RestartPolicyUnlessStopped
+	switch spec.RestartPolicy {
+	case "always":
+		rp = container.RestartPolicyAlways
+	case "on-failure":
+		rp = container.RestartPolicyOnFailure
+	case "no":
+		rp = container.RestartPolicyDisabled
+	}
+	if spec.AutoRemove {
+		rp = container.RestartPolicyDisabled
+	}
+	var res container.Resources
+	if spec.MemoryMB > 0 {
+		res.Memory = int64(spec.MemoryMB) * 1024 * 1024
+	}
+	if spec.CPULimit > 0 {
+		res.NanoCPUs = int64(spec.CPULimit * 1e9)
+	}
+	if spec.PIDsLimit > 0 {
+		pids := int64(spec.PIDsLimit)
+		res.PidsLimit = &pids
+	}
+	return &container.HostConfig{
+		Binds: spec.Binds, PortBindings: bindings, AutoRemove: spec.AutoRemove,
+		ReadonlyRootfs: false,
+		ShmSize:        int64(spec.ShmSizeMB) * 1024 * 1024,
+		CapDrop:        []string{"ALL"},
+		CapAdd:         spec.CapAdd,
+		SecurityOpt:    []string{"no-new-privileges:true"},
+		LogConfig:      container.LogConfig{Type: "json-file", Config: map[string]string{"max-size": "10m", "max-file": "3"}},
+		RestartPolicy:  container.RestartPolicy{Name: rp},
+		Resources:      res,
+	}
+}
+
 func (c *Client) CreateAndStart(ctx context.Context, spec Spec) (string, error) {
 	if err := ValidateInternalSpec(spec, spec.BindPublic); err != nil {
 		return "", err
@@ -150,30 +311,6 @@ func (c *Client) CreateAndStart(ctx context.Context, spec Spec) (string, error) 
 			bindings[p] = []network.PortBinding{{HostIP: addr, HostPort: strconv.Itoa(spec.HostPort)}}
 		}
 	}
-	memBytes := int64(spec.MemoryMB) * 1024 * 1024
-	if memBytes <= 0 {
-		memBytes = 512 * 1024 * 1024
-	}
-	nanoCPUs := int64(spec.CPULimit * 1e9)
-	if nanoCPUs <= 0 {
-		nanoCPUs = 1e9
-	}
-	pids := int64(spec.PIDsLimit)
-	if pids <= 0 {
-		pids = 256
-	}
-	rp := container.RestartPolicyUnlessStopped
-	switch spec.RestartPolicy {
-	case "always":
-		rp = container.RestartPolicyAlways
-	case "on-failure":
-		rp = container.RestartPolicyOnFailure
-	case "no":
-		rp = container.RestartPolicyDisabled
-	}
-	if spec.AutoRemove {
-		rp = container.RestartPolicyDisabled
-	}
 	labels := map[string]string{"lightr.managed": "true"}
 	for k, v := range spec.Labels {
 		labels[k] = v
@@ -182,15 +319,7 @@ func (c *Client) CreateAndStart(ctx context.Context, spec Spec) (string, error) 
 	if len(spec.Healthcheck) > 0 {
 		cfg.Healthcheck = &container.HealthConfig{Test: spec.Healthcheck, Interval: 10 * time.Second, Timeout: 5 * time.Second, Retries: 5}
 	}
-	hostCfg := &container.HostConfig{
-		Binds: spec.Binds, PortBindings: bindings, AutoRemove: spec.AutoRemove,
-		ShmSize:       int64(spec.ShmSizeMB) * 1024 * 1024,
-		CapDrop:       []string{"ALL"},
-		SecurityOpt:   []string{"no-new-privileges:true"},
-		LogConfig:     container.LogConfig{Type: "json-file", Config: map[string]string{"max-size": "10m", "max-file": "3"}},
-		RestartPolicy: container.RestartPolicy{Name: rp},
-		Resources:     container.Resources{Memory: memBytes, NanoCPUs: nanoCPUs, PidsLimit: &pids},
-	}
+	hostCfg := BuildHostConfig(spec, bindings)
 	var netCfg *network.NetworkingConfig
 	if spec.Network != "" {
 		ep := &network.EndpointSettings{}
@@ -209,7 +338,9 @@ func (c *Client) CreateAndStart(ctx context.Context, spec Spec) (string, error) 
 	}
 	for _, extra := range spec.ExtraNetworks {
 		if extra != "" && extra != spec.Network {
-			_, _ = c.cli.NetworkConnect(ctx, extra, client.NetworkConnectOptions{Container: created.ID})
+			if err := c.EnsureNetwork(ctx, extra); err == nil {
+				_, _ = c.cli.NetworkConnect(ctx, extra, client.NetworkConnectOptions{Container: created.ID})
+			}
 		}
 	}
 	return created.ID, nil

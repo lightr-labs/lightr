@@ -1,7 +1,6 @@
 package caddy
 
 import (
-	"net"
 	"regexp"
 	"strings"
 )
@@ -22,21 +21,13 @@ func Slugify(raw string) string {
 	return s
 }
 
-// MagicDomain builds a hostname using the configured wildcard base domain when set
-// (e.g. "apps.example.com" -> "<slug>.apps.example.com"), otherwise falling back to
-// "<slug>.<server_ip>.sslip.io".
-func MagicDomain(slug, wildcardBase, serverIP string) string {
-	label := Slugify(slug)
+// MagicDomain builds a hostname strictly from a configured wildcard preview base domain
+// (e.g. "apps.example.com" -> "<slug>.apps.example.com"). Returns "" when no wildcard domain
+// is configured so services never receive synthetic raw-IP fallback hostnames.
+func MagicDomain(slug, wildcardBase, _ string) string {
 	base := strings.TrimPrefix(strings.TrimSuffix(strings.ToLower(strings.TrimSpace(wildcardBase)), "."), "*.")
-	if base != "" {
-		return label + "." + base
+	if base == "" {
+		return ""
 	}
-	ip := net.ParseIP(strings.TrimSpace(serverIP))
-	if ip == nil {
-		return label + ".127-0-0-1.sslip.io"
-	}
-	if ip4 := ip.To4(); ip4 != nil {
-		return label + "." + ip4.String() + ".sslip.io"
-	}
-	return label + "." + strings.ReplaceAll(ip.String(), ":", "-") + ".sslip.io"
+	return Slugify(slug) + "." + base
 }

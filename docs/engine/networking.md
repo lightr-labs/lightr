@@ -2,11 +2,16 @@
 
 ## Docker Isolation & Zero-IP Service Codes (`engine/docker/`, `engine/core/code.go`)
 
-- Each project uses a dedicated bridge network named `lightr_net_<project-id>` (`network.go`).
+- Each organization uses a dedicated bridge network named `lightr_net_<org_id>` (`docker.OrgNetwork(orgID)` in `network.go`), isolating containers in one organization from another with zero intermediate project-folder layer.
+- Only HTTP-routed projects/apps (`kind="app"`) attach to the shared reverse-proxy network `lightr-edge` (`ServiceExtraNetworks`). Databases (`kind="database"`) are **never** attached to `lightr-edge` and never publish host ports by default.
+- Multiple projects/apps may run on the same internal port (e.g. `3000` or `8080`) with zero host port bindings, routed by Caddy hostname matching; multiple databases may run on the same standard internal port (e.g. `5432`, `3306`, `6379`) inside their isolated organization networks with zero conflict.
+- Optional Database External TCP Access is disabled by default (`expose_external: false`). When enabled without a custom port (`external_port: 0`), `AllocateExternalDBPort` assigns a guaranteed-unique host port from the managed pool **`20000-29999`**, verified free in both SQLite and live OS TCP bind (`net.Listen("tcp", ...)`). Custom port overrides validate strictly against all allocated DB ports, reserved system ports (`22`, `80`, `443`, `2019`, `9090`), and active OS listeners, returning `409 Conflict` on collision.
+- Wildcard DNS-01 ACME policy compiles automatically when `dns.providers.cloudflare` is available and provider tokens exist; missing modules or credentials emit explicit actionable errors. `automatic_https` stays enabled with `disable: false` and `disable_redirects: false`, `/.well-known/acme-challenge/*` is never blocked by app route rules or redirects, and ACME policies emit whenever subjects exist. `POST /v1/domains/{id}/tls/retry` forces Caddy sync and live TLS re-verification, reporting `pending`, `issuing`, `active`, or `failed` with exact error detail.
+- Synthetic `sslip.io` auto-domain generation and raw-IP connection URLs are completely removed. Projects auto-assign `<slug>.<wildcard_base>` only when a wildcard preview domain is configured; otherwise they stay on their internal local hostname (`<internal_host>`) until a custom domain is attached.
 - Every service receives an immutable, collision-checked internal DNS code formatted as `<sanitized_name>-<6_alnum>` (`services.code`), preserved across restarts, redeployments, and reboots.
 - Internal-only services and databases never publish public host ports (`ValidateInternalSpec`). Sibling interpolation and `DBConnURL` resolve strictly to permanent internal service codes rather than raw container IPs.
 - Zero-downtime rollouts boot and healthcheck the replacement container without the live internal alias first, then atomically cut over the alias via `SwapAlias`.
-- Services launched with `auto_port=true` do not expose host ports; Caddy routes directly to `<container-ip>:<port>` on the project bridge network (`container.go`, `caddy/sync.go`).
+- Services launched with `auto_port=true` do not expose host ports; Caddy routes directly to `<container-ip>:<port>` on the organization bridge network (`container.go`, `caddy/sync.go`).
 - Default env injection sets `PORT=8080` and `HOST=0.0.0.0` during deployment when omitted by the service's env vars (`api/services.go`).
 - Optional `extra_networks` from `AppSpec` connect the container after creation.
 
@@ -38,7 +43,7 @@ Route order compiled by `caddy.Compile` (`compile.go`):
 2. Each registered domain (sorted alphabetically) with enabled `rules` ordered by `priority ASC`, optional per-domain `caddy_json`, and `reverse_proxy` to `<container-ip>:<port>` (or loopback fallback). When multiple replica upstreams exist, Caddy emits `round_robin` load balancing with passive health checks (`fail_duration: 30s`, `max_fails: 3`, `unhealthy_status: [502, 503, 504]`).
 3. Catch-all route without a host matcher returning `404 Not Found` directly from Caddy for raw IPs and unknown hostnames.
 
-Magic domains (`caddy/magic.go`) use the optional `magic_base_domain` setting (`<slug>.<base>`) and fall back to `<slug>.<server-ipv4>.sslip.io`.
+Magic domains (`caddy/magic.go`) use the optional `magic_base_domain` (or `preview_wildcard_domain`) setting (`<slug>.<base>`) and return empty when unconfigured (no `sslip.io` or raw-IP fallback).
 
 Supported `rules.kind` values compiled to Caddy handlers:
 

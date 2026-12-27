@@ -140,7 +140,7 @@ export interface components {
     };
     ServiceDTO: {
       id: string;
-      project_id: string;
+      org_id: string;
       node_id: string;
       parent_id?: string;
       provider_id?: string;
@@ -158,6 +158,8 @@ export interface components {
       has_password?: boolean;
       has_hook_token?: boolean;
       replica_count?: number;
+      queued_job_id?: string;
+      queue_position?: number;
       created_at: string;
       updated_at: string;
     };
@@ -168,6 +170,7 @@ export interface components {
       provider_id?: string;
       kind: string;
       status: string;
+      queue_position?: number;
       commit_sha?: string;
       image_tag?: string;
       artifact_key?: string;
@@ -196,7 +199,7 @@ export interface components {
     };
     EnvView: {
       id: string;
-      project_id?: string;
+      org_id?: string;
       service_id?: string;
       environment?: string;
       key: string;
@@ -593,7 +596,7 @@ export interface paths {
     get: {
       parameters: {
         query?: {
-          project_id?: string;
+          org_id?: string;
           kind?: string;
           q?: string;
           status?: string;
@@ -617,7 +620,7 @@ export interface paths {
       requestBody: {
         content: {
           "application/json": {
-            project_id: string;
+            org_id?: string;
             kind: string;
             engine: string;
             name: string;
@@ -858,7 +861,7 @@ export interface paths {
       parameters: {
         query?: {
           service_id?: string;
-          project_id?: string;
+          org_id?: string;
           environment?: string;
           q?: string;
         };
@@ -879,7 +882,7 @@ export interface paths {
       requestBody: {
         content: {
           "application/json": {
-            project_id?: string;
+            org_id?: string;
             service_id?: string;
             environment?: string;
             key: string;
@@ -900,7 +903,7 @@ export interface paths {
       requestBody: {
         content: {
           "application/json": {
-            project_id?: string;
+            org_id?: string;
             service_id?: string;
             environment?: string;
             raw: string;

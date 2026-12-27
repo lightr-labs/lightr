@@ -67,7 +67,7 @@ export function BlueprintsView() {
         domain: domain.trim() || undefined,
       });
       toast.success(`Deployed ${res.service.name}.`);
-      router.push(href(`/workloads/${res.service.id}`));
+      router.push(href(`/projects/${res.service.id}`));
     } catch (err) {
       toast.error(errorMessage(err));
     }

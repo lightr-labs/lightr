@@ -111,18 +111,17 @@ func TestAutoCreateDatabaseAllDefaults(t *testing.T) {
 	rawKey, _ := crypto.NewToken()
 	_ = db.CreateKey(ctx, &core.Key{ID: "root", Hash: crypto.HashToken(rawKey), Name: "root", Scope: "owner"})
 	_ = db.CreateOrg(ctx, &core.Org{ID: "org1", Name: "Acme", Slug: "acme"})
-	_ = db.CreateProject(ctx, &core.Project{ID: "proj1", OrgID: "org1", Name: "default", Network: "lightr_net_proj1"})
 
 	srv := api.NewServer(api.Deps{Version: "test", Config: &config.Config{DataDir: dir}, DB: db, Cipher: cipher})
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
 	body, _ := json.Marshal(map[string]any{
-		"project_id": "proj1",
-		"kind":       "database",
-		"engine":     "postgres",
-		"name":       "",
-		"spec_json":  "{}",
+		"org_id":    "org1",
+		"kind":      "database",
+		"engine":    "postgres",
+		"name":      "",
+		"spec_json": "{}",
 	})
 	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/v1/services", bytes.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+rawKey)

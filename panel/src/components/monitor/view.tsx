@@ -125,14 +125,14 @@ export function MonitorView({ initialTab }: { initialTab?: string } = {}) {
         </span>
       </div>
 
-      <Tabs value={tab} onValueChange={setTab} className="gap-4">
+      <Tabs value={tab} onValueChange={setTab}>
         <TabsList>
           <TabsTrigger value="metrics">Metrics</TabsTrigger>
           <TabsTrigger value="logs">Logs</TabsTrigger>
           <TabsTrigger value="events">Events</TabsTrigger>
         </TabsList>
 
-        <TabsContent value="metrics" className="flex flex-col gap-5 pt-2">
+        <TabsContent value="metrics" className="flex flex-col gap-5 pt-4">
           <TelemetryPanel />
 
           <Card className="gap-0 py-0">
@@ -238,11 +238,11 @@ export function MonitorView({ initialTab }: { initialTab?: string } = {}) {
           )}
         </TabsContent>
 
-        <TabsContent value="logs" className="pt-2">
+        <TabsContent value="logs" className="pt-4">
           <LogsPanel initialServiceId={serviceId} initialJobId={jobId} />
         </TabsContent>
 
-        <TabsContent value="events" className="pt-2">
+        <TabsContent value="events" className="pt-4">
           <EventsPanel />
         </TabsContent>
       </Tabs>

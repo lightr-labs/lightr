@@ -68,11 +68,7 @@ func (e *Engine) Trigger(ctx context.Context, scheduleID string) (*core.Job, err
 					code, rErr = e.docker.Exec(rCtx, svc.ContainerID, []string{"/bin/sh", "-c", sc.Command}, emit)
 				}
 			} else {
-				proj, pErr := e.db.GetProject(rCtx, svc.ProjectID)
-				netName := ""
-				if pErr == nil {
-					netName = proj.Network
-				}
+				netName := docker.OrgNetwork(svc.OrgID)
 				shortID := sc.ID[:min(len(sc.ID), 6)]
 				code, rErr = e.docker.RunOneOff(rCtx, docker.Spec{
 					Name: fmt.Sprintf("lightr_cron_%s_%d", shortID, time.Now().Unix()),

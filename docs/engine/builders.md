@@ -29,6 +29,19 @@ All engines honor `no_cache: true` on deploy requests (`--no-cache` for `dockerf
 | `static` | `static.go` | Generates a temporary Dockerfile based on `caddy:2-alpine` serving the publish dir on port `8080` with `encode zstd gzip` and SPA fallback `try_files {path} /index.html` |
 | `image` | `image.go` | Pulls a prebuilt image via the Moby SDK with optional registry authentication |
 
+## Strict FIFO Deploy Queue, Detached Lifecycle & Restart Recovery
+
+- `jobs.Queue` implements a persistent, single-worker (`concurrency = 1`) host-wide FIFO deploy/build queue backed by SQLite (`ORDER BY created_at ASC, rowid ASC`). Only one deploy/build runs on the host at a time.
+- Triggering a second project or redeploy while an active job is `building` or `deploying` persists the new job in `queued` (on hold) state with a 1-based `queue_position` instead of running concurrently, rejecting, or superseding earlier queued jobs.
+- State lifecycle: `queued` -> `building` (apps) / `deploying` (databases) -> `running` (or `failed` / `cancelled`).
+- As soon as the active job finishes (`succeeded`, `failed`, or `cancelled`), the queue worker immediately pops and runs the next `queued` job on a detached `context.Background()`.
+- On engine restart, `Runner.Recover` (`core.DB.ReconcileJobsOnRestart`) marks interrupted `running` jobs (all kinds) and non-deploy `queued` jobs as `failed`, while keeping `queued` `deploy`/`rollback` jobs intact. `Queue.Recover` then reloads and resumes them in strict FIFO order using the API server's registered `rebuildDeployJob` callback.
+- Explicit cancellation runs through `POST /v1/jobs/{id}/cancel`: queued jobs are removed from the FIFO queue cleanly (`cancelled`) without affecting the active deploy or other queued jobs, while running jobs are cancelled through `Runner.Cancel(jobID)`.
+- Default build timeout is `1800s` (configurable via `build_timeout_sec` in `settings`).
+- Container runtime resources are unconstrained by default (`docker.BuildHostConfig` leaves `Memory`, `MemorySwap`, `NanoCPUs`, `CPUShares`, and `PidsLimit` unset / `0` / `nil`).
+- When `auto` is selected, `engine/api/services.go` logs the chosen builder and exact detection reason (`[stage:detect] auto-selected builder=<name> (<reason>)`) before building.
+- Optional host CLI builders (`railpack`, `nixpacks`, `pack`) run an explicit `exec.LookPath` preflight check and immediately return an actionable install error referencing `POST /v1/builders/install` if missing.
+
 ## CLI Status & On-Demand Install
 
 - `build.Status(ctx)` checks `PATH` and version output for `docker_buildx`, `railpack`, `nixpacks`, and `pack`.

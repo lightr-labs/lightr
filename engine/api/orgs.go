@@ -85,34 +85,22 @@ func (s *Server) isPlatformOwner(p principal) bool {
 	return roleRank(p.role) >= roleRank("owner")
 }
 
-func (s *Server) requireProjectAccess(w http.ResponseWriter, r *http.Request, projectID, minRole string) (*core.Project, bool) {
-	p, _ := currentPrincipal(r.Context())
-	proj, err := s.d.DB.GetProject(r.Context(), projectID)
-	if err != nil {
-		delResp(w, err)
-		return nil, false
-	}
-	if proj.OrgID == "" {
-		if !s.isPlatformOwner(p) {
-			writeErr(w, http.StatusForbidden, "owner role required for unscoped project")
-			return nil, false
-		}
-		return proj, true
-	}
-	if !s.hasOrgAccess(r.Context(), p, proj.OrgID, minRole) {
-		writeErr(w, http.StatusForbidden, "access denied for organization")
-		return nil, false
-	}
-	return proj, true
-}
-
 func (s *Server) requireServiceAccess(w http.ResponseWriter, r *http.Request, serviceID, minRole string) (*core.Service, bool) {
+	p, _ := currentPrincipal(r.Context())
 	sv, err := s.d.DB.GetService(r.Context(), serviceID)
 	if err != nil {
 		delResp(w, err)
 		return nil, false
 	}
-	if _, ok := s.requireProjectAccess(w, r, sv.ProjectID, minRole); !ok {
+	if sv.OrgID == "" {
+		if !s.isPlatformOwner(p) {
+			writeErr(w, http.StatusForbidden, "owner role required for unscoped service")
+			return nil, false
+		}
+		return sv, true
+	}
+	if !s.hasOrgAccess(r.Context(), p, sv.OrgID, minRole) {
+		writeErr(w, http.StatusForbidden, "access denied for organization")
 		return nil, false
 	}
 	return sv, true

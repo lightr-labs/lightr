@@ -1,10 +1,11 @@
 "use client";
 
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useEffect } from "react";
-import { useForm, useWatch } from "react-hook-form";
+import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 import { z } from "zod";
+
+import { useOrgContext } from "@/components/shell/context";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -32,24 +33,20 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { errorMessage } from "@/lib/api/errors";
-import type { components } from "@/lib/api/schema";
 import { useCreateService } from "@/lib/api/workloads";
 
-type Project = components["schemas"]["ProjectDTO"];
-
 const DB_PRESETS = [
-  { id: "postgres", defaultVersion: "17-alpine", port: 5432 },
-  { id: "pgvector", defaultVersion: "pg17", port: 5432 },
-  { id: "mysql", defaultVersion: "8.4", port: 3306 },
-  { id: "mariadb", defaultVersion: "11", port: 3306 },
-  { id: "redis", defaultVersion: "7-alpine", port: 6379 },
-  { id: "valkey", defaultVersion: "8-alpine", port: 6379 },
-  { id: "mongo", defaultVersion: "7", port: 27017 },
-  { id: "clickhouse", defaultVersion: "24-alpine", port: 8123 },
+  { id: "postgres", defaultVersion: "19", port: 5432 },
+  { id: "pgvector", defaultVersion: "pg19", port: 5432 },
+  { id: "mysql", defaultVersion: "9.7", port: 3306 },
+  { id: "mariadb", defaultVersion: "12.3", port: 3306 },
+  { id: "redis", defaultVersion: "8", port: 6379 },
+  { id: "valkey", defaultVersion: "9.2", port: 6379 },
+  { id: "mongo", defaultVersion: "9.0", port: 27017 },
+  { id: "clickhouse", defaultVersion: "26", port: 8123 },
 ] as const;
 
 const schema = z.object({
-  project_id: z.string().min(1, "Select project"),
   name: z.string().trim().min(2, "Min 2 chars"),
   engine: z.string().min(1),
   version: z.string().trim().min(1),
@@ -64,17 +61,15 @@ type Values = z.infer<typeof schema>;
 export function CreateDatabaseDialog({
   open,
   onOpenChange,
-  projects,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  projects: Project[];
 }) {
+  const { activeOrg } = useOrgContext();
   const create = useCreateService();
   const form = useForm<Values>({
     resolver: zodResolver(schema),
     defaultValues: {
-      project_id: projects[0]?.id ?? "",
       name: "",
       engine: DB_PRESETS[0].id,
       version: DB_PRESETS[0].defaultVersion,
@@ -84,14 +79,6 @@ export function CreateDatabaseDialog({
       password: "",
     },
   });
-
-  const projectId = useWatch({ control: form.control, name: "project_id" });
-
-  useEffect(() => {
-    if (!projectId && projects[0]?.id) {
-      form.setValue("project_id", projects[0].id);
-    }
-  }, [form, projectId, projects]);
 
   const onSubmit = async (vals: Values) => {
     const preset = DB_PRESETS.find((p) => p.id === vals.engine) ?? DB_PRESETS[0];
@@ -104,7 +91,7 @@ export function CreateDatabaseDialog({
     });
     try {
       await create.mutateAsync({
-        project_id: vals.project_id,
+        org_id: activeOrg?.id,
         kind: "database",
         engine: vals.engine,
         name: vals.name,
@@ -130,34 +117,7 @@ export function CreateDatabaseDialog({
         </DialogHeader>
         <Form {...form}>
           <form onSubmit={form.handleSubmit(onSubmit)} className="flex flex-col gap-3.5">
-            <FormField
-              control={form.control}
-              name="project_id"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel className="text-xs">Project</FormLabel>
-                  <Select value={field.value} onValueChange={field.onChange}>
-                    <FormControl>
-                      <SelectTrigger className="w-full">
-                        <SelectValue placeholder="Select project" />
-                      </SelectTrigger>
-                    </FormControl>
-                    <SelectContent>
-                      <SelectGroup>
-                        {projects.map((p) => (
-                          <SelectItem key={p.id} value={p.id}>
-                            {p.name}
-                          </SelectItem>
-                        ))}
-                      </SelectGroup>
-                    </SelectContent>
-                  </Select>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <FormField
                 control={form.control}
                 name="name"
@@ -198,7 +158,7 @@ export function CreateDatabaseDialog({
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <FormField
                 control={form.control}
                 name="engine"
@@ -248,7 +208,7 @@ export function CreateDatabaseDialog({
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <FormField
                 control={form.control}
                 name="username"

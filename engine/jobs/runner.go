@@ -183,7 +183,7 @@ func NewRunner(db *core.DB, logsDir string) (*Runner, error) {
 }
 
 func (r *Runner) Recover(ctx context.Context) (int64, error) {
-	return r.db.FailStaleJobs(ctx)
+	return r.db.ReconcileJobsOnRestart(ctx)
 }
 
 func (r *Runner) Run(parentCtx context.Context, spec Spec, fn func(ctx context.Context, emit Emit, job *core.Job) (int64, error)) (*core.Job, error) {
@@ -217,7 +217,10 @@ func (r *Runner) Run(parentCtx context.Context, spec Spec, fn func(ctx context.C
 		return nil, err
 	}
 	ret := *job
-	jobCtx, cancel := context.WithCancel(parentCtx)
+	// Detach background execution from the caller's HTTP request context so closing a
+	// browser tab or hitting a proxy timeout never auto-cancels an active job/build.
+	// Explicit cancellation remains available via Runner.Cancel(jobID).
+	jobCtx, cancel := context.WithCancel(context.Background())
 	aj := &activeJob{id: id, cancel: cancel, done: make(chan struct{}), file: f, redactor: spec.Redactor, subs: make(map[*subscriber]struct{})}
 	r.mu.Lock()
 	r.active[id] = aj

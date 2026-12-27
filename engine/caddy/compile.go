@@ -267,7 +267,11 @@ func Compile(opts Options) (map[string]any, error) {
 			_ = authURL
 			handlers = append([]map[string]any{authHandler}, handlers...)
 		}
-		routes = append(routes, map[string]any{"match": []map[string]any{{"host": []string{host}}}, "handle": handlers, "terminal": true})
+		routes = append(routes, map[string]any{
+			"match":    []map[string]any{{"host": []string{host}, "not": []map[string]any{{"path": []string{"/.well-known/acme-challenge/*"}}}}},
+			"handle":   handlers,
+			"terminal": true,
+		})
 	}
 
 	routes = append(routes, map[string]any{
@@ -289,7 +293,7 @@ func Compile(opts Options) (map[string]any, error) {
 	}
 	srv := map[string]any{
 		"listen":          []string{":80", ":443"},
-		"automatic_https": map[string]any{"disable": false},
+		"automatic_https": map[string]any{"disable": false, "disable_redirects": false},
 		"trusted_proxies": map[string]any{"source": "static", "ranges": ranges},
 		"routes":          routes,
 	}
@@ -312,10 +316,14 @@ func Compile(opts Options) (map[string]any, error) {
 		tlsApp["certificates"] = map[string]any{"load_files": loadFiles}
 	}
 	var policies []map[string]any
-	if opts.ACMEEmail != "" && len(subjects) > 0 {
+	if len(subjects) > 0 {
+		issuer := map[string]any{"module": "acme"}
+		if strings.TrimSpace(opts.ACMEEmail) != "" {
+			issuer["email"] = strings.TrimSpace(opts.ACMEEmail)
+		}
 		policies = append(policies, map[string]any{
 			"subjects": subjects,
-			"issuers":  []map[string]any{{"module": "acme", "email": opts.ACMEEmail}},
+			"issuers":  []map[string]any{issuer},
 		})
 	}
 	policies = append(policies, dnsPolicies...)

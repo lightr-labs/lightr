@@ -147,11 +147,7 @@ func (s *Server) orgIDForService(ctx context.Context, serviceID string) string {
 	if err != nil {
 		return ""
 	}
-	proj, err := s.d.DB.GetProject(ctx, sv.ProjectID)
-	if err != nil {
-		return ""
-	}
-	return proj.OrgID
+	return sv.OrgID
 }
 
 // streamEvents exposes GET /v1/events/stream — a persistent organization-scoped NDJSON push stream.

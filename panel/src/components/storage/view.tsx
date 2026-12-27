@@ -313,7 +313,7 @@ export function StorageView({ initialTab = "overview" }: { initialTab?: StorageT
         </div>
       </div>
 
-      <Tabs value={tab} onValueChange={setTab} className="gap-4">
+      <Tabs value={tab} onValueChange={setTab}>
         <TabsList>
           <TabsTrigger value="overview">Overview</TabsTrigger>
           <TabsTrigger value="containers">Containers</TabsTrigger>
@@ -323,7 +323,7 @@ export function StorageView({ initialTab = "overview" }: { initialTab?: StorageT
           <TabsTrigger value="files">Files</TabsTrigger>
         </TabsList>
 
-        <TabsContent value="overview">
+        <TabsContent value="overview" className="pt-4">
           <Card className="gap-0 py-0">
             <CardHeader className="border-b py-3.5">
               <CardTitle className="text-sm">Disk usage</CardTitle>
@@ -355,19 +355,19 @@ export function StorageView({ initialTab = "overview" }: { initialTab?: StorageT
           </Card>
         </TabsContent>
 
-        <TabsContent value="containers">
+        <TabsContent value="containers" className="pt-4">
           <DockerResourceTable resource="containers" />
         </TabsContent>
-        <TabsContent value="images">
+        <TabsContent value="images" className="pt-4">
           <DockerResourceTable resource="images" />
         </TabsContent>
-        <TabsContent value="volumes">
+        <TabsContent value="volumes" className="pt-4">
           <DockerResourceTable resource="volumes" />
         </TabsContent>
-        <TabsContent value="networks">
+        <TabsContent value="networks" className="pt-4">
           <DockerResourceTable resource="networks" />
         </TabsContent>
-        <TabsContent value="files">
+        <TabsContent value="files" className="pt-4">
           <FilesBrowser />
         </TabsContent>
       </Tabs>

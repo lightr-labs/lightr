@@ -33,6 +33,8 @@ function toneForState(state: string): Tone {
     s === "pending" ||
     s === "building" ||
     s === "deploying" ||
+    s === "restarting" ||
+    s === "issuing" ||
     s === "unconfigured" ||
     s === "cloudflare_proxied"
   ) {
@@ -41,6 +43,8 @@ function toneForState(state: string): Tone {
   if (
     s === "failed" ||
     s === "error" ||
+    s === "crashloop" ||
+    s === "oom_killed" ||
     s === "unreachable" ||
     s === "mismatch" ||
     s === "nxdomain" ||
@@ -54,13 +58,20 @@ function toneForState(state: string): Tone {
 export function StateBadge({
   state,
   label,
+  queuePosition,
   className,
 }: {
   state: string;
   label?: string;
+  queuePosition?: number;
   className?: string;
 }) {
   const tone = toneForState(state);
+  const resolvedLabel =
+    label ??
+    (state.toLowerCase() === "queued" && queuePosition && queuePosition > 0
+      ? `Queued (#${queuePosition})`
+      : state);
   return (
     <span
       className={cn(
@@ -73,7 +84,7 @@ export function StateBadge({
         className={cn("size-1.5 shrink-0 rounded-full", DOT_CLASS[tone])}
         aria-hidden="true"
       />
-      <span>{label ?? state}</span>
+      <span>{resolvedLabel}</span>
     </span>
   );
 }

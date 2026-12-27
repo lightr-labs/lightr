@@ -29,6 +29,8 @@ interface StreamOptions<T> {
   enabled?: boolean;
   maxItems?: number;
   reconnect?: boolean;
+  resetOnReconnect?: boolean;
+  dedupeKey?: (item: T) => string | null;
   onItem?: (item: T) => void;
   onReset?: () => void;
 }
@@ -48,6 +50,8 @@ export function useStream<T>({
   enabled = true,
   maxItems = 500,
   reconnect = true,
+  resetOnReconnect = true,
+  dedupeKey,
   onItem,
   onReset,
 }: StreamOptions<T>): StreamResult<T> {
@@ -58,12 +62,17 @@ export function useStream<T>({
 
   const onItemRef = useRef(onItem);
   const onResetRef = useRef(onReset);
+  const dedupeKeyRef = useRef(dedupeKey);
   useEffect(() => {
     onItemRef.current = onItem;
     onResetRef.current = onReset;
+    dedupeKeyRef.current = dedupeKey;
   });
 
+  const seenRef = useRef<Set<string>>(new Set());
+
   const clear = useCallback(() => {
+    seenRef.current.clear();
     setItems([]);
   }, []);
 
@@ -88,8 +97,9 @@ export function useStream<T>({
       if (cancelled) return;
       controller = new AbortController();
 
-      if (!didReset) {
+      if (!didReset || resetOnReconnect) {
         didReset = true;
+        seenRef.current.clear();
         setItems([]);
         onResetRef.current?.();
       }
@@ -145,6 +155,18 @@ export function useStream<T>({
             if (!trimmed) continue;
             try {
               const parsed = JSON.parse(trimmed) as T;
+              const keyFn = dedupeKeyRef.current;
+              if (keyFn) {
+                const k = keyFn(parsed);
+                if (k !== null) {
+                  if (seenRef.current.has(k)) continue;
+                  seenRef.current.add(k);
+                  if (seenRef.current.size > maxItems * 3) {
+                    const keep = Array.from(seenRef.current).slice(-maxItems);
+                    seenRef.current = new Set(keep);
+                  }
+                }
+              }
               batch.push(parsed);
               onItemRef.current?.(parsed);
             } catch {
@@ -194,7 +216,7 @@ export function useStream<T>({
       if (timer) clearTimeout(timer);
       controller?.abort();
     };
-  }, [url, enabled, visible, maxItems, reconnect, attemptKey]);
+  }, [url, enabled, visible, maxItems, reconnect, resetOnReconnect, attemptKey]);
 
   return {
     items: active ? items : [],
