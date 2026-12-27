@@ -86,7 +86,7 @@ Protocol Compatibility: Revision 1 (paired lockstep control contract)
 
 ## 1.18.0
 
-Added automated official multi-architecture release publishing for `lightrlabs/lightr`, paired manifest signing CLI support, and upgraded the standalone installer to a single-prompt, live-streaming, stall-proof flow:
+Added automated official multi-architecture release publishing for `lightr-labs/lightr`, paired manifest signing CLI support, and upgraded the standalone installer to a single-prompt, live-streaming, stall-proof flow:
 
 - **Official Release Pipeline**: Automated release workflow triggered on version tags builds reproducible static zero-CGo binaries for `amd64` and `arm64`, generates checksums, detached cryptographic signatures, and signed paired release manifests, and publishes all assets together with the standalone installer.
 - **Manifest Signing Command**: Added built-in release signing support using the configured signing key secret to produce detached binary signatures and signed paired release manifests.

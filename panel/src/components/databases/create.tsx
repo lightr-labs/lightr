@@ -1,9 +1,8 @@
 "use client";
 
 import { zodResolver } from "@hookform/resolvers/zod";
-import { Loading03Icon } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
-import { useForm } from "react-hook-form";
+import { useEffect } from "react";
+import { useForm, useWatch } from "react-hook-form";
 import { toast } from "sonner";
 import { z } from "zod";
 
@@ -56,7 +55,7 @@ const schema = z.object({
   version: z.string().trim().min(1),
   environment: z.string().trim().min(1),
   username: z.string().trim(),
-  dbname: z.string().trim(),
+  db_name: z.string().trim(),
   password: z.string(),
 });
 
@@ -81,19 +80,27 @@ export function CreateDatabaseDialog({
       version: DB_PRESETS[0].defaultVersion,
       environment: "prod",
       username: "",
-      dbname: "",
+      db_name: "",
       password: "",
     },
   });
+
+  const projectId = useWatch({ control: form.control, name: "project_id" });
+
+  useEffect(() => {
+    if (!projectId && projects[0]?.id) {
+      form.setValue("project_id", projects[0].id);
+    }
+  }, [form, projectId, projects]);
 
   const onSubmit = async (vals: Values) => {
     const preset = DB_PRESETS.find((p) => p.id === vals.engine) ?? DB_PRESETS[0];
     const spec = JSON.stringify({
       version: vals.version,
       username: vals.username || undefined,
-      dbname: vals.dbname || undefined,
+      db_name: vals.db_name || undefined,
       password_plain: vals.password || undefined,
-      encrypted: true,
+      encrypted: false,
     });
     try {
       await create.mutateAsync({
@@ -257,7 +264,7 @@ export function CreateDatabaseDialog({
               />
               <FormField
                 control={form.control}
-                name="dbname"
+                name="db_name"
                 render={({ field }) => (
                   <FormItem>
                     <FormLabel className="text-xs">Database</FormLabel>
@@ -288,15 +295,7 @@ export function CreateDatabaseDialog({
               <Button type="button" variant="outline" size="sm" onClick={() => onOpenChange(false)}>
                 Cancel
               </Button>
-              <Button type="submit" size="sm" disabled={create.isPending}>
-                {create.isPending && (
-                  <HugeiconsIcon
-                    icon={Loading03Icon}
-                    data-icon="inline-start"
-                    className="size-3.5 animate-spin"
-                    strokeWidth={1.75}
-                  />
-                )}
+              <Button type="submit" size="sm" loading={create.isPending}>
                 Provision
               </Button>
             </DialogFooter>

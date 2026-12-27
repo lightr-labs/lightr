@@ -45,8 +45,9 @@ export function useEngineStatus(initialData?: EngineStatus) {
       return data as EngineStatus;
     },
     initialData,
-    refetchInterval: 30_000,
-    staleTime: 15_000,
+    refetchInterval: 60_000,
+    refetchIntervalInBackground: false,
+    staleTime: 30_000,
   });
 }
 
@@ -58,7 +59,7 @@ export function useAuthStatus() {
       if (error || !data) throw parseApiError(response.status, error, response.headers);
       return data;
     },
-    staleTime: 15_000,
+    staleTime: 60_000,
   });
 }
 
@@ -70,7 +71,7 @@ export function useCapabilities() {
       if (error || !data) throw parseApiError(response.status, error, response.headers);
       return data;
     },
-    staleTime: 30_000,
+    staleTime: 60_000,
   });
 }
 
@@ -84,7 +85,7 @@ export function useMe(enabled = true) {
       return data;
     },
     retry: false,
-    staleTime: 30_000,
+    staleTime: 60_000,
   });
 }
 

@@ -4,7 +4,6 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import {
   FingerPrintIcon,
   Key01Icon,
-  Loading03Icon,
   SecurityCheckIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -32,6 +31,7 @@ import {
   FormMessage,
 } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
@@ -155,23 +155,9 @@ export function LoginView({ panelVersion, capabilities }: LoginViewProps) {
         panelVersion={panelVersion}
         title="Two-factor"
         description="6-digit OTP or recovery code"
-        footer={
-          <button
-            type="button"
-            onClick={() => {
-              setStep("credentials");
-              setTotpCode("");
-              setRecoveryCode("");
-              setServerError(null);
-            }}
-            className="hover:text-foreground hover:underline"
-          >
-            Back to sign in
-          </button>
-        }
       >
-        <Card>
-          <CardContent className="flex flex-col gap-4 pt-6">
+        <Card className="gap-0 py-0">
+          <CardContent className="flex flex-col gap-4 py-5">
             {serverError && (
               <div className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
                 {serverError}
@@ -201,9 +187,9 @@ export function LoginView({ panelVersion, capabilities }: LoginViewProps) {
 
               <TabsContent value="recovery" className="pt-4">
                 <div className="flex flex-col gap-2">
-                  <label htmlFor="recovery-code" className="text-xs font-medium">
+                  <Label htmlFor="recovery-code" className="text-xs font-medium">
                     One-time recovery code
-                  </label>
+                  </Label>
                   <Input
                     id="recovery-code"
                     placeholder="Enter recovery code"
@@ -217,32 +203,37 @@ export function LoginView({ panelVersion, capabilities }: LoginViewProps) {
             </Tabs>
           </CardContent>
 
-          <CardFooter>
+          <CardFooter className="justify-between gap-2 border-t py-3.5">
             <Button
               type="button"
-              onClick={onVerifyMfa}
-              disabled={
-                loginMutation.isPending ||
-                (mfaMode === "otp" ? totpCode.length < 6 : recoveryCode.trim().length < 4)
-              }
-              className="w-full active:scale-[0.98] motion-reduce:transform-none"
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                setStep("credentials");
+                setTotpCode("");
+                setRecoveryCode("");
+                setServerError(null);
+              }}
             >
-              {loginMutation.isPending ? (
-                <HugeiconsIcon
-                  icon={Loading03Icon}
-                  data-icon="inline-start"
-                  className="size-4 animate-spin"
-                  strokeWidth={1.75}
-                />
-              ) : (
-                <HugeiconsIcon
-                  icon={SecurityCheckIcon}
-                  data-icon="inline-start"
-                  className="size-4"
-                  strokeWidth={1.75}
-                />
-              )}
-              Verify and continue
+              Back
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              onClick={onVerifyMfa}
+              loading={loginMutation.isPending}
+              disabled={
+                mfaMode === "otp"
+                  ? totpCode.replace(/\s/g, "").length < 6
+                  : recoveryCode.trim().length < 4
+              }
+            >
+              <HugeiconsIcon
+                icon={SecurityCheckIcon}
+                data-icon="inline-start"
+                strokeWidth={1.75}
+              />
+              Verify
             </Button>
           </CardFooter>
         </Card>
@@ -255,17 +246,9 @@ export function LoginView({ panelVersion, capabilities }: LoginViewProps) {
       panelVersion={panelVersion}
       title="Sign in"
       description="Control plane access"
-      footer={
-        <>
-          <Link href="/connect" className="hover:text-foreground hover:underline">
-            Engine status
-          </Link>
-          <span className="font-mono">private</span>
-        </>
-      }
     >
-      <Card>
-        <CardContent className="flex flex-col gap-4 pt-6">
+      <Card className="gap-0 py-0">
+        <CardContent className="flex flex-col gap-4 py-5">
           {serverError && (
             <div className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
               {serverError}
@@ -317,17 +300,9 @@ export function LoginView({ panelVersion, capabilities }: LoginViewProps) {
 
                 <Button
                   type="submit"
-                  className="mt-1 w-full active:scale-[0.98] motion-reduce:transform-none"
-                  disabled={loginMutation.isPending}
+                  className="mt-1 w-full"
+                  loading={loginMutation.isPending}
                 >
-                  {loginMutation.isPending && (
-                    <HugeiconsIcon
-                      icon={Loading03Icon}
-                      data-icon="inline-start"
-                      className="size-4 animate-spin"
-                      strokeWidth={1.75}
-                    />
-                  )}
                   Sign in
                 </Button>
               </form>
@@ -349,25 +324,15 @@ export function LoginView({ panelVersion, capabilities }: LoginViewProps) {
                   <Button
                     type="button"
                     variant="outline"
-                    className="w-full active:scale-[0.98] motion-reduce:transform-none"
+                    className="w-full"
                     onClick={onPasskey}
-                    disabled={passkeyMutation.isPending}
+                    loading={passkeyMutation.isPending}
                   >
-                    {passkeyMutation.isPending ? (
-                      <HugeiconsIcon
-                        icon={Loading03Icon}
-                        data-icon="inline-start"
-                        className="size-4 animate-spin"
-                        strokeWidth={1.75}
-                      />
-                    ) : (
-                      <HugeiconsIcon
-                        icon={FingerPrintIcon}
-                        data-icon="inline-start"
-                        className="size-4"
-                        strokeWidth={1.75}
-                      />
-                    )}
+                    <HugeiconsIcon
+                      icon={FingerPrintIcon}
+                      data-icon="inline-start"
+                      strokeWidth={1.75}
+                    />
                     Continue with passkey
                   </Button>
                 )}
@@ -377,14 +342,13 @@ export function LoginView({ panelVersion, capabilities }: LoginViewProps) {
                     key={prov.key}
                     type="button"
                     variant="outline"
-                    className="w-full active:scale-[0.98] motion-reduce:transform-none"
+                    className="w-full"
                     onClick={() => onOAuth(prov.key)}
-                    disabled={oauthStart.isPending}
+                    loading={oauthStart.isPending}
                   >
                     <HugeiconsIcon
                       icon={Key01Icon}
                       data-icon="inline-start"
-                      className="size-4"
                       strokeWidth={1.75}
                     />
                     Continue with {prov.label}
@@ -396,10 +360,18 @@ export function LoginView({ panelVersion, capabilities }: LoginViewProps) {
 
           {!passwordAllowed && !passkeysAvailable && providers.length === 0 && (
             <p className="text-center text-xs text-muted-foreground">
-              No sign-in methods are currently enabled on this instance. Use the CLI recovery login URL.
+              No sign-in methods enabled. Use CLI recovery login.
             </p>
           )}
         </CardContent>
+        <CardFooter className="justify-between border-t py-3">
+          <Link
+            href="/connect"
+            className="font-mono text-[11px] text-muted-foreground transition-colors hover:text-foreground"
+          >
+            Engine status
+          </Link>
+        </CardFooter>
       </Card>
     </AuthFrame>
   );

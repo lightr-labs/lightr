@@ -1,3 +1,4 @@
+import { orgHref } from "@/lib/org";
 import type { SessionSnapshot } from "@/lib/session";
 
 export type TargetRoute = "/connect" | "/setup" | "/login" | "/overview";
@@ -17,4 +18,16 @@ export function resolveEntryRoute(snapshot: SessionSnapshot): TargetRoute {
     return "/login";
   }
   return "/overview";
+}
+
+/**
+ * Resolves a legacy top-level route to its canonical /org/<slug>/... URL when available.
+ */
+export function resolveOrgPath(snapshot: SessionSnapshot, path: string): string {
+  const entry = resolveEntryRoute(snapshot);
+  if (entry !== "/overview") {
+    return entry;
+  }
+  const slug = snapshot.activeOrg?.slug ?? snapshot.orgs[0]?.slug ?? null;
+  return orgHref(slug, path);
 }

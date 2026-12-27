@@ -1,22 +1,16 @@
 "use client";
 
-import { zodResolver } from "@hookform/resolvers/zod";
 import {
   CheckmarkCircle02Icon,
-  Loading03Icon,
   PlugSocketIcon,
-  RefreshIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import Link from "next/link";
 import { useState } from "react";
-import { useForm } from "react-hook-form";
 import { toast } from "sonner";
-import { z } from "zod";
 
 import { AuthFrame } from "@/components/auth/frame";
 import { StatusDot, getStatusLabel } from "@/components/shell/dot";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -26,39 +20,11 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import {
-  Form,
-  FormControl,
-  FormField,
-  FormItem,
-  FormLabel,
-  FormMessage,
-} from "@/components/ui/form";
-import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { useEngineStatus, usePairCheck, type PairCheckResult } from "@/lib/api/endpoints";
 import { errorMessage } from "@/lib/api/errors";
 import type { EngineStatus } from "@/lib/status";
-
-const probeSchema = z.object({
-  apiUrl: z
-    .string()
-    .trim()
-    .refine(
-      (val) => {
-        if (!val) return true;
-        try {
-          new URL(val);
-          return true;
-        } catch {
-          return false;
-        }
-      },
-      { message: "Enter a valid URL (e.g. https://api.example.com)." },
-    ),
-});
-
-type ProbeValues = z.infer<typeof probeSchema>;
+import { cn } from "@/lib/utils";
 
 interface PairViewProps {
   panelVersion: string;
@@ -67,13 +33,56 @@ interface PairViewProps {
   authenticated: boolean;
 }
 
+function formatReason(reason?: string | null, engineHost?: string | null) {
+  if (!reason) {
+    return (
+      <>
+        Authenticated to{" "}
+        <code className="rounded-[4px] bg-muted px-1 py-0.5 font-mono text-[11px] font-medium text-foreground">
+          {engineHost ?? "engine"}
+        </code>
+        <span>.</span>
+      </>
+    );
+  }
+  const compact =
+    reason === "Set API_URL and API_KEY in the panel server environment."
+      ? "Set API_URL and API_KEY in server env."
+      : reason;
+  const parts = compact.split(/(PANEL_URL|API_URL|API_KEY)/g);
+  return parts.map((part, idx) =>
+    part === "PANEL_URL" || part === "API_URL" || part === "API_KEY" ? (
+      <code
+        key={`${part}-${idx}`}
+        className="rounded-[4px] bg-muted px-1 py-0.5 font-mono text-[11px] font-medium text-foreground"
+      >
+        {part}
+      </code>
+    ) : (
+      <span key={`t-${idx}`}>{part}</span>
+    ),
+  );
+}
+
 function EnvStatusRow({ name, set }: { name: string; set: boolean }) {
   return (
-    <div className="flex items-center justify-between gap-4">
-      <span className="font-mono text-xs text-muted-foreground">{name}</span>
-      <Badge variant={set ? "secondary" : "outline"} className="font-normal">
-        {set ? "Configured" : "Missing"}
-      </Badge>
+    <div className="flex items-center justify-between gap-4 py-0.5">
+      <span className="font-mono text-xs font-medium text-foreground">{name}</span>
+      <span
+        className={cn(
+          "inline-flex items-center gap-1.5 font-mono text-[11px]",
+          set ? "text-muted-foreground" : "text-status-unconfigured",
+        )}
+      >
+        <span
+          className={cn(
+            "size-1.5 rounded-full",
+            set ? "bg-status-connected" : "bg-status-unconfigured",
+          )}
+          aria-hidden="true"
+        />
+        {set ? "set" : "missing"}
+      </span>
     </div>
   );
 }
@@ -88,15 +97,9 @@ export function PairView({
   const pairCheck = usePairCheck();
   const [result, setResult] = useState<PairCheckResult | null>(null);
 
-  const form = useForm<ProbeValues>({
-    resolver: zodResolver(probeSchema),
-    defaultValues: { apiUrl: "" },
-  });
-
-  const runCheck = async (apiUrl?: string) => {
+  const runCheck = async () => {
     try {
       const data = await pairCheck.mutateAsync({
-        apiUrl: apiUrl?.trim() || undefined,
         frontendVersion: panelVersion,
       });
       setResult(data);
@@ -132,21 +135,11 @@ export function PairView({
       panelVersion={panelVersion}
       title="Engine connection"
       description="PANEL_URL · API_URL · API_KEY"
-      footer={
-        <>
-          <span className="font-mono">server-only</span>
-          {nextHref && (
-            <Link href={nextHref} className="font-medium text-foreground hover:underline">
-              {nextLabel}
-            </Link>
-          )}
-        </>
-      }
     >
       <Card>
-        <CardHeader className="flex flex-row items-start justify-between gap-4">
-          <div className="flex flex-col gap-1">
-            <CardTitle className="flex items-center gap-2 text-sm font-medium">
+        <CardHeader className="flex flex-col gap-1.5">
+          <div className="flex w-full items-center justify-between gap-4">
+            <CardTitle className="flex items-center gap-2 text-sm font-semibold text-foreground">
               <HugeiconsIcon
                 icon={PlugSocketIcon}
                 className="size-4 text-muted-foreground"
@@ -154,14 +147,14 @@ export function PairView({
               />
               Server configuration
             </CardTitle>
-            <CardDescription>
-              {status.reason ?? `Authenticated to ${status.engineHost}.`}
-            </CardDescription>
+            <span className="inline-flex shrink-0 items-center gap-1.5 font-mono text-[11px] text-muted-foreground">
+              <StatusDot state={status.state} />
+              {getStatusLabel(status.state).toLowerCase()}
+            </span>
           </div>
-          <Badge variant="outline" className="gap-2 font-normal">
-            <StatusDot state={status.state} />
-            {getStatusLabel(status.state)}
-          </Badge>
+          <CardDescription className="w-full truncate">
+            {formatReason(status.reason, status.engineHost)}
+          </CardDescription>
         </CardHeader>
 
         <Separator />
@@ -174,7 +167,7 @@ export function PairView({
           {status.engineVersion && (
             <div className="flex items-center justify-between gap-4 pt-1">
               <span className="text-xs text-muted-foreground">Engine version</span>
-              <span className="font-mono text-xs">v{status.engineVersion}</span>
+              <span className="font-mono text-xs text-foreground">v{status.engineVersion}</span>
             </div>
           )}
 
@@ -188,84 +181,33 @@ export function PairView({
             </div>
           )}
 
-          <Separator className="my-1" />
-
-          <Form {...form}>
-            <form
-              onSubmit={form.handleSubmit((vals) => runCheck(vals.apiUrl))}
-              className="flex flex-col gap-3"
-            >
-              <FormField
-                control={form.control}
-                name="apiUrl"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel className="text-xs">Probe URL</FormLabel>
-                    <FormControl>
-                      <Input
-                        placeholder="https://api.example.com"
-                        className="font-mono text-xs"
-                        {...field}
-                      />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-
-              <div className="flex items-center gap-2">
-                <Button
-                  type="submit"
-                  className="flex-1 active:scale-[0.98] motion-reduce:transform-none"
-                  disabled={pairCheck.isPending}
-                >
-                  {pairCheck.isPending ? (
-                    <HugeiconsIcon
-                      icon={Loading03Icon}
-                      data-icon="inline-start"
-                      className="size-4 animate-spin"
-                      strokeWidth={1.75}
-                    />
-                  ) : (
-                    <HugeiconsIcon
-                      icon={RefreshIcon}
-                      data-icon="inline-start"
-                      className="size-4"
-                      strokeWidth={1.75}
-                    />
-                  )}
-                  Verify connection
-                </Button>
-                {nextHref && status.state === "connected" && (
-                  <Button variant="outline" asChild>
-                    <Link href={nextHref}>{nextLabel}</Link>
-                  </Button>
-                )}
-              </div>
-            </form>
-          </Form>
-
           {result && (
             <div className="flex flex-col gap-2 rounded-md border bg-muted/40 p-3 text-xs">
               <div className="flex items-center justify-between gap-2">
-                <span className="font-medium text-foreground">Probe result</span>
-                <Badge
-                  variant={result.authenticated ? "secondary" : "outline"}
-                  className="gap-1 font-normal"
+                <span className="font-medium text-foreground">Handshake</span>
+                <span
+                  className={cn(
+                    "inline-flex items-center gap-1.5 font-mono text-[11px]",
+                    result.authenticated
+                      ? "text-status-connected"
+                      : result.reachable
+                        ? "text-status-unconfigured"
+                        : "text-status-unreachable",
+                  )}
                 >
                   {result.authenticated && (
                     <HugeiconsIcon
                       icon={CheckmarkCircle02Icon}
-                      className="size-3"
+                      className="size-3.5 text-status-connected"
                       strokeWidth={1.75}
                     />
                   )}
                   {result.authenticated
-                    ? "Verified"
+                    ? "verified"
                     : result.reachable
-                      ? "Reachable"
-                      : "Failed"}
-                </Badge>
+                      ? "reachable"
+                      : "failed"}
+                </span>
               </div>
               {result.hostname && (
                 <div className="flex items-center justify-between gap-2">
@@ -294,8 +236,47 @@ export function PairView({
           )}
         </CardContent>
 
-        <CardFooter className="border-t pt-3 font-mono text-[11px] text-muted-foreground">
-          .env / .env.local
+        <CardFooter className="flex items-center justify-between gap-3 border-t">
+          {nextHref ? (
+            <>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                loading={pairCheck.isPending}
+                onClick={() => void runCheck()}
+              >
+                <HugeiconsIcon
+                  icon={CheckmarkCircle02Icon}
+                  data-icon="inline-start"
+                  strokeWidth={1.75}
+                />
+                Verify
+              </Button>
+              <Button size="sm" asChild>
+                <Link href={nextHref}>{nextLabel}</Link>
+              </Button>
+            </>
+          ) : (
+            <>
+              <span className="font-mono text-[11px] text-muted-foreground">
+                server-only · .env / .env.local
+              </span>
+              <Button
+                type="button"
+                size="sm"
+                loading={pairCheck.isPending}
+                onClick={() => void runCheck()}
+              >
+                <HugeiconsIcon
+                  icon={CheckmarkCircle02Icon}
+                  data-icon="inline-start"
+                  strokeWidth={1.75}
+                />
+                Verify connection
+              </Button>
+            </>
+          )}
         </CardFooter>
       </Card>
     </AuthFrame>

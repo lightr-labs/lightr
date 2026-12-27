@@ -70,10 +70,10 @@ export function AuthFrame({
       </header>
 
       <main className="flex flex-1 items-center justify-center px-4 py-10">
-        <FadeIn className="flex w-full max-w-[420px] flex-col gap-5">
+        <FadeIn className="flex w-full max-w-md flex-col gap-5">
           <div className="flex flex-col gap-1">
-            <h1 className="text-lg font-semibold tracking-tight">{title}</h1>
-            <p className="text-sm text-muted-foreground">{description}</p>
+            <h1 className="text-xl font-semibold tracking-tight text-foreground">{title}</h1>
+            <p className="text-xs text-muted-foreground">{description}</p>
           </div>
           {children}
           {footer && (

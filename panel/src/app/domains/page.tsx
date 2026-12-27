@@ -1,14 +1,11 @@
 import { redirect } from "next/navigation";
 
-import { resolveEntryRoute } from "@/components/auth/guard";
-import { DomainsView } from "@/components/domains/view";
+import { resolveOrgPath } from "@/components/auth/guard";
 import { getSessionSnapshot } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
 
-export default async function DomainsPage() {
+export default async function LegacyDomainsPage() {
   const snapshot = await getSessionSnapshot();
-  const route = resolveEntryRoute(snapshot);
-  if (route !== "/overview") redirect(route);
-  return <DomainsView />;
+  redirect(resolveOrgPath(snapshot, "/domains"));
 }

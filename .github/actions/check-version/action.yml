@@ -1,9 +1,9 @@
 name: Check Version Parity and Policy
-description: Verifies exact SemVer parity across VERSION, engine/VERSION, and panel/VERSION and enforces bump scope on PRs targeting light.
+description: Verifies exact SemVer parity across VERSION, engine/VERSION, and panel/VERSION and enforces bump scope across the test -> beta -> rc pipeline.
 
 inputs:
   mode:
-    description: Check mode ('parity' or 'pr-light').
+    description: Check mode ('parity' or 'pr-rc').
     required: false
     default: "parity"
 
@@ -12,14 +12,26 @@ outputs:
     description: Confirmed SemVer without leading v.
     value: ${{ steps.chk.outputs.version }}
   tag:
-    description: Production tag (vX.Y.Z).
+    description: Stable production tag (vX.Y.Z).
     value: ${{ steps.chk.outputs.tag }}
-  dev_version:
-    description: Dev pre-release version (X.Y.Z-dev).
-    value: ${{ steps.chk.outputs.dev_version }}
-  dev_tag:
-    description: Dev pre-release tag (vX.Y.Z-dev).
-    value: ${{ steps.chk.outputs.dev_tag }}
+  test_version:
+    description: Test channel pre-release version (X.Y.Z-test).
+    value: ${{ steps.chk.outputs.test_version }}
+  test_tag:
+    description: Test channel pre-release tag (vX.Y.Z-test).
+    value: ${{ steps.chk.outputs.test_tag }}
+  beta_version:
+    description: Beta channel pre-release version (X.Y.Z-beta).
+    value: ${{ steps.chk.outputs.beta_version }}
+  beta_tag:
+    description: Beta channel pre-release tag (vX.Y.Z-beta).
+    value: ${{ steps.chk.outputs.beta_tag }}
+  rc_version:
+    description: Release-candidate version (X.Y.Z-rc).
+    value: ${{ steps.chk.outputs.rc_version }}
+  rc_tag:
+    description: Release-candidate tag (vX.Y.Z-rc).
+    value: ${{ steps.chk.outputs.rc_tag }}
   base_version:
     description: Latest stable release SemVer without leading v (empty if none).
     value: ${{ steps.chk.outputs.base_version }}

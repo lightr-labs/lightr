@@ -1,14 +1,12 @@
 /**
- * Recorded UI/UX craft decisions synthesized from reference studies:
- * coss.com/ui, designs.here, bencho.dev, ui.spectrumhq.in, magicui.design.
- * Reused across Phase 3+ control-plane modules.
+ * lightr control-plane design system rules and shared Phase 3+ enums.
  */
 export const DESIGN_RULES = {
   surfaces: {
     palette: "neutral-zinc-oklch",
-    borders: "hairline-1px",
+    borders: "hairline-1px-opaque",
     gradients: false,
-    shadows: "minimal",
+    shadows: "micro-depth-only",
   },
   typography: {
     sans: "Geist",
@@ -18,10 +16,40 @@ export const DESIGN_RULES = {
   },
   controls: {
     icons: "hugeicons-only",
-    select: "shadcn-radix-only",
+    select: "custom-menu-only",
     destructiveActions: "confirm-dialog",
     majorUpgrades: "preflight-then-confirm",
     secretValues: "masked-with-audited-reveal",
+  },
+  components: {
+    button: {
+      choice: "single-color restraint, hairline outline with micro shadow, active scale 0.98, 150ms ease-out",
+      loading: "inline spinner preserves width; never swap label to ellipsis",
+    },
+    badge: {
+      choice: "rounded-md hairline outline, 6px semantic dot + mono lowercase state, zero colored pill fills",
+    },
+    card: {
+      choice: "rounded-lg hairline border, restrained micro shadow, zero glows or thick borders",
+    },
+    input: {
+      choice: "crisp border-input, micro shadow, tight 2px focus ring at 25% opacity",
+    },
+    tabs: {
+      choice: "balanced h-9 outer track with p-[3px] inset active indicator and subtle hairline border",
+    },
+    table: {
+      choice: "sticky muted header, horizontal rules only, px-3 alignment, trailing action menu",
+    },
+    sheet: {
+      choice: "right-slide inspector with drawer ease curve and tabbed sections",
+    },
+  },
+  parity: {
+    enforceExactEngineSchemas: true,
+    noFabricatedFields: true,
+    noRawContainerIPs: true,
+    serverProxyOnly: "/api/engine/[...path]",
   },
   layout: {
     tables: "horizontal-rules-sticky-head-trailing-actions",

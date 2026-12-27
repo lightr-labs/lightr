@@ -7,6 +7,7 @@ import {
   Search01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
 
@@ -17,6 +18,7 @@ import { FadeIn } from "@/components/motion/motion";
 import { StateBadge } from "@/components/shared/badge";
 import { ConfirmDialog } from "@/components/shared/confirm";
 import { EmptyState } from "@/components/shared/empty";
+import { useOrgContext } from "@/components/shell/context";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -51,6 +53,8 @@ import { useDeleteService, useProjects, useServices } from "@/lib/api/workloads"
 type Service = components["schemas"]["ServiceDTO"];
 
 export function DatabasesView() {
+  const router = useRouter();
+  const { href } = useOrgContext();
   const [search, setSearch] = useState("");
   const [projectId, setProjectId] = useState("all");
   const [createOpen, setCreateOpen] = useState(false);
@@ -137,7 +141,7 @@ export function DatabasesView() {
           }
         />
       ) : (
-        <div className="rounded-lg border">
+        <div className="rounded-lg border bg-card shadow-card">
           <Table>
             <TableHeader>
               <TableRow>
@@ -172,6 +176,9 @@ export function DatabasesView() {
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end">
                         <DropdownMenuGroup>
+                          <DropdownMenuItem onSelect={() => router.push(href(`/databases/${db.id}`))}>
+                            Open page
+                          </DropdownMenuItem>
                           <DropdownMenuItem onSelect={() => setSelected(db)}>Inspect</DropdownMenuItem>
                           <DropdownMenuItem onSelect={() => setUpgrading(db)}>Upgrade</DropdownMenuItem>
                         </DropdownMenuGroup>

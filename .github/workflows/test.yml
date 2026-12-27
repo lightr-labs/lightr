@@ -1,31 +1,32 @@
-name: Dev
+name: Test
 
 on:
   push:
     branches:
-      - dev
+      - test
   pull_request:
     branches:
-      - dev
-      - light
+      - test
+      - beta
+      - rc
 
 permissions:
   contents: read
 
 concurrency:
-  group: dev-release
+  group: test-release
   cancel-in-progress: false
 
 jobs:
   verify:
-    if: github.repository == 'lightrlabs/lightr'
+    if: github.repository == 'lightr-labs/lightr'
     runs-on: ubuntu-latest
     permissions:
       contents: read
     outputs:
       version: ${{ steps.ver.outputs.version }}
-      dev_version: ${{ steps.ver.outputs.dev_version }}
-      dev_tag: ${{ steps.ver.outputs.dev_tag }}
+      test_version: ${{ steps.ver.outputs.test_version }}
+      test_tag: ${{ steps.ver.outputs.test_tag }}
       base_tag: ${{ steps.ver.outputs.base_tag }}
       short_sha: ${{ steps.ver.outputs.short_sha }}
     steps:
@@ -37,14 +38,14 @@ jobs:
       - name: Fetch tags
         run: git fetch --tags --force
 
-      - name: Verify VERSION parity and light PR bump scope
+      - name: Verify VERSION parity and rc PR bump scope
         id: ver
         uses: ./.github/actions/check-version
         with:
-          mode: ${{ github.event_name == 'pull_request' && github.base_ref == 'light' && 'pr-light' || 'parity' }}
+          mode: ${{ github.event_name == 'pull_request' && github.base_ref == 'rc' && 'pr-rc' || 'parity' }}
 
       - name: Publish PR release summary
-        if: github.event_name == 'pull_request' && github.base_ref == 'light'
+        if: github.event_name == 'pull_request' && github.base_ref == 'rc'
         env:
           SUMMARY: ${{ steps.ver.outputs.summary }}
         run: |
@@ -60,7 +61,7 @@ jobs:
       - name: Run vet, race tests, and static build checks
         working-directory: engine
         env:
-          BUILD_VER: ${{ steps.ver.outputs.dev_version }}
+          BUILD_VER: ${{ steps.ver.outputs.test_version }}
           BUILD_SHA: ${{ steps.ver.outputs.short_sha }}
         run: |
           go vet ./...
@@ -68,21 +69,21 @@ jobs:
           for ARCH in amd64 arm64; do
             CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build \
               -trimpath -buildvcs=false \
-              -ldflags="-s -w -X main.Version=${BUILD_VER} -X main.Commit=${BUILD_SHA} -X main.Channel=dev" \
+              -ldflags="-s -w -X main.Version=${BUILD_VER} -X main.Commit=${BUILD_SHA} -X main.Channel=test" \
               -o "/tmp/lightr-check-${ARCH}" ./cmd
           done
 
-  prerelease:
+  publish:
     needs: verify
-    if: github.repository == 'lightrlabs/lightr' && github.event_name == 'push' && github.ref == 'refs/heads/dev'
+    if: github.repository == 'lightr-labs/lightr' && github.event_name == 'push' && github.ref == 'refs/heads/test'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: Checkout repository
+      - name: Checkout test branch
         uses: actions/checkout@v4
         with:
-          ref: dev
+          ref: test
           fetch-depth: 0
 
       - name: Fetch tags
@@ -94,17 +95,17 @@ jobs:
           go-version-file: engine/go.mod
           cache-dependency-path: engine/go.sum
 
-      - name: Build and publish dev pre-release (preserve all history)
+      - name: Build and publish test pre-release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           BASE_TAG: ${{ needs.verify.outputs.base_tag }}
           VER: ${{ needs.verify.outputs.version }}
-          DEV_VER: ${{ needs.verify.outputs.dev_version }}
-          DEV_TAG: ${{ needs.verify.outputs.dev_tag }}
+          TEST_VER: ${{ needs.verify.outputs.test_version }}
+          TEST_TAG: ${{ needs.verify.outputs.test_tag }}
           SHORT_SHA: ${{ needs.verify.outputs.short_sha }}
         run: |
           set -euo pipefail
-          mkdir -p dist/dev
+          mkdir -p dist/test
           PUBLISHED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           for ARCH in amd64 arm64; do
             BIN="lightr-linux-${ARCH}"
@@ -112,18 +113,18 @@ jobs:
               cd engine
               CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build \
                 -trimpath -buildvcs=false \
-                -ldflags="-s -w -X main.Version=${DEV_VER} -X main.Commit=${SHORT_SHA} -X main.Channel=dev" \
-                -o "../dist/dev/${BIN}" ./cmd
+                -ldflags="-s -w -X main.Version=${TEST_VER} -X main.Commit=${SHORT_SHA} -X main.Channel=test" \
+                -o "../dist/test/${BIN}" ./cmd
             )
-            BIN_SHA="$(sha256sum "dist/dev/${BIN}" | awk '{print $1}')"
-            BIN_URL="https://github.com/lightrlabs/lightr/releases/download/${DEV_TAG}/${BIN}"
+            BIN_SHA="$(sha256sum "dist/test/${BIN}" | awk '{print $1}')"
+            BIN_URL="https://github.com/lightr-labs/lightr/releases/download/${TEST_TAG}/${BIN}"
             jq -n \
-              --arg channel "dev" \
-              --arg version "$DEV_VER" \
-              --arg backend_version "$DEV_VER" \
+              --arg channel "test" \
+              --arg version "$TEST_VER" \
+              --arg backend_version "$TEST_VER" \
               --arg commit "$SHORT_SHA" \
               --arg protocol_revision "1" \
-              --arg frontend_release "$DEV_VER" \
+              --arg frontend_release "$TEST_VER" \
               --arg artifact_url "$BIN_URL" \
               --arg artifact_sha256 "$BIN_SHA" \
               --arg published_at "$PUBLISHED_AT" \
@@ -137,39 +138,40 @@ jobs:
                 artifact_url: $artifact_url,
                 artifact_sha256: $artifact_sha256,
                 published_at: $published_at
-              }' > "dist/dev/manifest-${ARCH}.json"
+              }' > "dist/test/manifest-${ARCH}.json"
           done
-          cp dist/dev/manifest-amd64.json dist/dev/manifest.json
-          (cd dist/dev && sha256sum * > checksums.txt)
+          cp dist/test/manifest-amd64.json dist/test/manifest.json
+          (cd dist/test && sha256sum * > checksums.txt)
 
-          # Preserve all existing releases and tags — never delete any version history.
-          PREV_TAG="$(git tag --list 'v*' --sort=-creatordate | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+(-dev)?$' | grep -vxF "$DEV_TAG" | head -n1 || true)"
+          PREV_TAG="$(git tag --list 'v*' --sort=-creatordate | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+-test$' | grep -vxF "$TEST_TAG" | head -n1 || true)"
           if [[ -z "$PREV_TAG" ]]; then
             PREV_TAG="${BASE_TAG:-}"
           fi
 
           bash .github/actions/release-notes/generate.sh \
-            --channel dev \
+            --channel test \
             --version "$VER" \
-            --tag "$DEV_TAG" \
+            --tag "$TEST_TAG" \
             --prev-tag "$PREV_TAG" \
             --sha "$GITHUB_SHA" \
-            --out dist/dev/notes.md
+            --out dist/test/notes.md
 
-          if gh release view "$DEV_TAG" --repo lightrlabs/lightr >/dev/null 2>&1; then
-            gh release upload "$DEV_TAG" dist/dev/* --repo lightrlabs/lightr --clobber
-            gh release edit "$DEV_TAG" --repo lightrlabs/lightr \
+          cat dist/test/notes.md >> "$GITHUB_STEP_SUMMARY"
+
+          if gh release view "$TEST_TAG" --repo lightr-labs/lightr >/dev/null 2>&1; then
+            gh release upload "$TEST_TAG" dist/test/* --repo lightr-labs/lightr --clobber
+            gh release edit "$TEST_TAG" --repo lightr-labs/lightr \
               --target "$GITHUB_SHA" \
-              --title "dev ${VER}" \
-              --notes-file dist/dev/notes.md \
+              --title "test ${VER}" \
+              --notes-file dist/test/notes.md \
               --prerelease \
               --latest=false
           else
-            gh release create "$DEV_TAG" dist/dev/* \
-              --repo lightrlabs/lightr \
+            gh release create "$TEST_TAG" dist/test/* \
+              --repo lightr-labs/lightr \
               --target "$GITHUB_SHA" \
-              --title "dev ${VER}" \
-              --notes-file dist/dev/notes.md \
+              --title "test ${VER}" \
+              --notes-file dist/test/notes.md \
               --prerelease \
               --latest=false
           fi

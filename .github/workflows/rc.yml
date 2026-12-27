@@ -1,0 +1,271 @@
+name: RC & Stable Release
+
+on:
+  push:
+    branches:
+      - rc
+  workflow_dispatch:
+    inputs:
+      promote_stable:
+        description: "Promote this rc build to the immutable stable production release (channel: light)"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rc-release
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.repository == 'lightr-labs/lightr' && github.ref == 'refs/heads/rc'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      tag: ${{ steps.ver.outputs.tag }}
+      rc_version: ${{ steps.ver.outputs.rc_version }}
+      rc_tag: ${{ steps.ver.outputs.rc_tag }}
+      base_tag: ${{ steps.ver.outputs.base_tag }}
+      short_sha: ${{ steps.ver.outputs.short_sha }}
+    steps:
+      - name: Checkout rc branch
+        uses: actions/checkout@v4
+        with:
+          ref: rc
+          fetch-depth: 0
+
+      - name: Fetch tags
+        run: git fetch --tags --force
+
+      - name: Verify VERSION parity and progression
+        id: ver
+        uses: ./.github/actions/check-version
+        with:
+          mode: rc
+
+      - name: Configure Go toolchain
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: engine/go.mod
+          cache-dependency-path: engine/go.sum
+
+      - name: Run vet and race test suite
+        working-directory: engine
+        run: |
+          go vet ./...
+          go test -race -timeout 150s ./tests/...
+
+  publish_rc:
+    needs: verify
+    if: github.repository == 'lightr-labs/lightr' && github.ref == 'refs/heads/rc' && (github.event_name == 'push' || inputs.promote_stable == false)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout rc branch
+        uses: actions/checkout@v4
+        with:
+          ref: rc
+          fetch-depth: 0
+
+      - name: Fetch tags
+        run: git fetch --tags --force
+
+      - name: Configure Go toolchain
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: engine/go.mod
+          cache-dependency-path: engine/go.sum
+
+      - name: Build and publish rc pre-release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BASE_TAG: ${{ needs.verify.outputs.base_tag }}
+          VER: ${{ needs.verify.outputs.version }}
+          RC_VER: ${{ needs.verify.outputs.rc_version }}
+          RC_TAG: ${{ needs.verify.outputs.rc_tag }}
+          SHORT_SHA: ${{ needs.verify.outputs.short_sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist/rc
+          PUBLISHED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          for ARCH in amd64 arm64; do
+            BIN="lightr-linux-${ARCH}"
+            (
+              cd engine
+              CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build \
+                -trimpath -buildvcs=false \
+                -ldflags="-s -w -X main.Version=${RC_VER} -X main.Commit=${SHORT_SHA} -X main.Channel=rc" \
+                -o "../dist/rc/${BIN}" ./cmd
+            )
+            BIN_SHA="$(sha256sum "dist/rc/${BIN}" | awk '{print $1}')"
+            BIN_URL="https://github.com/lightr-labs/lightr/releases/download/${RC_TAG}/${BIN}"
+            jq -n \
+              --arg channel "rc" \
+              --arg version "$RC_VER" \
+              --arg backend_version "$RC_VER" \
+              --arg commit "$SHORT_SHA" \
+              --arg protocol_revision "1" \
+              --arg frontend_release "$RC_VER" \
+              --arg artifact_url "$BIN_URL" \
+              --arg artifact_sha256 "$BIN_SHA" \
+              --arg published_at "$PUBLISHED_AT" \
+              '{
+                channel: $channel,
+                version: $version,
+                backend_version: $backend_version,
+                commit: $commit,
+                protocol_revision: $protocol_revision,
+                frontend_release: $frontend_release,
+                artifact_url: $artifact_url,
+                artifact_sha256: $artifact_sha256,
+                published_at: $published_at
+              }' > "dist/rc/manifest-${ARCH}.json"
+          done
+          cp dist/rc/manifest-amd64.json dist/rc/manifest.json
+          (cd dist/rc && sha256sum * > checksums.txt)
+
+          PREV_TAG="$(git tag --list 'v*' --sort=-creatordate | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+-rc$' | grep -vxF "$RC_TAG" | head -n1 || true)"
+          if [[ -z "$PREV_TAG" ]]; then
+            PREV_TAG="${BASE_TAG:-}"
+          fi
+
+          bash .github/actions/release-notes/generate.sh \
+            --channel rc \
+            --version "$VER" \
+            --tag "$RC_TAG" \
+            --prev-tag "$PREV_TAG" \
+            --sha "$GITHUB_SHA" \
+            --out dist/rc/notes.md
+
+          cat dist/rc/notes.md >> "$GITHUB_STEP_SUMMARY"
+
+          if gh release view "$RC_TAG" --repo lightr-labs/lightr >/dev/null 2>&1; then
+            gh release upload "$RC_TAG" dist/rc/* --repo lightr-labs/lightr --clobber
+            gh release edit "$RC_TAG" --repo lightr-labs/lightr \
+              --target "$GITHUB_SHA" \
+              --title "rc ${VER}" \
+              --notes-file dist/rc/notes.md \
+              --prerelease \
+              --latest=false
+          else
+            gh release create "$RC_TAG" dist/rc/* \
+              --repo lightr-labs/lightr \
+              --target "$GITHUB_SHA" \
+              --title "rc ${VER}" \
+              --notes-file dist/rc/notes.md \
+              --prerelease \
+              --latest=false
+          fi
+
+  promote_stable:
+    needs: verify
+    if: github.repository == 'lightr-labs/lightr' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/rc' && inputs.promote_stable == true
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout rc branch
+        uses: actions/checkout@v4
+        with:
+          ref: rc
+          fetch-depth: 0
+
+      - name: Fetch tags
+        run: git fetch --tags --force
+
+      - name: Configure Go toolchain
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: engine/go.mod
+          cache-dependency-path: engine/go.sum
+
+      - name: Build, sign, and promote immutable stable release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LIGHTR_RELEASE_SIGNING_KEY: ${{ secrets.LIGHTR_RELEASE_SIGNING_KEY }}
+          VER: ${{ needs.verify.outputs.version }}
+          TAG: ${{ needs.verify.outputs.tag }}
+          SHORT_SHA: ${{ needs.verify.outputs.short_sha }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo lightr-labs/lightr >/dev/null 2>&1; then
+            echo "Production release ${TAG} already exists; refusing to overwrite immutable release."
+            exit 1
+          fi
+          mkdir -p dist/release
+          PUBLISHED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          (cd engine && CGO_ENABLED=0 go build -trimpath -o /tmp/lightr-signer ./cmd)
+          for ARCH in amd64 arm64; do
+            BIN="lightr-linux-${ARCH}"
+            URL="https://github.com/lightr-labs/lightr/releases/download/${TAG}/${BIN}"
+            (
+              cd engine
+              CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build \
+                -trimpath -buildvcs=false \
+                -ldflags="-s -w -X main.Version=${VER} -X main.Commit=${SHORT_SHA} -X main.Channel=light" \
+                -o "../dist/release/${BIN}" ./cmd
+            )
+            if [[ -n "${LIGHTR_RELEASE_SIGNING_KEY:-}" ]]; then
+              /tmp/lightr-signer release-sign \
+                --priv-key-env LIGHTR_RELEASE_SIGNING_KEY \
+                --channel light \
+                --backend-version "$VER" \
+                --commit "$SHORT_SHA" \
+                --protocol-revision "1" \
+                --frontend-release "$VER" \
+                --artifact "dist/release/${BIN}" \
+                --artifact-url "$URL" \
+                --out-sig "dist/release/${BIN}.sig" \
+                --out-manifest "dist/release/manifest-${ARCH}.json"
+            else
+              BIN_SHA="$(sha256sum "dist/release/${BIN}" | awk '{print $1}')"
+              jq -n \
+                --arg channel "light" \
+                --arg version "$VER" \
+                --arg backend_version "$VER" \
+                --arg commit "$SHORT_SHA" \
+                --arg protocol_revision "1" \
+                --arg frontend_release "$VER" \
+                --arg artifact_url "$URL" \
+                --arg artifact_sha256 "$BIN_SHA" \
+                --arg published_at "$PUBLISHED_AT" \
+                '{
+                  channel: $channel,
+                  version: $version,
+                  backend_version: $backend_version,
+                  commit: $commit,
+                  protocol_revision: $protocol_revision,
+                  frontend_release: $frontend_release,
+                  artifact_url: $artifact_url,
+                  artifact_sha256: $artifact_sha256,
+                  published_at: $published_at
+                }' > "dist/release/manifest-${ARCH}.json"
+            fi
+          done
+          cp dist/release/manifest-amd64.json dist/release/manifest.json
+          (cd dist/release && sha256sum * > checksums.txt)
+
+          PREV_TAG="$(git tag --list 'v*' --sort=-creatordate | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -vxF "$TAG" | head -n1 || true)"
+          bash .github/actions/release-notes/generate.sh \
+            --channel light \
+            --version "$VER" \
+            --tag "$TAG" \
+            --prev-tag "$PREV_TAG" \
+            --sha "$GITHUB_SHA" \
+            --out dist/release/notes.md
+
+          cat dist/release/notes.md >> "$GITHUB_STEP_SUMMARY"
+
+          gh release create "$TAG" dist/release/* \
+            --repo lightr-labs/lightr \
+            --target "$GITHUB_SHA" \
+            --title "light ${VER}" \
+            --prerelease=false \
+            --latest \
+            --notes-file dist/release/notes.md

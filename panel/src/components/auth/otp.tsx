@@ -31,15 +31,15 @@ export function OtpInput({
   const setDigit = (idx: number, raw: string) => {
     const clean = raw.replace(/\D/g, "");
     if (!clean) {
-      const next = digits.map((d, i) => (i === idx ? "" : d)).join("");
-      onChange(next);
+      const chars = Array.from({ length }, (_, i) => (i === idx ? " " : digits[i] || " "));
+      onChange(chars.join("").trimEnd());
       return;
     }
-    const chars = digits.slice();
+    const chars = Array.from({ length }, (_, i) => digits[i] || " ");
     for (let offset = 0; offset < clean.length && idx + offset < length; offset += 1) {
-      chars[idx + offset] = clean[offset] ?? "";
+      chars[idx + offset] = clean[offset] ?? " ";
     }
-    onChange(chars.join(""));
+    onChange(chars.join("").trimEnd());
     focusIndex(idx + clean.length);
   };
 
@@ -76,7 +76,7 @@ export function OtpInput({
           inputMode="numeric"
           autoComplete={idx === 0 ? "one-time-code" : "off"}
           maxLength={length}
-          value={digit}
+          value={digit.trim()}
           disabled={disabled}
           aria-invalid={invalid}
           aria-label={`Digit ${idx + 1}`}

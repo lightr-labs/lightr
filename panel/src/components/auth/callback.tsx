@@ -31,10 +31,18 @@ export function CallbackView({ panelVersion }: { panelVersion: string }) {
       typeof window !== "undefined"
         ? sessionStorage.getItem("lightr_oauth_kind") || ""
         : "";
+    const storedState =
+      typeof window !== "undefined"
+        ? sessionStorage.getItem("lightr_oauth_state") || ""
+        : "";
     const kind = queryKind || storedKind;
 
     if (!code || !state || !kind) {
       queueMicrotask(() => setError("Missing OAuth callback parameters."));
+      return;
+    }
+    if (!storedState || state !== storedState) {
+      queueMicrotask(() => setError("OAuth state mismatch. Please retry sign-in."));
       return;
     }
 

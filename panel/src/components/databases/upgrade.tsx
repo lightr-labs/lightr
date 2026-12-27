@@ -1,12 +1,11 @@
 "use client";
 
-import { Alert02Icon, ArrowUp02Icon, Loading03Icon } from "@hugeicons/core-free-icons";
+import { Alert02Icon, ArrowUp02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useState } from "react";
 import { toast } from "sonner";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -99,12 +98,10 @@ export function UpgradeDialog({
               <Button
                 variant="outline"
                 size="sm"
-                disabled={!targetVersion.trim() || preflight.isPending}
+                disabled={!targetVersion.trim()}
+                loading={preflight.isPending}
                 onClick={() => void onPreflight()}
               >
-                {preflight.isPending && (
-                  <HugeiconsIcon icon={Loading03Icon} data-icon="inline-start" className="size-3.5 animate-spin" strokeWidth={1.75} />
-                )}
                 Preflight
               </Button>
             </div>
@@ -116,12 +113,15 @@ export function UpgradeDialog({
                 <span className="font-mono text-muted-foreground">
                   {plan.from_version || "current"} → {plan.to_version}
                 </span>
-                <Badge
-                  variant={plan.upgrade_type === "major_db" ? "destructive" : "secondary"}
-                  className="font-mono text-[10px]"
+                <span
+                  className={
+                    plan.upgrade_type === "major_db"
+                      ? "font-mono text-[11px] font-medium text-destructive"
+                      : "font-mono text-[11px] text-muted-foreground"
+                  }
                 >
                   {plan.upgrade_type}
-                </Badge>
+                </span>
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-muted-foreground">Logical dump</span>
@@ -135,7 +135,7 @@ export function UpgradeDialog({
                 <Alert variant="warning">
                   <HugeiconsIcon icon={Alert02Icon} strokeWidth={1.75} />
                   <AlertTitle>Checks</AlertTitle>
-                  <AlertDescription>
+                  <AlertDescription className="flex flex-col gap-1">
                     {plan.warnings.map((w) => (
                       <span key={w}>{w}</span>
                     ))}
@@ -153,12 +153,10 @@ export function UpgradeDialog({
           <Button
             size="sm"
             variant={plan?.upgrade_type === "major_db" ? "destructive" : "default"}
-            disabled={!plan || upgrade.isPending}
+            disabled={!plan}
+            loading={upgrade.isPending}
             onClick={() => void onConfirm()}
           >
-            {upgrade.isPending && (
-              <HugeiconsIcon icon={Loading03Icon} data-icon="inline-start" className="size-3.5 animate-spin" strokeWidth={1.75} />
-            )}
             Confirm upgrade
           </Button>
         </DialogFooter>

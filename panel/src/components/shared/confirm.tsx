@@ -1,8 +1,5 @@
 "use client";
 
-import { Loading03Icon } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
-
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -33,8 +30,22 @@ export function ConfirmDialog({
   onConfirm: () => void;
 }) {
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-sm">
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!pending) onOpenChange(next);
+      }}
+    >
+      <DialogContent
+        className="sm:max-w-sm"
+        showCloseButton={!pending}
+        onEscapeKeyDown={(e) => {
+          if (pending) e.preventDefault();
+        }}
+        onInteractOutside={(e) => {
+          if (pending) e.preventDefault();
+        }}
+      >
         <DialogHeader>
           <DialogTitle className="text-sm font-semibold">{title}</DialogTitle>
           <DialogDescription className="text-xs font-mono">
@@ -45,6 +56,7 @@ export function ConfirmDialog({
           <Button
             variant="outline"
             size="sm"
+            autoFocus={!destructive}
             onClick={() => onOpenChange(false)}
             disabled={pending}
           >
@@ -54,16 +66,8 @@ export function ConfirmDialog({
             variant={destructive ? "destructive" : "default"}
             size="sm"
             onClick={onConfirm}
-            disabled={pending}
+            loading={pending}
           >
-            {pending && (
-              <HugeiconsIcon
-                icon={Loading03Icon}
-                data-icon="inline-start"
-                className="size-3.5 animate-spin"
-                strokeWidth={1.75}
-              />
-            )}
             {confirmLabel}
           </Button>
         </DialogFooter>

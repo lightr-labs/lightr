@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 
 import { getServerEnv } from "@/lib/env";
+import { pooledRequest } from "@/lib/http";
 import { getEngineStatus } from "@/lib/status";
 import { getPanelVersion } from "@/lib/version";
 
@@ -55,12 +56,75 @@ export async function POST(request: NextRequest) {
   const timer = setTimeout(() => controller.abort(), 5000);
 
   try {
-    const healthRes = await fetch(`${targetUrl}/healthz`, {
+    // Only forward server-side API_KEY to the configured API_URL (never to arbitrary user-entered URLs).
+    const sameAsConfigured =
+      Boolean(env.API_URL) &&
+      targetUrl.toLowerCase() === env.API_URL!.toLowerCase();
+
+    if (sameAsConfigured && env.API_KEY) {
+      const panelVersion = parsed.data.frontendVersion || getPanelVersion();
+      const [infoRes, hsRes] = await Promise.all([
+        pooledRequest(`${targetUrl}/v1/system/info`, {
+          method: "GET",
+          headers: { Authorization: `Bearer ${env.API_KEY}`, Accept: "application/json" },
+          signal: controller.signal,
+        }),
+        pooledRequest(
+          `${targetUrl}/v1/release/handshake?frontend_version=${encodeURIComponent(panelVersion)}`,
+          {
+            method: "GET",
+            headers: { Authorization: `Bearer ${env.API_KEY}`, Accept: "application/json" },
+            signal: controller.signal,
+          },
+        ),
+      ]);
+
+      if (infoRes.status === 401 || infoRes.status === 403) {
+        return NextResponse.json(
+          {
+            reachable: true,
+            authenticated: false,
+            error: "Engine reachable, but API_KEY was rejected.",
+          },
+          { status: 200, headers: { "Cache-Control": "no-store" } },
+        );
+      }
+
+      if (infoRes.status >= 200 && infoRes.status < 300) {
+        const info = await infoRes
+          .json<{ version?: string; hostname?: string }>()
+          .catch(() => null);
+        const handshake =
+          hsRes.status >= 200 && hsRes.status < 300
+            ? await hsRes.json<unknown>().catch(() => undefined)
+            : undefined;
+        return NextResponse.json(
+          {
+            reachable: true,
+            authenticated: true,
+            engineVersion: info?.version,
+            hostname: info?.hostname,
+            handshake,
+          },
+          { status: 200, headers: { "Cache-Control": "no-store" } },
+        );
+      }
+
+      return NextResponse.json(
+        {
+          reachable: false,
+          authenticated: false,
+          error: `Health check returned HTTP ${infoRes.status}.`,
+        },
+        { status: 200, headers: { "Cache-Control": "no-store" } },
+      );
+    }
+
+    const healthRes = await pooledRequest(`${targetUrl}/healthz`, {
       method: "GET",
-      cache: "no-store",
       signal: controller.signal,
     });
-    if (!healthRes.ok) {
+    if (healthRes.status < 200 || healthRes.status >= 300) {
       return NextResponse.json(
         {
           reachable: false,
@@ -71,72 +135,13 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Only forward server-side API_KEY to the configured API_URL (never to arbitrary user-entered URLs).
-    const sameAsConfigured =
-      Boolean(env.API_URL) &&
-      targetUrl.toLowerCase() === env.API_URL!.toLowerCase();
-
-    if (!sameAsConfigured || !env.API_KEY) {
-      return NextResponse.json(
-        {
-          reachable: true,
-          authenticated: false,
-          error: sameAsConfigured
-            ? "API_KEY is missing in the server environment."
-            : "Endpoint is reachable. Set API_URL and API_KEY in the server environment to pair.",
-        },
-        { status: 200, headers: { "Cache-Control": "no-store" } },
-      );
-    }
-
-    const panelVersion = parsed.data.frontendVersion || getPanelVersion();
-    const [infoRes, hsRes] = await Promise.all([
-      fetch(`${targetUrl}/v1/system/info`, {
-        method: "GET",
-        headers: { Authorization: `Bearer ${env.API_KEY}`, Accept: "application/json" },
-        cache: "no-store",
-        signal: controller.signal,
-      }),
-      fetch(
-        `${targetUrl}/v1/release/handshake?frontend_version=${encodeURIComponent(panelVersion)}`,
-        {
-          method: "GET",
-          headers: { Authorization: `Bearer ${env.API_KEY}`, Accept: "application/json" },
-          cache: "no-store",
-          signal: controller.signal,
-        },
-      ),
-    ]);
-
-    if (infoRes.status === 401 || infoRes.status === 403) {
-      return NextResponse.json(
-        {
-          reachable: true,
-          authenticated: false,
-          error: "Engine reachable, but API_KEY was rejected.",
-        },
-        { status: 200, headers: { "Cache-Control": "no-store" } },
-      );
-    }
-
-    const info = infoRes.ok
-      ? ((await infoRes.json().catch(() => null)) as {
-          version?: string;
-          hostname?: string;
-        } | null)
-      : null;
-
-    const handshake = hsRes.ok
-      ? await hsRes.json().catch(() => undefined)
-      : undefined;
-
     return NextResponse.json(
       {
         reachable: true,
-        authenticated: infoRes.ok,
-        engineVersion: info?.version,
-        hostname: info?.hostname,
-        handshake,
+        authenticated: false,
+        error: sameAsConfigured
+          ? "API_KEY is missing in the server environment."
+          : "Endpoint is reachable. Set API_URL and API_KEY in the server environment to pair.",
       },
       { status: 200, headers: { "Cache-Control": "no-store" } },
     );

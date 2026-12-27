@@ -1,7 +1,5 @@
 "use client";
 
-import { Loading03Icon } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
 import { useState } from "react";
 import { toast } from "sonner";
 
@@ -23,10 +21,11 @@ export function PreviewPanel() {
   const onSave = async () => {
     const val = (domain || data?.wildcard_domain || "").trim();
     if (!val) return;
+    const nextProvider = (providerId || data?.dns_provider_id || "").trim();
     try {
       await save.mutateAsync({
         wildcard_domain: val,
-        dns_provider_id: providerId.trim() || undefined,
+        dns_provider_id: nextProvider || undefined,
       });
       toast.success("Preview domain saved.");
     } catch (err) {
@@ -65,10 +64,7 @@ export function PreviewPanel() {
           />
         </div>
         <div className="flex justify-end pt-1">
-          <Button size="sm" disabled={save.isPending} onClick={() => void onSave()}>
-            {save.isPending && (
-              <HugeiconsIcon icon={Loading03Icon} data-icon="inline-start" className="size-3.5 animate-spin" strokeWidth={1.75} />
-            )}
+          <Button size="sm" loading={save.isPending} onClick={() => void onSave()}>
             Save
           </Button>
         </div>

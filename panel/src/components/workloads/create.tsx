@@ -1,8 +1,7 @@
 "use client";
 
 import { zodResolver } from "@hookform/resolvers/zod";
-import { Loading03Icon } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
+import { useEffect, useState } from "react";
 import { useForm, useWatch } from "react-hook-form";
 import { toast } from "sonner";
 import { z } from "zod";
@@ -49,6 +48,14 @@ const schema = z.object({
   port: z.string().trim(),
   auto_port: z.boolean(),
   magic_domain: z.boolean(),
+  repo_url: z.string().trim(),
+  branch: z.string().trim(),
+  dockerfile: z.string().trim(),
+  context: z.string().trim(),
+  publish_dir: z.string().trim(),
+  build_cmd: z.string().trim(),
+  start_cmd: z.string().trim(),
+  healthcheck_path: z.string().trim(),
 });
 
 type Values = z.infer<typeof schema>;
@@ -63,6 +70,8 @@ export function CreateWorkloadDialog({
   projects: Project[];
 }) {
   const create = useCreateService();
+  const [showSource, setShowSource] = useState(false);
+
   const form = useForm<Values>({
     resolver: zodResolver(schema),
     defaultValues: {
@@ -74,14 +83,39 @@ export function CreateWorkloadDialog({
       port: "3000",
       auto_port: true,
       magic_domain: false,
+      repo_url: "",
+      branch: "",
+      dockerfile: "",
+      context: "",
+      publish_dir: "",
+      build_cmd: "",
+      start_cmd: "",
+      healthcheck_path: "",
     },
   });
 
   const engineVal = useWatch({ control: form.control, name: "engine" });
   const autoPort = useWatch({ control: form.control, name: "auto_port" });
+  const projectId = useWatch({ control: form.control, name: "project_id" });
+
+  useEffect(() => {
+    if (!projectId && projects[0]?.id) {
+      form.setValue("project_id", projects[0].id);
+    }
+  }, [form, projectId, projects]);
 
   const onSubmit = async (vals: Values) => {
     const portNum = vals.auto_port ? 0 : Number.parseInt(vals.port, 10) || 3000;
+    const spec: Record<string, string> = {};
+    if (vals.repo_url) spec.repo_url = vals.repo_url;
+    if (vals.branch) spec.branch = vals.branch;
+    if (vals.dockerfile) spec.dockerfile = vals.dockerfile;
+    if (vals.context) spec.context = vals.context;
+    if (vals.publish_dir) spec.publish_dir = vals.publish_dir;
+    if (vals.build_cmd) spec.build_cmd = vals.build_cmd;
+    if (vals.start_cmd) spec.start_cmd = vals.start_cmd;
+    if (vals.healthcheck_path) spec.healthcheck_path = vals.healthcheck_path;
+
     try {
       await create.mutateAsync({
         project_id: vals.project_id,
@@ -93,9 +127,23 @@ export function CreateWorkloadDialog({
         port: portNum,
         auto_port: vals.auto_port,
         magic_domain: vals.magic_domain,
+        spec_json: Object.keys(spec).length > 0 ? JSON.stringify(spec) : undefined,
       });
       toast.success("Created workload.");
-      form.reset({ ...form.getValues(), name: "", image: "" });
+      form.reset({
+        ...form.getValues(),
+        name: "",
+        image: "",
+        repo_url: "",
+        branch: "",
+        dockerfile: "",
+        context: "",
+        publish_dir: "",
+        build_cmd: "",
+        start_cmd: "",
+        healthcheck_path: "",
+      });
+      setShowSource(false);
       onOpenChange(false);
     } catch (err) {
       toast.error(errorMessage(err));
@@ -104,7 +152,7 @@ export function CreateWorkloadDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="sm:max-w-md max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="text-sm font-semibold">New workload</DialogTitle>
         </DialogHeader>
@@ -226,7 +274,7 @@ export function CreateWorkloadDialog({
               />
             </div>
 
-            {engineVal === "image" && (
+            {engineVal === "image" ? (
               <FormField
                 control={form.control}
                 name="image"
@@ -240,6 +288,120 @@ export function CreateWorkloadDialog({
                   </FormItem>
                 )}
               />
+            ) : (
+              <div className="flex flex-col gap-2">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 justify-start px-0 text-xs text-muted-foreground hover:bg-transparent hover:text-foreground"
+                  onClick={() => setShowSource((v) => !v)}
+                >
+                  {showSource ? "Hide source config" : "Source config"}
+                </Button>
+                {showSource && (
+                  <div className="flex flex-col gap-2.5 rounded-md border p-3">
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <FormField
+                        control={form.control}
+                        name="repo_url"
+                        render={({ field }) => (
+                          <FormItem className="col-span-2">
+                            <FormLabel className="text-xs">Repo URL</FormLabel>
+                            <FormControl>
+                              <Input placeholder="https://git.example.com/org/repo.git" className="h-8 font-mono text-xs" {...field} />
+                            </FormControl>
+                          </FormItem>
+                        )}
+                      />
+                      <FormField
+                        control={form.control}
+                        name="branch"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel className="text-xs">Branch</FormLabel>
+                            <FormControl>
+                              <Input placeholder="main" className="h-8 font-mono text-xs" {...field} />
+                            </FormControl>
+                          </FormItem>
+                        )}
+                      />
+                      <FormField
+                        control={form.control}
+                        name="context"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel className="text-xs">Context</FormLabel>
+                            <FormControl>
+                              <Input placeholder="." className="h-8 font-mono text-xs" {...field} />
+                            </FormControl>
+                          </FormItem>
+                        )}
+                      />
+                      <FormField
+                        control={form.control}
+                        name="dockerfile"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel className="text-xs">Dockerfile</FormLabel>
+                            <FormControl>
+                              <Input placeholder="Dockerfile" className="h-8 font-mono text-xs" {...field} />
+                            </FormControl>
+                          </FormItem>
+                        )}
+                      />
+                      <FormField
+                        control={form.control}
+                        name="publish_dir"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel className="text-xs">Publish dir</FormLabel>
+                            <FormControl>
+                              <Input placeholder="dist" className="h-8 font-mono text-xs" {...field} />
+                            </FormControl>
+                          </FormItem>
+                        )}
+                      />
+                      <FormField
+                        control={form.control}
+                        name="build_cmd"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel className="text-xs">Build cmd</FormLabel>
+                            <FormControl>
+                              <Input className="h-8 font-mono text-xs" {...field} />
+                            </FormControl>
+                          </FormItem>
+                        )}
+                      />
+                      <FormField
+                        control={form.control}
+                        name="start_cmd"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel className="text-xs">Start cmd</FormLabel>
+                            <FormControl>
+                              <Input className="h-8 font-mono text-xs" {...field} />
+                            </FormControl>
+                          </FormItem>
+                        )}
+                      />
+                      <FormField
+                        control={form.control}
+                        name="healthcheck_path"
+                        render={({ field }) => (
+                          <FormItem className="col-span-2">
+                            <FormLabel className="text-xs">Healthcheck</FormLabel>
+                            <FormControl>
+                              <Input placeholder="/healthz" className="h-8 font-mono text-xs" {...field} />
+                            </FormControl>
+                          </FormItem>
+                        )}
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
             )}
 
             <div className="flex items-center justify-between gap-4 rounded-md border px-3 py-2 text-xs">
@@ -268,15 +430,7 @@ export function CreateWorkloadDialog({
               <Button type="button" variant="outline" size="sm" onClick={() => onOpenChange(false)}>
                 Cancel
               </Button>
-              <Button type="submit" size="sm" disabled={create.isPending}>
-                {create.isPending && (
-                  <HugeiconsIcon
-                    icon={Loading03Icon}
-                    data-icon="inline-start"
-                    className="size-3.5 animate-spin"
-                    strokeWidth={1.75}
-                  />
-                )}
+              <Button type="submit" size="sm" loading={create.isPending}>
                 Create
               </Button>
             </DialogFooter>
@@ -286,3 +440,4 @@ export function CreateWorkloadDialog({
     </Dialog>
   );
 }
+

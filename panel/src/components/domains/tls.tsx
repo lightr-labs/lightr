@@ -1,6 +1,6 @@
 "use client";
 
-import { Loading03Icon, LockPasswordIcon } from "@hugeicons/core-free-icons";
+import { LockPasswordIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useState } from "react";
 import { toast } from "sonner";
@@ -38,15 +38,35 @@ export function TlsDialog({
   domain: Domain | null;
   onClose: () => void;
 }) {
+  if (!domain) return null;
+  return <TlsDialogBody key={domain.id} domain={domain} onClose={onClose} />;
+}
+
+function TlsDialogBody({
+  domain,
+  onClose,
+}: {
+  domain: Domain;
+  onClose: () => void;
+}) {
   const update = useUpdateDomainTLS();
-  const [mode, setMode] = useState<TLSMode>("auto");
+  const initialMode: TLSMode = TLS_MODES.includes(domain.tls_mode as TLSMode)
+    ? (domain.tls_mode as TLSMode)
+    : "auto";
+  const [mode, setMode] = useState<TLSMode>(initialMode);
   const [certPem, setCertPem] = useState("");
   const [keyPem, setKeyPem] = useState("");
   const [providerId, setProviderId] = useState("");
 
-  if (!domain) return null;
+  const canSave =
+    mode === "custom"
+      ? Boolean(certPem.trim() && keyPem.trim())
+      : mode === "dns01"
+        ? Boolean(providerId.trim())
+        : true;
 
   const onSave = async () => {
+    if (!canSave) return;
     try {
       await update.mutateAsync({
         id: domain.id,
@@ -69,9 +89,9 @@ export function TlsDialog({
     <Dialog open={Boolean(domain)} onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2 text-sm font-semibold">
-            <HugeiconsIcon icon={LockPasswordIcon} className="size-4" strokeWidth={1.75} />
-            <span className="font-mono">{domain.hostname}</span>
+          <DialogTitle className="flex min-w-0 items-center gap-2 pr-6 text-sm font-semibold">
+            <HugeiconsIcon icon={LockPasswordIcon} className="size-4 shrink-0" strokeWidth={1.75} />
+            <span className="truncate font-mono">{domain.hostname}</span>
           </DialogTitle>
         </DialogHeader>
 
@@ -133,10 +153,7 @@ export function TlsDialog({
           <Button variant="outline" size="sm" onClick={onClose}>
             Cancel
           </Button>
-          <Button size="sm" disabled={update.isPending} onClick={() => void onSave()}>
-            {update.isPending && (
-              <HugeiconsIcon icon={Loading03Icon} data-icon="inline-start" className="size-3.5 animate-spin" strokeWidth={1.75} />
-            )}
+          <Button size="sm" disabled={!canSave} loading={update.isPending} onClick={() => void onSave()}>
             Save
           </Button>
         </DialogFooter>

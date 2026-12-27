@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 
 import { getServerEnv } from "@/lib/env";
+import { pooledRequest } from "@/lib/http";
 import { SESSION_COOKIE } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
@@ -120,14 +121,12 @@ async function forward(
     request.body !== null;
 
   try {
-    const upstream = await fetch(target.toString(), {
+    const upstream = await pooledRequest(target.toString(), {
       method: request.method,
       headers,
-      body: hasBody ? request.body : undefined,
-      // @ts-expect-error Node fetch requires duplex for streamed request bodies.
-      duplex: hasBody ? "half" : undefined,
-      cache: "no-store",
-      redirect: "manual",
+      body: hasBody ? request.body : null,
+      signal: request.signal,
+      stream: true,
     });
 
     const outHeaders = new Headers();

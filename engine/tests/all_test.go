@@ -5480,8 +5480,14 @@ func TestTripleLockProductionReleaseEnforcement(t *testing.T) {
 		name string
 		mod  func(*system.PairedManifest)
 	}{
+		{"test channel", func(m *system.PairedManifest) { m.Channel = system.ChannelTest }},
+		{"beta channel", func(m *system.PairedManifest) { m.Channel = system.ChannelBeta }},
+		{"rc channel", func(m *system.PairedManifest) { m.Channel = system.ChannelRC }},
 		{"dev channel", func(m *system.PairedManifest) { m.Channel = system.ChannelDev }},
 		{"empty channel", func(m *system.PairedManifest) { m.Channel = "" }},
+		{"test backend_version", func(m *system.PairedManifest) { m.BackendVersion = "1.2.0-test" }},
+		{"beta backend_version", func(m *system.PairedManifest) { m.BackendVersion = "1.2.0-beta" }},
+		{"rc backend_version", func(m *system.PairedManifest) { m.BackendVersion = "1.2.0-rc" }},
 		{"dev backend_version", func(m *system.PairedManifest) { m.BackendVersion = "1.2.0-dev" }},
 		{"dev version", func(m *system.PairedManifest) { m.Version = "1.2.0-dev" }},
 		{"mismatched version", func(m *system.PairedManifest) { m.Version = "1.2.1" }},
@@ -5531,21 +5537,25 @@ func TestTripleLockProductionReleaseEnforcement(t *testing.T) {
 		t.Fatal("expected tampered channel to fail verification")
 	}
 
-	if err := system.UpdateWithOptions(ctx, system.UpdateOptions{
-		URL: srv.URL + "/bin", Channel: system.ChannelDev, Version: "1.2.0",
-		ExpectedSHA: hex.EncodeToString(sum[:]), Signature: sigHex,
-		PublicKey: pub, AllowedOrigins: []string{srv.URL}, TargetPath: filepath.Join(t.TempDir(), "lightr"),
-		AllowLoopback: true, Transport: http.DefaultTransport,
-	}); err == nil {
-		t.Fatal("expected UpdateWithOptions to reject dev channel")
+	for _, badChan := range []string{system.ChannelTest, system.ChannelBeta, system.ChannelRC, system.ChannelDev} {
+		if err := system.UpdateWithOptions(ctx, system.UpdateOptions{
+			URL: srv.URL + "/bin", Channel: badChan, Version: "1.2.0",
+			ExpectedSHA: hex.EncodeToString(sum[:]), Signature: sigHex,
+			PublicKey: pub, AllowedOrigins: []string{srv.URL}, TargetPath: filepath.Join(t.TempDir(), "lightr"),
+			AllowLoopback: true, Transport: http.DefaultTransport,
+		}); err == nil {
+			t.Fatalf("expected UpdateWithOptions to reject %s channel", badChan)
+		}
 	}
-	if err := system.UpdateWithOptions(ctx, system.UpdateOptions{
-		URL: srv.URL + "/bin", Channel: system.ChannelLight, Version: "1.2.0-dev",
-		ExpectedSHA: hex.EncodeToString(sum[:]), Signature: sigHex,
-		PublicKey: pub, AllowedOrigins: []string{srv.URL}, TargetPath: filepath.Join(t.TempDir(), "lightr"),
-		AllowLoopback: true, Transport: http.DefaultTransport,
-	}); err == nil {
-		t.Fatal("expected UpdateWithOptions to reject dev version suffix")
+	for _, badVer := range []string{"1.2.0-test", "1.2.0-beta", "1.2.0-rc", "1.2.0-dev"} {
+		if err := system.UpdateWithOptions(ctx, system.UpdateOptions{
+			URL: srv.URL + "/bin", Channel: system.ChannelLight, Version: badVer,
+			ExpectedSHA: hex.EncodeToString(sum[:]), Signature: sigHex,
+			PublicKey: pub, AllowedOrigins: []string{srv.URL}, TargetPath: filepath.Join(t.TempDir(), "lightr"),
+			AllowLoopback: true, Transport: http.DefaultTransport,
+		}); err == nil {
+			t.Fatalf("expected UpdateWithOptions to reject pre-release version %s", badVer)
+		}
 	}
 }
 

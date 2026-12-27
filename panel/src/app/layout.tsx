@@ -58,6 +58,8 @@ export default async function RootLayout({
             panelVersion={panelVersion}
             initialStatus={snapshot.status}
             user={snapshot.user}
+            orgs={snapshot.orgs}
+            activeOrg={snapshot.activeOrg}
           >
             {children}
           </AppShell>

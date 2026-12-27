@@ -4,12 +4,12 @@ import {
   Add01Icon,
   Delete02Icon,
   Globe02Icon,
-  Loading03Icon,
   LockPasswordIcon,
   RefreshIcon,
   Search01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
 
@@ -20,6 +20,7 @@ import { FadeIn } from "@/components/motion/motion";
 import { StateBadge } from "@/components/shared/badge";
 import { ConfirmDialog } from "@/components/shared/confirm";
 import { EmptyState } from "@/components/shared/empty";
+import { useOrgContext } from "@/components/shell/context";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -61,10 +62,14 @@ import {
 
 type Domain = components["schemas"]["DomainDTO"];
 
-export function DomainsView() {
+export function DomainsView({ initialTab = "domains" }: { initialTab?: "domains" | "rules" | "preview" } = {}) {
+  const router = useRouter();
+  const { href } = useOrgContext();
   const { data: services = [] } = useServices();
   const [filterSvc, setFilterSvc] = useState("all");
-  const { data: domains = [], isLoading } = useDomains(filterSvc === "all" ? undefined : filterSvc);
+  const { data: domains = [], isLoading, error: domainsError } = useDomains(
+    filterSvc === "all" ? undefined : filterSvc,
+  );
 
   const create = useCreateDomain();
   const del = useDeleteDomain();
@@ -137,7 +142,12 @@ export function DomainsView() {
         </div>
       </div>
 
-      <Tabs defaultValue="domains">
+      <Tabs
+        value={initialTab}
+        onValueChange={(next) => {
+          router.replace(href(next === "domains" ? "/domains" : `/domains/${next}`), { scroll: false });
+        }}
+      >
         <TabsList>
           <TabsTrigger value="domains">Domains</TabsTrigger>
           <TabsTrigger value="rules">Rules</TabsTrigger>
@@ -166,6 +176,10 @@ export function DomainsView() {
               <Skeleton className="h-10 w-full" />
               <Skeleton className="h-10 w-full" />
             </div>
+          ) : domainsError ? (
+            <div className="rounded-lg border border-dashed py-10 text-center font-mono text-xs text-muted-foreground">
+              {domainsError.status === 403 ? "Select service" : errorMessage(domainsError)}
+            </div>
           ) : domains.length === 0 ? (
             <EmptyState
               icon={Globe02Icon}
@@ -179,7 +193,7 @@ export function DomainsView() {
               }
             />
           ) : (
-            <div className="rounded-lg border">
+            <div className="rounded-lg border bg-card shadow-card">
               <Table>
                 <TableHeader>
                   <TableRow>
@@ -187,6 +201,7 @@ export function DomainsView() {
                     <TableHead className="h-9 text-xs">Port</TableHead>
                     <TableHead className="h-9 text-xs">DNS</TableHead>
                     <TableHead className="h-9 text-xs">TLS</TableHead>
+                    <TableHead className="h-9 text-xs">Expiry</TableHead>
                     <TableHead className="h-9 text-xs">Mode</TableHead>
                     <TableHead className="h-9 w-28 text-right text-xs">Actions</TableHead>
                   </TableRow>
@@ -203,6 +218,9 @@ export function DomainsView() {
                       </TableCell>
                       <TableCell className="py-2.5">
                         <StateBadge state={d.ssl_status || "pending"} />
+                      </TableCell>
+                      <TableCell className="py-2.5 font-mono text-xs text-muted-foreground">
+                        {d.ssl_expiry ? d.ssl_expiry.slice(0, 10) : "—"}
                       </TableCell>
                       <TableCell className="py-2.5 font-mono text-xs text-muted-foreground">
                         {d.tls_mode || "auto"}
@@ -253,7 +271,7 @@ export function DomainsView() {
         </TabsContent>
 
         <TabsContent value="rules" className="pt-4">
-          <RulesPanel />
+          <RulesPanel domains={domains} />
         </TabsContent>
 
         <TabsContent value="preview" className="pt-4">
@@ -307,17 +325,23 @@ export function DomainsView() {
             <Button variant="outline" size="sm" onClick={() => setAddOpen(false)}>
               Cancel
             </Button>
-            <Button size="sm" disabled={create.isPending || !newHost.trim()} onClick={() => void onCreate()}>
-              {create.isPending && (
-                <HugeiconsIcon icon={Loading03Icon} data-icon="inline-start" className="size-3.5 animate-spin" strokeWidth={1.75} />
-              )}
+            <Button size="sm" disabled={!newHost.trim()} loading={create.isPending} onClick={() => void onCreate()}>
               Add
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
-      <Dialog open={probeOpen} onOpenChange={setProbeOpen}>
+      <Dialog
+        open={probeOpen}
+        onOpenChange={(next) => {
+          setProbeOpen(next);
+          if (!next) {
+            setProbeHost("");
+            setProbeStatus(null);
+          }
+        }}
+      >
         <DialogContent className="sm:max-w-sm">
           <DialogHeader>
             <DialogTitle className="text-sm font-semibold">DNS / CAA check</DialogTitle>
@@ -342,7 +366,7 @@ export function DomainsView() {
             <Button variant="outline" size="sm" onClick={() => setProbeOpen(false)}>
               Close
             </Button>
-            <Button size="sm" disabled={dnsCheck.isPending || !probeHost.trim()} onClick={() => void onProbe()}>
+            <Button size="sm" disabled={!probeHost.trim()} loading={dnsCheck.isPending} onClick={() => void onProbe()}>
               Check
             </Button>
           </DialogFooter>

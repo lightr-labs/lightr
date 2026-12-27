@@ -32,7 +32,7 @@ export function useProjects() {
       if (error || !data) throw parseApiError(response.status, error, response.headers);
       return data.projects;
     },
-    staleTime: 30_000,
+    staleTime: 60_000,
   });
 }
 
@@ -53,7 +53,22 @@ export function useServices(kind?: string, projectId?: string, q?: string) {
       if (error || !data) throw parseApiError(response.status, error, response.headers);
       return data.services;
     },
-    staleTime: 10_000,
+    staleTime: 20_000,
+  });
+}
+
+export function useService(id: string) {
+  return useQuery<S["ServiceDTO"], ApiError>({
+    queryKey: WORKLOAD_KEYS.service(id),
+    enabled: Boolean(id),
+    queryFn: async () => {
+      const { data, error, response } = await engineClient.GET("/v1/services/{id}", {
+        params: { path: { id } },
+      });
+      if (error || !data) throw parseApiError(response.status, error, response.headers);
+      return data;
+    },
+    staleTime: 15_000,
   });
 }
 
@@ -110,7 +125,19 @@ export function useUpdateService() {
       if (error || !data) throw parseApiError(response.status, error, response.headers);
       return data;
     },
-    onSuccess: (_, vars) => {
+    onMutate: async (vars) => {
+      await qc.cancelQueries({ queryKey: ["services"] });
+      const previous = qc.getQueriesData<S["ServiceDTO"][]>({ queryKey: ["services"] });
+      qc.setQueriesData<S["ServiceDTO"][]>({ queryKey: ["services"] }, (old) =>
+        old?.map((s) => (s.id === vars.id ? { ...s, ...vars } : s)),
+      );
+      return { previous };
+    },
+    onError: (_, __, ctx) => {
+      const prev = (ctx as { previous?: Array<[readonly unknown[], S["ServiceDTO"][] | undefined]> } | undefined)?.previous;
+      prev?.forEach(([key, data]) => qc.setQueryData(key, data));
+    },
+    onSettled: (_, __, vars) => {
       void qc.invalidateQueries({ queryKey: ["services"] });
       void qc.invalidateQueries({ queryKey: WORKLOAD_KEYS.service(vars.id) });
     },
@@ -128,7 +155,19 @@ export function useDeleteService() {
         throw parseApiError(response.status, error, response.headers);
       }
     },
-    onSuccess: () => {
+    onMutate: async (id) => {
+      await qc.cancelQueries({ queryKey: ["services"] });
+      const previous = qc.getQueriesData<S["ServiceDTO"][]>({ queryKey: ["services"] });
+      qc.setQueriesData<S["ServiceDTO"][]>({ queryKey: ["services"] }, (old) =>
+        old?.filter((s) => s.id !== id),
+      );
+      return { previous };
+    },
+    onError: (_, __, ctx) => {
+      const prev = (ctx as { previous?: Array<[readonly unknown[], S["ServiceDTO"][] | undefined]> } | undefined)?.previous;
+      prev?.forEach(([key, data]) => qc.setQueryData(key, data));
+    },
+    onSettled: () => {
       void qc.invalidateQueries({ queryKey: ["services"] });
       void qc.invalidateQueries({ queryKey: ["domains"] });
     },
@@ -177,7 +216,7 @@ export function useDeployService() {
 }
 
 export function useDetectService() {
-  return useMutation<Record<string, unknown>, ApiError, string>({
+  return useMutation<S["DetectionResult"], ApiError, string>({
     mutationFn: async (id) => {
       const { data, error, response } = await engineClient.POST("/v1/services/{id}/detect", {
         params: { path: { id } },
@@ -232,6 +271,7 @@ export function useBuilds(serviceId: string) {
       if (error || !data) throw parseApiError(response.status, error, response.headers);
       return { builds: data.builds, policy: data.policy };
     },
+    staleTime: 15_000,
   });
 }
 
@@ -264,7 +304,23 @@ export function usePinBuild(serviceId: string) {
       if (error || !data) throw parseApiError(response.status, error, response.headers);
       return data;
     },
-    onSuccess: () => {
+    onMutate: async ({ jobId, pinned }) => {
+      const key = WORKLOAD_KEYS.builds(serviceId);
+      await qc.cancelQueries({ queryKey: key });
+      const previous = qc.getQueryData<{ builds: S["BuildRecord"][]; policy: S["BuildPolicy"] }>(key);
+      if (previous) {
+        qc.setQueryData(key, {
+          ...previous,
+          builds: previous.builds.map((b) => (b.job_id === jobId ? { ...b, pinned } : b)),
+        });
+      }
+      return { previous };
+    },
+    onError: (_, __, ctx) => {
+      const prev = (ctx as { previous?: { builds: S["BuildRecord"][]; policy: S["BuildPolicy"] } } | undefined)?.previous;
+      if (prev) qc.setQueryData(WORKLOAD_KEYS.builds(serviceId), prev);
+    },
+    onSettled: () => {
       void qc.invalidateQueries({ queryKey: WORKLOAD_KEYS.builds(serviceId) });
     },
   });
@@ -281,7 +337,23 @@ export function useBuildRetention(serviceId: string) {
       if (error || !data) throw parseApiError(response.status, error, response.headers);
       return data;
     },
-    onSuccess: () => {
+    onMutate: async (body) => {
+      const key = WORKLOAD_KEYS.builds(serviceId);
+      await qc.cancelQueries({ queryKey: key });
+      const previous = qc.getQueryData<{ builds: S["BuildRecord"][]; policy: S["BuildPolicy"] }>(key);
+      if (previous) {
+        qc.setQueryData(key, {
+          ...previous,
+          policy: { ...previous.policy, ...body },
+        });
+      }
+      return { previous };
+    },
+    onError: (_, __, ctx) => {
+      const prev = (ctx as { previous?: { builds: S["BuildRecord"][]; policy: S["BuildPolicy"] } } | undefined)?.previous;
+      if (prev) qc.setQueryData(WORKLOAD_KEYS.builds(serviceId), prev);
+    },
+    onSettled: () => {
       void qc.invalidateQueries({ queryKey: WORKLOAD_KEYS.builds(serviceId) });
     },
   });
@@ -298,6 +370,7 @@ export function useServiceJobs(serviceId: string) {
       if (error || !data) throw parseApiError(response.status, error, response.headers);
       return data.jobs;
     },
+    staleTime: 10_000,
   });
 }
 
@@ -393,7 +466,19 @@ export function useDeleteEnv() {
         throw parseApiError(response.status, error, response.headers);
       }
     },
-    onSuccess: () => {
+    onMutate: async (id) => {
+      await qc.cancelQueries({ queryKey: ["envs"] });
+      const previous = qc.getQueriesData<S["EnvView"][]>({ queryKey: ["envs"] });
+      qc.setQueriesData<S["EnvView"][]>({ queryKey: ["envs"] }, (old) =>
+        old?.filter((e) => e.id !== id),
+      );
+      return { previous };
+    },
+    onError: (_, __, ctx) => {
+      const prev = (ctx as { previous?: Array<[readonly unknown[], S["EnvView"][] | undefined]> } | undefined)?.previous;
+      prev?.forEach(([key, data]) => qc.setQueryData(key, data));
+    },
+    onSettled: () => {
       void qc.invalidateQueries({ queryKey: ["envs"] });
     },
   });
@@ -476,7 +561,19 @@ export function useDeleteDomain() {
         throw parseApiError(response.status, error, response.headers);
       }
     },
-    onSuccess: () => {
+    onMutate: async (id) => {
+      await qc.cancelQueries({ queryKey: ["domains"] });
+      const previous = qc.getQueriesData<S["DomainDTO"][]>({ queryKey: ["domains"] });
+      qc.setQueriesData<S["DomainDTO"][]>({ queryKey: ["domains"] }, (old) =>
+        old?.filter((d) => d.id !== id),
+      );
+      return { previous };
+    },
+    onError: (_, __, ctx) => {
+      const prev = (ctx as { previous?: Array<[readonly unknown[], S["DomainDTO"][] | undefined]> } | undefined)?.previous;
+      prev?.forEach(([key, data]) => qc.setQueryData(key, data));
+    },
+    onSettled: () => {
       void qc.invalidateQueries({ queryKey: ["domains"] });
     },
   });
@@ -598,8 +695,32 @@ export function useUpdateRule() {
       if (error || !data) throw parseApiError(response.status, error, response.headers);
       return data;
     },
-    onSuccess: () => {
+    onMutate: async (vars) => {
+      await qc.cancelQueries({ queryKey: ["rules"] });
+      const previous = qc.getQueriesData<S["RuleView"][]>({ queryKey: ["rules"] });
+      qc.setQueriesData<S["RuleView"][]>({ queryKey: ["rules"] }, (old) =>
+        old?.map((r) => (r.id === vars.id ? { ...r, ...vars } : r)),
+      );
+      return { previous };
+    },
+    onError: (_, __, ctx) => {
+      const prev = (ctx as { previous?: Array<[readonly unknown[], S["RuleView"][] | undefined]> } | undefined)?.previous;
+      prev?.forEach(([key, data]) => qc.setQueryData(key, data));
+    },
+    onSettled: () => {
       void qc.invalidateQueries({ queryKey: ["rules"] });
+    },
+  });
+}
+
+export function useRevealRule() {
+  return useMutation<{ id: string; config: string }, ApiError, string>({
+    mutationFn: async (id) => {
+      const { data, error, response } = await engineClient.GET("/v1/rules/{id}/reveal", {
+        params: { path: { id } },
+      });
+      if (error || !data) throw parseApiError(response.status, error, response.headers);
+      return data;
     },
   });
 }
@@ -615,7 +736,19 @@ export function useDeleteRule() {
         throw parseApiError(response.status, error, response.headers);
       }
     },
-    onSuccess: () => {
+    onMutate: async (id) => {
+      await qc.cancelQueries({ queryKey: ["rules"] });
+      const previous = qc.getQueriesData<S["RuleView"][]>({ queryKey: ["rules"] });
+      qc.setQueriesData<S["RuleView"][]>({ queryKey: ["rules"] }, (old) =>
+        old?.filter((r) => r.id !== id),
+      );
+      return { previous };
+    },
+    onError: (_, __, ctx) => {
+      const prev = (ctx as { previous?: Array<[readonly unknown[], S["RuleView"][] | undefined]> } | undefined)?.previous;
+      prev?.forEach(([key, data]) => qc.setQueryData(key, data));
+    },
+    onSettled: () => {
       void qc.invalidateQueries({ queryKey: ["rules"] });
     },
   });
@@ -629,6 +762,7 @@ export function usePreviewDomain() {
       if (error || !data) throw parseApiError(response.status, error, response.headers);
       return data;
     },
+    staleTime: 60_000,
   });
 }
 

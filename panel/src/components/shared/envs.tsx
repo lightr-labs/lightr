@@ -4,7 +4,6 @@ import {
   Add01Icon,
   Delete02Icon,
   EyeIcon,
-  Loading03Icon,
   LockPasswordIcon,
   Upload01Icon,
   ViewOffIcon,
@@ -13,7 +12,6 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { useState } from "react";
 import { toast } from "sonner";
 
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -163,14 +161,11 @@ export function EnvEditor({
             <Button
               size="sm"
               className="h-7 text-xs"
-              disabled={!key.trim() || upsert.isPending}
+              disabled={!key.trim()}
+              loading={upsert.isPending}
               onClick={() => void onAdd()}
             >
-              {upsert.isPending ? (
-                <HugeiconsIcon icon={Loading03Icon} data-icon="inline-start" className="size-3.5 animate-spin" strokeWidth={1.75} />
-              ) : (
-                <HugeiconsIcon icon={Add01Icon} data-icon="inline-start" className="size-3.5" strokeWidth={1.75} />
-              )}
+              <HugeiconsIcon icon={Add01Icon} data-icon="inline-start" strokeWidth={1.75} />
               Save
             </Button>
           </div>
@@ -184,7 +179,7 @@ export function EnvEditor({
               className="min-h-24 font-mono text-xs"
             />
             <div className="flex justify-end">
-              <Button size="sm" className="h-7 text-xs" disabled={bulk.isPending} onClick={() => void onBulk()}>
+              <Button size="sm" className="h-7 text-xs" loading={bulk.isPending} onClick={() => void onBulk()}>
                 Import
               </Button>
             </div>
@@ -223,9 +218,9 @@ export function EnvEditor({
                         )}
                         <span className="truncate">{env.key}</span>
                         {env.build_arg && (
-                          <Badge variant="outline" className="h-4 px-1 font-mono text-[10px]">
+                          <span className="font-mono text-[10px] text-muted-foreground">
                             build
-                          </Badge>
+                          </span>
                         )}
                       </div>
                     </TableCell>

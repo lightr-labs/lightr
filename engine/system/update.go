@@ -30,8 +30,8 @@ import (
 
 const (
 	MaxUpdateBytes         = 200 << 20 // 200 MiB
-	LatestProductionURL    = "https://github.com/lightrlabs/lightr/releases/latest"
-	LatestProductionAPIURL = "https://api.github.com/repos/lightrlabs/lightr/releases/latest"
+	LatestProductionURL    = "https://github.com/lightr-labs/lightr/releases/latest"
+	LatestProductionAPIURL = "https://api.github.com/repos/lightr-labs/lightr/releases/latest"
 )
 
 var (

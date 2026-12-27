@@ -12,7 +12,7 @@ const alertVariants = cva(
         destructive:
           "border-destructive/30 bg-destructive/5 text-destructive [&>svg]:text-destructive",
         warning:
-          "border-amber-500/30 bg-amber-500/5 text-foreground [&>svg]:text-amber-500",
+          "border-status-unconfigured/30 bg-status-unconfigured/5 text-foreground [&>svg]:text-status-unconfigured",
       },
     },
     defaultVariants: {
@@ -40,7 +40,7 @@ function AlertTitle({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       data-slot="alert-title"
-      className={cn("col-start-2 line-clamp-1 min-h-4 font-medium tracking-tight", className)}
+      className={cn("col-start-2 min-h-4 font-medium tracking-tight", className)}
       {...props}
     />
   );

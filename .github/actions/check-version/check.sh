@@ -62,12 +62,15 @@ fi
 
 SHORT_SHA="$(git rev-parse --short=7 HEAD)"
 TAG="v${ROOT_VER}"
-DEV_VER="${ROOT_VER}-dev"
-DEV_TAG="v${ROOT_VER}-dev"
+TEST_VER="${ROOT_VER}-test"
+TEST_TAG="v${ROOT_VER}-test"
+BETA_VER="${ROOT_VER}-beta"
+BETA_TAG="v${ROOT_VER}-beta"
+RC_VER="${ROOT_VER}-rc"
+RC_TAG="v${ROOT_VER}-rc"
 SUMMARY="VERSION parity OK: ${ROOT_VER}"
 
-if [[ "$MODE" == "pr-light" ]]; then
-  RANGE=""
+if [[ "$MODE" == "pr-rc" || "$MODE" == "rc" ]]; then
   if [[ -n "$BASE_TAG" ]]; then
     RANGE="${BASE_TAG}..HEAD"
   else
@@ -124,15 +127,23 @@ if [[ "$MODE" == "pr-light" ]]; then
     fi
   fi
 
-  SUMMARY="Merging dev into light will release light ${ROOT_VER} (tag ${TAG})"
+  if [[ "$MODE" == "pr-rc" ]]; then
+    SUMMARY="Merging into rc will publish ${RC_TAG} (channel: rc) for promotion to stable ${TAG} (channel: light)."
+  else
+    SUMMARY="Release candidate ${RC_TAG} verified against base ${BASE_TAG:-initial} (stable promotion target: ${TAG})."
+  fi
   echo "$SUMMARY"
 fi
 
 {
   echo "version=${ROOT_VER}"
   echo "tag=${TAG}"
-  echo "dev_version=${DEV_VER}"
-  echo "dev_tag=${DEV_TAG}"
+  echo "test_version=${TEST_VER}"
+  echo "test_tag=${TEST_TAG}"
+  echo "beta_version=${BETA_VER}"
+  echo "beta_tag=${BETA_TAG}"
+  echo "rc_version=${RC_VER}"
+  echo "rc_tag=${RC_TAG}"
   echo "base_version=${LATEST_VER}"
   echo "base_tag=${BASE_TAG}"
   echo "short_sha=${SHORT_SHA}"

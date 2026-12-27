@@ -214,13 +214,22 @@ export interface components {
       port: number;
       https: boolean;
       dns_status?: string;
-      dns_checked_at?: string;
       ssl_status?: string;
-      ssl_expires_at?: string;
+      ssl_expiry?: string;
       tls_mode?: string;
       dns_provider_id?: string;
       has_tls_cert?: boolean;
       created_at?: string;
+      updated_at?: string;
+    };
+    DetectionResult: {
+      engine?: string;
+      runtime?: string;
+      root_dir?: string;
+      port?: number;
+      publish_dir?: string;
+      build_cmd?: string;
+      start_cmd?: string;
     };
     DNSResult: {
       hostname: string;
@@ -268,6 +277,166 @@ export interface components {
       preview: components["schemas"]["ServiceDTO"];
       domain: components["schemas"]["DomainDTO"];
       url: string;
+    };
+    HostMetrics: {
+      cpu_percent?: number;
+      memory?: { used: number; total: number; pct: number };
+      disk?: { used: number; total: number; pct: number };
+      load?: { load1: number; load5: number; load15: number };
+    };
+    TelemetryFrame: {
+      event: string;
+      ts: string;
+      cpu?: number;
+      mem?: { used: number; total: number; pct: number };
+      disk?: { used: number; total: number; pct: number };
+      net?: { rx_bytes: number; tx_bytes: number; rx_rate: number; tx_rate: number };
+      active_jobs?: components["schemas"]["JobDTO"][];
+      containers?: { id: string; state: string; status: string }[];
+      services?: components["schemas"]["ServiceDTO"][];
+    };
+    BusEvent: {
+      id?: string;
+      org_id?: string;
+      event?: string;
+      type?: string;
+      resource?: string;
+      resource_id?: string;
+      status?: string;
+      message?: string;
+      meta?: Record<string, unknown>;
+      ts: string;
+    };
+    LogLine: {
+      seq?: number;
+      event?: string;
+      ts: string;
+      stage?: string;
+      duration_ms?: number;
+      stream?: string;
+      container_id?: string;
+      line?: string;
+    };
+    ShieldStatus: {
+      enabled: boolean;
+      protection_enabled: boolean;
+      default_policy: string;
+      ssh_port: number;
+      web_ports: number[];
+      rules_count: number;
+      active_bans: number;
+      locked_accounts: number;
+      deadman_pending: boolean;
+      deadman_deadline?: string;
+      nft_preview?: string;
+    };
+    ShieldRule: {
+      id: string;
+      proto: string;
+      port_start: number;
+      port_end: number;
+      action: string;
+      source_cidr?: string;
+      enabled: boolean;
+      description?: string;
+    };
+    ShieldLockout: {
+      target: string;
+      surface?: string;
+      attempts?: number;
+      until?: string;
+      reason?: string;
+    };
+    SystemBackupPolicy: {
+      enabled: boolean;
+      cron: string;
+      timezone: string;
+      target: string;
+      provider_id?: string;
+      verify_after: boolean;
+      retention_count: number;
+      max_age_days: number;
+      has_passphrase: boolean;
+    };
+    SystemBackupEntry: {
+      id: string;
+      key: string;
+      remote_key?: string;
+      location: string;
+      provider_id?: string;
+      created_at: string;
+      duration_ms: number;
+      size_bytes: number;
+      sha256: string;
+      payload_sha256: string;
+      encrypted: boolean;
+      verified: boolean;
+      trigger: string;
+      pinned: boolean;
+      service_count: number;
+      schema_version: number;
+      engine_version: string;
+      arch: string;
+      domains?: string[];
+    };
+    SystemBackupTimeline: {
+      total_count: number;
+      retention_limit: number;
+      latest_at?: string;
+      latest_status?: string;
+      previous_at?: string;
+      next_run_at?: string;
+      total_bytes: number;
+      entries: components["schemas"]["SystemBackupEntry"][];
+    };
+    RestoreReport: {
+      allowed: boolean;
+      blocks?: string[];
+      warnings?: string[];
+    };
+    MigrateStatus: {
+      active: boolean;
+      status: string;
+      last_error?: string;
+      updated_at?: string;
+      can_migrate: boolean;
+      arch: string;
+      version: string;
+    };
+    RecoveryStatus: {
+      can_recover: boolean;
+      arch: string;
+      version: string;
+    };
+    AuditEntry: {
+      id: string;
+      key_id?: string;
+      user_id?: string;
+      org_id?: string;
+      method: string;
+      path: string;
+      resource?: string;
+      target_id?: string;
+      status: number;
+      ip?: string;
+      created_at: string;
+    };
+    LicenseStatus: {
+      edition: string;
+      verification: string;
+      license_id?: string;
+      licensee?: string;
+      features: Record<string, boolean>;
+      active_nodes: number;
+      max_nodes: number;
+      active_seats: number;
+      max_seats: number;
+      issued_at?: string;
+      expires_at?: string;
+      grace_until?: string;
+      grace_active: boolean;
+      expiring_soon: boolean;
+      warning?: string;
     };
   };
 }
@@ -529,7 +698,7 @@ export interface paths {
     post: {
       parameters: { path: { id: string } };
       responses: {
-        200: { content: { "application/json": Record<string, unknown> } };
+        200: { content: { "application/json": components["schemas"]["DetectionResult"] } };
         400: { content: { "application/json": components["schemas"]["ErrorResponse"] } };
       };
     };
@@ -749,6 +918,15 @@ export interface paths {
       };
     };
   };
+  "/v1/rules/{id}/reveal": {
+    get: {
+      parameters: { path: { id: string } };
+      responses: {
+        200: { content: { "application/json": { id: string; config: string } } };
+        403: { content: { "application/json": components["schemas"]["ErrorResponse"] } };
+      };
+    };
+  };
   "/v1/domains": {
     get: {
       parameters: { query?: { service_id?: string; q?: string; status?: string } };
@@ -787,6 +965,15 @@ export interface paths {
       responses: {
         204: { content: never };
         404: { content: { "application/json": components["schemas"]["ErrorResponse"] } };
+      };
+    };
+  };
+  "/v1/rules/{id}/reveal": {
+    get: {
+      parameters: { path: { id: string } };
+      responses: {
+        200: { content: { "application/json": { id: string; config: string } } };
+        403: { content: { "application/json": components["schemas"]["ErrorResponse"] } };
       };
     };
   };
@@ -889,6 +1076,15 @@ export interface paths {
       };
     };
   };
+  "/v1/rules/{id}/reveal": {
+    get: {
+      parameters: { path: { id: string } };
+      responses: {
+        200: { content: { "application/json": { id: string; config: string } } };
+        403: { content: { "application/json": components["schemas"]["ErrorResponse"] } };
+      };
+    };
+  };
   "/v1/preview/domain": {
     get: {
       responses: {
@@ -924,6 +1120,352 @@ export interface paths {
           };
         };
         400: { content: { "application/json": components["schemas"]["ErrorResponse"] } };
+      };
+    };
+  };
+  "/v1/system/metrics": {
+    get: {
+      responses: {
+        200: { content: { "application/json": components["schemas"]["HostMetrics"] } };
+        403: { content: { "application/json": components["schemas"]["ErrorResponse"] } };
+      };
+    };
+  };
+  "/v1/system/metrics/history": {
+    get: {
+      parameters: { query?: { service_id?: string; range?: string } };
+      responses: {
+        200: {
+          content: {
+            "application/json": {
+              metrics: Record<string, unknown>[];
+            };
+          };
+        };
+        403: { content: { "application/json": components["schemas"]["ErrorResponse"] } };
+      };
+    };
+  };
+  "/v1/services/{id}/stats": {
+    get: {
+      parameters: { path: { id: string } };
+      responses: {
+        200: { content: { "application/json": Record<string, unknown> } };
+        400: { content: { "application/json": components["schemas"]["ErrorResponse"] } };
+      };
+    };
+  };
+  "/v1/shield/status": {
+    get: {
+      responses: {
+        200: { content: { "application/json": components["schemas"]["ShieldStatus"] } };
+        403: { content: { "application/json": components["schemas"]["ErrorResponse"] } };
+      };
+    };
+  };
+  "/v1/shield/confirm": {
+    post: {
+      responses: {
+        200: { content: { "application/json": { confirmed: boolean } } };
+        500: { content: { "application/json": components["schemas"]["ErrorResponse"] } };
+      };
+    };
+  };
+  "/v1/shield/rules": {
+    get: {
+      responses: {
+        200: {
+          content: {
+            "application/json": { rules: components["schemas"]["ShieldRule"][] };
+          };
+        };
+        500: { content: { "application/json": components["schemas"]["ErrorResponse"] } };
+      };
+    };
+    post: {
+      requestBody: {
+        content: {
+          "application/json": {
+            proto: string;
+            port_start: number;
+            port_end?: number;
+            action: string;
+            source_cidr?: string;
+            enabled: boolean;
+            description?: string;
+          };
+        };
+      };
+      responses: {
+        201: { content: { "application/json": components["schemas"]["ShieldRule"] } };
+        400: { content: { "application/json": components["schemas"]["ErrorResponse"] } };
+      };
+    };
+  };
+  "/v1/shield/rules/{id}": {
+    delete: {
+      parameters: { path: { id: string } };
+      responses: {
+        204: { content: never };
+        500: { content: { "application/json": components["schemas"]["ErrorResponse"] } };
+      };
+    };
+  };
+  "/v1/shield/lockouts": {
+    get: {
+      responses: {
+        200: {
+          content: {
+            "application/json": {
+              accounts: components["schemas"]["ShieldLockout"][];
+              sources: components["schemas"]["ShieldLockout"][];
+            };
+          };
+        };
+        500: { content: { "application/json": components["schemas"]["ErrorResponse"] } };
+      };
+    };
+  };
+  "/v1/shield/lockouts/unlock": {
+    post: {
+      requestBody: { content: { "application/json": { account?: string; ip?: string } } };
+      responses: {
+        200: { content: { "application/json": { unlocked: boolean; unbanned: boolean } } };
+        500: { content: { "application/json": components["schemas"]["ErrorResponse"] } };
+      };
+    };
+  };
+  "/v1/shield/bans": {
+    post: {
+      requestBody: { content: { "application/json": { ip: string; reason?: string } } };
+      responses: {
+        201: { content: { "application/json": Record<string, unknown> } };
+        500: { content: { "application/json": components["schemas"]["ErrorResponse"] } };
+      };
+    };
+  };
+  "/v1/system/backups/policy": {
+    get: {
+      responses: {
+        200: {
+          content: {
+            "application/json": {
+              policy: components["schemas"]["SystemBackupPolicy"];
+              next_run_at: string;
+            };
+          };
+        };
+        500: { content: { "application/json": components["schemas"]["ErrorResponse"] } };
+      };
+    };
+    put: {
+      requestBody: {
+        content: {
+          "application/json": {
+            enabled: boolean;
+            cron: string;
+            timezone: string;
+            target: string;
+            provider_id?: string;
+            verify_after?: boolean;
+            retention_count: number;
+            max_age_days: number;
+            passphrase?: string;
+          };
+        };
+      };
+      responses: {
+        200: { content: { "application/json": Record<string, unknown> } };
+        400: { content: { "application/json": components["schemas"]["ErrorResponse"] } };
+      };
+    };
+  };
+  "/v1/system/backups": {
+    get: {
+      responses: {
+        200: { content: { "application/json": components["schemas"]["SystemBackupTimeline"] } };
+        500: { content: { "application/json": components["schemas"]["ErrorResponse"] } };
+      };
+    };
+    post: {
+      requestBody: {
+        content: {
+          "application/json": {
+            passphrase?: string;
+            target?: string;
+            verify_after?: boolean;
+            allow_key_only?: boolean;
+          };
+        };
+      };
+      responses: {
+        202: { content: { "application/json": components["schemas"]["JobDTO"] } };
+        400: { content: { "application/json": components["schemas"]["ErrorResponse"] } };
+      };
+    };
+  };
+  "/v1/system/backups/{id}": {
+    delete: {
+      parameters: { path: { id: string } };
+      responses: {
+        204: { content: never };
+        500: { content: { "application/json": components["schemas"]["ErrorResponse"] } };
+      };
+    };
+  };
+  "/v1/system/backups/{id}/pin": {
+    post: {
+      parameters: { path: { id: string } };
+      requestBody: { content: { "application/json": { pinned: boolean } } };
+      responses: {
+        200: { content: { "application/json": Record<string, unknown> } };
+        500: { content: { "application/json": components["schemas"]["ErrorResponse"] } };
+      };
+    };
+  };
+  "/v1/system/backups/{id}/verify": {
+    post: {
+      parameters: { path: { id: string } };
+      responses: {
+        202: { content: { "application/json": components["schemas"]["JobDTO"] } };
+        500: { content: { "application/json": components["schemas"]["ErrorResponse"] } };
+      };
+    };
+  };
+  "/v1/system/backups/{id}/analyze": {
+    post: {
+      parameters: { path: { id: string } };
+      requestBody: { content: { "application/json": { passphrase?: string } } };
+      responses: {
+        200: { content: { "application/json": components["schemas"]["RestoreReport"] } };
+        500: { content: { "application/json": components["schemas"]["ErrorResponse"] } };
+      };
+    };
+  };
+  "/v1/system/backups/{id}/restore": {
+    post: {
+      parameters: { path: { id: string } };
+      requestBody: {
+        content: { "application/json": { passphrase?: string; confirm_warnings?: boolean } };
+      };
+      responses: {
+        202: { content: { "application/json": components["schemas"]["JobDTO"] } };
+        409: { content: { "application/json": components["schemas"]["RestoreReport"] } };
+      };
+    };
+  };
+  "/v1/migrate/status": {
+    get: {
+      responses: {
+        200: { content: { "application/json": components["schemas"]["MigrateStatus"] } };
+        500: { content: { "application/json": components["schemas"]["ErrorResponse"] } };
+      };
+    };
+  };
+  "/v1/migrate/receive": {
+    post: {
+      requestBody: { content: { "application/json": { key: string } } };
+      responses: {
+        200: { content: { "application/json": Record<string, unknown> } };
+        403: { content: { "application/json": components["schemas"]["ErrorResponse"] } };
+      };
+    };
+  };
+  "/v1/migrate/resume": {
+    post: {
+      responses: {
+        200: { content: { "application/json": Record<string, unknown> } };
+        500: { content: { "application/json": components["schemas"]["ErrorResponse"] } };
+      };
+    };
+  };
+  "/v1/recovery/status": {
+    get: {
+      responses: {
+        200: { content: { "application/json": components["schemas"]["RecoveryStatus"] } };
+        500: { content: { "application/json": components["schemas"]["ErrorResponse"] } };
+      };
+    };
+  };
+  "/v1/system/audits": {
+    get: {
+      parameters: {
+        query?: {
+          method?: string;
+          resource?: string;
+          target_id?: string;
+          limit?: number;
+        };
+      };
+      responses: {
+        200: {
+          content: {
+            "application/json": {
+              audits: components["schemas"]["AuditEntry"][];
+              pagination: components["schemas"]["Pagination"];
+            };
+          };
+        };
+        500: { content: { "application/json": components["schemas"]["ErrorResponse"] } };
+      };
+    };
+  };
+  "/v1/license": {
+    get: {
+      responses: {
+        200: { content: { "application/json": components["schemas"]["LicenseStatus"] } };
+        500: { content: { "application/json": components["schemas"]["ErrorResponse"] } };
+      };
+    };
+    post: {
+      requestBody: { content: { "application/json": { key: string } } };
+      responses: {
+        200: { content: { "application/json": components["schemas"]["LicenseStatus"] } };
+        400: { content: { "application/json": components["schemas"]["ErrorResponse"] } };
+      };
+    };
+    delete: {
+      responses: {
+        200: { content: { "application/json": components["schemas"]["LicenseStatus"] } };
+        500: { content: { "application/json": components["schemas"]["ErrorResponse"] } };
+      };
+    };
+  };
+  "/v1/orgs": {
+    get: {
+      responses: {
+        200: { content: { "application/json": { orgs: components["schemas"]["OrgDTO"][] } } };
+        500: { content: { "application/json": components["schemas"]["ErrorResponse"] } };
+      };
+    };
+    post: {
+      requestBody: { content: { "application/json": { name: string; slug?: string } } };
+      responses: {
+        201: { content: { "application/json": components["schemas"]["OrgDTO"] } };
+        400: { content: { "application/json": components["schemas"]["ErrorResponse"] } };
+      };
+    };
+  };
+  "/v1/orgs/{id}": {
+    get: {
+      parameters: { path: { id: string } };
+      responses: {
+        200: { content: { "application/json": components["schemas"]["OrgDTO"] } };
+        403: { content: { "application/json": components["schemas"]["ErrorResponse"] } };
+        404: { content: { "application/json": components["schemas"]["ErrorResponse"] } };
+      };
+    };
+  };
+  "/v1/orgs/{id}/audits": {
+    get: {
+      parameters: {
+        path: { id: string };
+        query?: { method?: string; resource?: string; limit?: number };
+      };
+      responses: {
+        200: { content: { "application/json": { audits: components["schemas"]["AuditEntry"][] } } };
+        403: { content: { "application/json": components["schemas"]["ErrorResponse"] } };
+        500: { content: { "application/json": components["schemas"]["ErrorResponse"] } };
       };
     };
   };

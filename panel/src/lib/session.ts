@@ -2,6 +2,8 @@ import { cookies } from "next/headers";
 
 import type { components } from "@/lib/api/schema";
 import { getServerEnv } from "@/lib/env";
+import { pooledJson } from "@/lib/http";
+import { ORG_COOKIE } from "@/lib/org";
 import { getEngineStatus, type EngineStatus } from "@/lib/status";
 
 export const SESSION_COOKIE = "lightr_session";
@@ -14,6 +16,8 @@ export interface SessionSnapshot {
   authStatus: Schemas["AuthStatus"] | null;
   capabilities: Schemas["AuthCapabilities"] | null;
   user: Schemas["PrincipalDTO"] | null;
+  orgs: Schemas["OrgDTO"][];
+  activeOrg: Schemas["OrgDTO"] | null;
   authenticated: boolean;
 }
 
@@ -22,50 +26,54 @@ async function fetchEngineJson<T>(
   path: string,
   bearer?: string,
 ): Promise<T | null> {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 3500);
   try {
-    const res = await fetch(`${baseUrl}${path}`, {
-      method: "GET",
-      headers: bearer
-        ? { Authorization: `Bearer ${bearer}`, Accept: "application/json" }
-        : { Accept: "application/json" },
-      cache: "no-store",
-      signal: controller.signal,
+    const { data } = await pooledJson<T>(`${baseUrl}${path}`, {
+      bearer,
+      timeoutMs: 3500,
     });
-    if (!res.ok) return null;
-    return (await res.json()) as T;
+    return data;
   } catch {
     return null;
-  } finally {
-    clearTimeout(timeout);
   }
 }
 
 export async function getSessionSnapshot(): Promise<SessionSnapshot> {
-  const status = await getEngineStatus();
-  const { env } = getServerEnv();
-  if (!env.API_URL || status.state === "unconfigured") {
+  const { env, issues } = getServerEnv();
+  if (issues.length > 0 || !env.API_URL || !env.API_KEY) {
+    const status = await getEngineStatus();
     return {
       status,
       initialized: null,
       authStatus: null,
       capabilities: null,
       user: null,
+      orgs: [],
+      activeOrg: null,
       authenticated: false,
     };
   }
 
   const jar = await cookies();
   const sessionToken = jar.get(SESSION_COOKIE)?.value?.trim() || "";
+  const preferredOrgSlug = jar.get(ORG_COOKIE)?.value?.trim() || "";
 
-  const [authStatus, capabilities, user] = await Promise.all([
+  const [status, authStatus, capabilities, user, orgsRes] = await Promise.all([
+    getEngineStatus(),
     fetchEngineJson<Schemas["AuthStatus"]>(env.API_URL, "/v1/auth/status"),
     fetchEngineJson<Schemas["AuthCapabilities"]>(env.API_URL, "/v1/auth/capabilities"),
     sessionToken
       ? fetchEngineJson<Schemas["PrincipalDTO"]>(env.API_URL, "/v1/auth/me", sessionToken)
       : Promise.resolve(null),
+    sessionToken
+      ? fetchEngineJson<{ orgs: Schemas["OrgDTO"][] }>(env.API_URL, "/v1/orgs", sessionToken)
+      : Promise.resolve(null),
   ]);
+
+  const orgs = orgsRes?.orgs ?? [];
+  const activeOrg =
+    orgs.find((o) => o.slug === preferredOrgSlug || o.id === preferredOrgSlug) ??
+    orgs[0] ??
+    null;
 
   return {
     status,
@@ -73,6 +81,8 @@ export async function getSessionSnapshot(): Promise<SessionSnapshot> {
     authStatus,
     capabilities,
     user: user && (user.id || user.role) ? user : null,
+    orgs,
+    activeOrg,
     authenticated: Boolean(user && (user.id || user.role)),
   };
 }

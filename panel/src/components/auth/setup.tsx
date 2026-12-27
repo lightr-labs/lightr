@@ -1,7 +1,11 @@
 "use client";
 
 import { zodResolver } from "@hookform/resolvers/zod";
-import { Loading03Icon, LockPasswordIcon } from "@hugeicons/core-free-icons";
+import {
+  CheckmarkCircle02Icon,
+  LockPasswordIcon,
+  UserCircleIcon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -90,16 +94,11 @@ export function SetupView({ panelVersion, initialized }: SetupViewProps) {
       <AuthFrame
         panelVersion={panelVersion}
         title="Setup locked"
-        description="Instance initialized"
-        footer={
-          <Link href="/connect" className="hover:text-foreground hover:underline">
-            Engine status
-          </Link>
-        }
+        description="This instance is already initialized."
       >
         <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-sm font-medium">
+          <CardHeader className="flex flex-col gap-1.5">
+            <CardTitle className="flex items-center gap-2 text-sm font-semibold text-foreground">
               <HugeiconsIcon
                 icon={LockPasswordIcon}
                 className="size-4 text-muted-foreground"
@@ -108,12 +107,15 @@ export function SetupView({ panelVersion, initialized }: SetupViewProps) {
               Signup closed
             </CardTitle>
             <CardDescription>
-              Owner exists.
+              An owner account already exists on this engine.
             </CardDescription>
           </CardHeader>
-          <CardFooter>
-            <Button asChild className="w-full active:scale-[0.98] motion-reduce:transform-none">
-              <Link href="/login">Go to sign in</Link>
+          <CardFooter className="flex items-center justify-between gap-3 border-t">
+            <Button variant="ghost" size="sm" asChild>
+              <Link href="/connect">Engine status</Link>
+            </Button>
+            <Button size="sm" asChild>
+              <Link href="/login">Sign in</Link>
             </Button>
           </CardFooter>
         </Card>
@@ -125,7 +127,7 @@ export function SetupView({ panelVersion, initialized }: SetupViewProps) {
     setServerError(null);
     try {
       await setup.mutateAsync(values);
-      toast.success("Workspace initialized.");
+      toast.success("Workspace created.");
       router.replace("/overview");
       router.refresh();
     } catch (err) {
@@ -140,21 +142,34 @@ export function SetupView({ panelVersion, initialized }: SetupViewProps) {
   return (
     <AuthFrame
       panelVersion={panelVersion}
-      title="Setup"
-      description="Owner · Org · Project"
-      footer={
-        <>
-          <span className="font-mono">atomic</span>
-          <Link href="/connect" className="hover:text-foreground hover:underline">
-            Engine status
-          </Link>
-        </>
-      }
+      title="Create workspace"
+      description="Configure the owner account and initial project."
     >
       <Card>
+        <CardHeader className="flex flex-col gap-1.5">
+          <div className="flex w-full items-center justify-between gap-4">
+            <CardTitle className="flex items-center gap-2 text-sm font-semibold text-foreground">
+              <HugeiconsIcon
+                icon={UserCircleIcon}
+                className="size-4 text-muted-foreground"
+                strokeWidth={1.75}
+              />
+              Owner account
+            </CardTitle>
+            <span className="font-mono text-[11px] text-muted-foreground">
+              first-run
+            </span>
+          </div>
+          <CardDescription>
+            Creates the owner, organization, and first project atomically.
+          </CardDescription>
+        </CardHeader>
+
+        <Separator />
+
         <Form {...form}>
-          <form onSubmit={form.handleSubmit(onSubmit)}>
-            <CardContent className="flex flex-col gap-4 pt-6">
+          <form id="setup-form" onSubmit={form.handleSubmit(onSubmit)}>
+            <CardContent className="flex flex-col gap-4 pt-4">
               {serverError && (
                 <div className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
                   {serverError}
@@ -167,9 +182,16 @@ export function SetupView({ panelVersion, initialized }: SetupViewProps) {
                   name="name"
                   render={({ field }) => (
                     <FormItem>
-                      <FormLabel className="text-xs">Full name</FormLabel>
+                      <FormLabel className="text-xs font-medium text-foreground">
+                        Full name
+                      </FormLabel>
                       <FormControl>
-                        <Input placeholder="Ada Lovelace" autoComplete="name" {...field} />
+                        <Input
+                          placeholder="Your name"
+                          autoComplete="name"
+                          className="h-8 text-xs"
+                          {...field}
+                        />
                       </FormControl>
                       <FormMessage />
                     </FormItem>
@@ -181,9 +203,16 @@ export function SetupView({ panelVersion, initialized }: SetupViewProps) {
                   name="username"
                   render={({ field }) => (
                     <FormItem>
-                      <FormLabel className="text-xs">Username</FormLabel>
+                      <FormLabel className="text-xs font-medium text-foreground">
+                        Username
+                      </FormLabel>
                       <FormControl>
-                        <Input placeholder="ada" autoComplete="username" {...field} />
+                        <Input
+                          placeholder="username"
+                          autoComplete="username"
+                          className="h-8 font-mono text-xs"
+                          {...field}
+                        />
                       </FormControl>
                       <FormMessage />
                     </FormItem>
@@ -196,12 +225,15 @@ export function SetupView({ panelVersion, initialized }: SetupViewProps) {
                 name="email"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel className="text-xs">Email</FormLabel>
+                    <FormLabel className="text-xs font-medium text-foreground">
+                      Email
+                    </FormLabel>
                     <FormControl>
                       <Input
                         type="email"
-                        placeholder="owner@example.com"
+                        placeholder="you@domain.com"
                         autoComplete="email"
+                        className="h-8 text-xs"
                         {...field}
                       />
                     </FormControl>
@@ -215,12 +247,15 @@ export function SetupView({ panelVersion, initialized }: SetupViewProps) {
                 name="password"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel className="text-xs">Password</FormLabel>
+                    <FormLabel className="text-xs font-medium text-foreground">
+                      Password
+                    </FormLabel>
                     <FormControl>
                       <Input
                         type="password"
-                        placeholder="12+ chars"
+                        placeholder="Minimum 12 characters"
                         autoComplete="new-password"
+                        className="h-8 text-xs"
                         {...field}
                       />
                     </FormControl>
@@ -229,79 +264,100 @@ export function SetupView({ panelVersion, initialized }: SetupViewProps) {
                 )}
               />
 
-              <Separator className="my-1" />
+              <Separator className="my-0.5" />
 
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="flex flex-col gap-3">
+                <span className="text-xs font-semibold text-foreground">
+                  Workspace
+                </span>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <FormField
+                    control={form.control}
+                    name="org_name"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel className="text-xs font-medium text-foreground">
+                          Organization
+                        </FormLabel>
+                        <FormControl>
+                          <Input
+                            placeholder="Organization name"
+                            className="h-8 text-xs"
+                            {...field}
+                            onChange={(e) => {
+                              field.onChange(e);
+                              if (!form.getFieldState("org_slug").isDirty) {
+                                form.setValue("org_slug", toSlug(e.target.value), {
+                                  shouldValidate: true,
+                                });
+                              }
+                            }}
+                          />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+
+                  <FormField
+                    control={form.control}
+                    name="org_slug"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel className="text-xs font-medium text-foreground">
+                          Slug
+                        </FormLabel>
+                        <FormControl>
+                          <Input
+                            placeholder="org-slug"
+                            className="h-8 font-mono text-xs"
+                            {...field}
+                          />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                </div>
+
                 <FormField
                   control={form.control}
-                  name="org_name"
+                  name="project_name"
                   render={({ field }) => (
                     <FormItem>
-                      <FormLabel className="text-xs">Organization</FormLabel>
+                      <FormLabel className="text-xs font-medium text-foreground">
+                        Initial project
+                      </FormLabel>
                       <FormControl>
                         <Input
-                          placeholder="Acme"
+                          placeholder="default"
+                          className="h-8 text-xs"
                           {...field}
-                          onChange={(e) => {
-                            field.onChange(e);
-                            if (!form.getFieldState("org_slug").isDirty) {
-                              form.setValue("org_slug", toSlug(e.target.value), {
-                                shouldValidate: true,
-                              });
-                            }
-                          }}
                         />
                       </FormControl>
                       <FormMessage />
                     </FormItem>
                   )}
                 />
-
-                <FormField
-                  control={form.control}
-                  name="org_slug"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel className="text-xs">Slug</FormLabel>
-                      <FormControl>
-                        <Input placeholder="acme" className="font-mono text-xs" {...field} />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
               </div>
-
-              <FormField
-                control={form.control}
-                name="project_name"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel className="text-xs">Initial project</FormLabel>
-                    <FormControl>
-                      <Input placeholder="default" {...field} />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
             </CardContent>
 
-            <CardFooter className="pt-2">
+            <CardFooter className="mt-5 flex items-center justify-between gap-3 border-t">
+              <Button variant="ghost" size="sm" asChild>
+                <Link href="/connect">Engine status</Link>
+              </Button>
               <Button
                 type="submit"
-                className="w-full active:scale-[0.98] motion-reduce:transform-none"
-                disabled={setup.isPending}
+                size="sm"
+                loading={setup.isPending}
               >
-                {setup.isPending && (
-                  <HugeiconsIcon
-                    icon={Loading03Icon}
-                    data-icon="inline-start"
-                    className="size-4 animate-spin"
-                    strokeWidth={1.75}
-                  />
-                )}
-                Initialize workspace
+                <HugeiconsIcon
+                  icon={CheckmarkCircle02Icon}
+                  data-icon="inline-start"
+                  strokeWidth={1.75}
+                />
+                Create workspace
               </Button>
             </CardFooter>
           </form>

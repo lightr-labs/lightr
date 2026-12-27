@@ -1,4 +1,3 @@
-import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 
 type Tone = "ok" | "warn" | "err" | "idle";
@@ -7,7 +6,14 @@ const DOT_CLASS: Record<Tone, string> = {
   ok: "bg-status-connected",
   warn: "bg-status-unconfigured",
   err: "bg-status-unreachable",
-  idle: "bg-muted-foreground/50",
+  idle: "bg-muted-foreground/45",
+};
+
+const TEXT_CLASS: Record<Tone, string> = {
+  ok: "text-foreground",
+  warn: "text-status-unconfigured",
+  err: "text-status-unreachable",
+  idle: "text-muted-foreground",
 };
 
 function toneForState(state: string): Tone {
@@ -56,15 +62,18 @@ export function StateBadge({
 }) {
   const tone = toneForState(state);
   return (
-    <Badge
-      variant="outline"
-      className={cn("h-6 gap-1.5 px-2 font-mono text-[11px] font-normal", className)}
+    <span
+      className={cn(
+        "inline-flex w-fit shrink-0 items-center gap-1.5 font-mono text-[11px] font-normal lowercase whitespace-nowrap",
+        TEXT_CLASS[tone],
+        className,
+      )}
     >
       <span
         className={cn("size-1.5 shrink-0 rounded-full", DOT_CLASS[tone])}
         aria-hidden="true"
       />
       <span>{label ?? state}</span>
-    </Badge>
+    </span>
   );
 }

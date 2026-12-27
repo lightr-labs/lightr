@@ -120,7 +120,7 @@ type ShieldCmd struct {
 
 type ReleaseSignCmd struct {
 	PrivKeyEnv       string `name:"priv-key-env" default:"LIGHTR_RELEASE_SIGNING_KEY"`
-	Channel          string `name:"channel" default:"light" enum:"light,dev"`
+	Channel          string `name:"channel" default:"light" enum:"light,test,beta,rc"`
 	BackendVersion   string `name:"backend-version" required:""`
 	Commit           string `name:"commit" optional:""`
 	ProtocolRevision string `name:"protocol-revision" default:"1"`

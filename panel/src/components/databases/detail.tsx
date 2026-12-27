@@ -3,16 +3,22 @@
 import {
   ArrowUp02Icon,
   Copy01Icon,
+  PencilEdit02Icon,
   PlayIcon,
   RefreshIcon,
   StopIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import Link from "next/link";
+import { useState } from "react";
 import { toast } from "sonner";
 
 import { StateBadge } from "@/components/shared/badge";
 import { EnvEditor } from "@/components/shared/envs";
+import { useOrgContext } from "@/components/shell/context";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import {
   Sheet,
   SheetContent,
@@ -20,6 +26,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
+import { Skeleton } from "@/components/ui/skeleton";
 import {
   Table,
   TableBody,
@@ -31,14 +38,21 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { errorMessage } from "@/lib/api/errors";
 import type { components } from "@/lib/api/schema";
-import { useServiceAction, useServiceJobs } from "@/lib/api/workloads";
+import { useServiceAction, useServiceJobs, useUpdateService } from "@/lib/api/workloads";
 
 type Service = components["schemas"]["ServiceDTO"];
 
 function JobsTab({ serviceId }: { serviceId: string }) {
   const { data: jobs = [], isLoading } = useServiceJobs(serviceId);
 
-  if (isLoading) return <p className="text-xs text-muted-foreground">Loading...</p>;
+  if (isLoading) {
+    return (
+      <div className="flex flex-col gap-2">
+        <Skeleton className="h-8 w-full" />
+        <Skeleton className="h-8 w-full" />
+      </div>
+    );
+  }
   if (jobs.length === 0) {
     return (
       <div className="rounded-lg border border-dashed py-8 text-center text-xs text-muted-foreground">
@@ -79,10 +93,57 @@ export function DatabaseDetail({
   onClose: () => void;
   onUpgrade: (sv: Service) => void;
 }) {
-  const action = useServiceAction();
   if (!service) return null;
+  return (
+    <DatabaseDetailBody
+      key={service.id}
+      service={service}
+      onClose={onClose}
+      onUpgrade={onUpgrade}
+    />
+  );
+}
+
+function DatabaseDetailBody({
+  service,
+  onClose,
+  onUpgrade,
+}: {
+  service: Service;
+  onClose: () => void;
+  onUpgrade: (sv: Service) => void;
+}) {
+  const { href } = useOrgContext();
+  const action = useServiceAction();
+  const update = useUpdateService();
+  const [editing, setEditing] = useState(false);
+  const [draftName, setDraftName] = useState("");
+  const [draftEnv, setDraftEnv] = useState("");
+  const [draftImage, setDraftImage] = useState("");
 
   const endpoint = service.port > 0 ? `${service.code}:${service.port}` : service.code;
+
+  const openEdit = () => {
+    setDraftName(service.name);
+    setDraftEnv(service.environment);
+    setDraftImage(service.image ?? "");
+    setEditing(true);
+  };
+
+  const saveEdit = async () => {
+    try {
+      await update.mutateAsync({
+        id: service.id,
+        name: draftName.trim() || undefined,
+        environment: draftEnv.trim() || undefined,
+        image: draftImage.trim() || undefined,
+      });
+      setEditing(false);
+      toast.success("Updated database.");
+    } catch (err) {
+      toast.error(errorMessage(err));
+    }
+  };
 
   return (
     <Sheet open={Boolean(service)} onOpenChange={(o) => !o && onClose()}>
@@ -105,7 +166,7 @@ export function DatabaseDetail({
           <TabsContent value="overview" className="flex flex-col gap-4 py-4">
             <div className="flex flex-wrap gap-2">
               <Button size="sm" onClick={() => onUpgrade(service)}>
-                <HugeiconsIcon icon={ArrowUp02Icon} data-icon="inline-start" className="size-3.5" strokeWidth={1.75} />
+                <HugeiconsIcon icon={ArrowUp02Icon} data-icon="inline-start" strokeWidth={1.75} />
                 Upgrade
               </Button>
               <Button
@@ -119,7 +180,7 @@ export function DatabaseDetail({
                     .catch((err) => toast.error(errorMessage(err)));
                 }}
               >
-                <HugeiconsIcon icon={PlayIcon} data-icon="inline-start" className="size-3.5" strokeWidth={1.75} />
+                <HugeiconsIcon icon={PlayIcon} data-icon="inline-start" strokeWidth={1.75} />
                 Start
               </Button>
               <Button
@@ -133,7 +194,7 @@ export function DatabaseDetail({
                     .catch((err) => toast.error(errorMessage(err)));
                 }}
               >
-                <HugeiconsIcon icon={RefreshIcon} data-icon="inline-start" className="size-3.5" strokeWidth={1.75} />
+                <HugeiconsIcon icon={RefreshIcon} data-icon="inline-start" strokeWidth={1.75} />
                 Restart
               </Button>
               <Button
@@ -147,24 +208,60 @@ export function DatabaseDetail({
                     .catch((err) => toast.error(errorMessage(err)));
                 }}
               >
-                <HugeiconsIcon icon={StopIcon} data-icon="inline-start" className="size-3.5" strokeWidth={1.75} />
+                <HugeiconsIcon icon={StopIcon} data-icon="inline-start" strokeWidth={1.75} />
                 Stop
+              </Button>
+              <Button size="sm" variant="outline" onClick={openEdit}>
+                <HugeiconsIcon icon={PencilEdit02Icon} data-icon="inline-start" strokeWidth={1.75} />
+                Edit
+              </Button>
+              <Button size="sm" variant="ghost" asChild>
+                <Link href={href(`/databases/${service.id}`)}>Open page</Link>
+              </Button>
+              <Button size="sm" variant="ghost" asChild>
+                <Link href={href(`/live/logs?service=${service.id}`)}>Logs</Link>
+              </Button>
+              <Button size="sm" variant="ghost" asChild>
+                <Link href={href(`/live/console?service=${service.id}`)}>Console</Link>
               </Button>
             </div>
 
+            {editing && (
+              <div className="flex flex-col gap-3 rounded-lg border p-3">
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="flex flex-col gap-1">
+                    <Label className="text-xs">Name</Label>
+                    <Input value={draftName} onChange={(e) => setDraftName(e.target.value)} className="h-8 text-xs" />
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    <Label className="text-xs">Env</Label>
+                    <Input value={draftEnv} onChange={(e) => setDraftEnv(e.target.value)} className="h-8 font-mono text-xs" />
+                  </div>
+                </div>
+                <div className="flex flex-col gap-1">
+                  <Label className="text-xs">Image</Label>
+                  <Input value={draftImage} onChange={(e) => setDraftImage(e.target.value)} className="h-8 font-mono text-xs" />
+                </div>
+                <div className="flex justify-end gap-2">
+                  <Button size="sm" variant="outline" onClick={() => setEditing(false)}>Cancel</Button>
+                  <Button size="sm" disabled={update.isPending} onClick={() => void saveEdit()}>Save</Button>
+                </div>
+              </div>
+            )}
+
             <div className="flex flex-col gap-2.5 rounded-lg border p-3 text-xs">
-              <div className="flex items-center justify-between">
-                <span className="text-muted-foreground">Endpoint</span>
+              <div className="flex min-w-0 items-center justify-between gap-4">
+                <span className="shrink-0 text-muted-foreground">Endpoint</span>
                 <button
                   type="button"
                   onClick={() => {
                     void navigator.clipboard.writeText(endpoint);
                     toast.success("Copied.");
                   }}
-                  className="inline-flex items-center gap-1.5 font-mono hover:underline"
+                  className="inline-flex min-w-0 items-center gap-1.5 font-mono hover:underline"
                 >
-                  {endpoint}
-                  <HugeiconsIcon icon={Copy01Icon} className="size-3 text-muted-foreground" strokeWidth={1.75} />
+                  <span className="truncate">{endpoint}</span>
+                  <HugeiconsIcon icon={Copy01Icon} className="size-3 shrink-0 text-muted-foreground" strokeWidth={1.75} />
                 </button>
               </div>
               <div className="flex items-center justify-between">
@@ -183,7 +280,7 @@ export function DatabaseDetail({
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-muted-foreground">Credentials</span>
-                <span className="font-mono">{service.has_password ? "encrypted" : "none"}</span>
+                <span className="font-mono">{service.has_password ? "configured" : "none"}</span>
               </div>
             </div>
           </TabsContent>

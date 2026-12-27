@@ -1,4 +1,5 @@
 import { getServerEnv } from "@/lib/env";
+import { pooledJson } from "@/lib/http";
 
 export type EngineConnectionState =
   | "connected"
@@ -58,35 +59,16 @@ export async function getEngineStatus(): Promise<EngineStatus> {
     };
   }
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 4000);
-
   try {
-    const healthRes = await fetch(`${check.env.API_URL}/healthz`, {
-      method: "GET",
-      cache: "no-store",
-      signal: controller.signal,
+    const { status: infoStatus, data: info } = await pooledJson<{
+      version?: string;
+      uptime_sec?: number;
+    }>(`${check.env.API_URL}/v1/system/info`, {
+      bearer: check.env.API_KEY,
+      timeoutMs: 4000,
     });
 
-    if (!healthRes.ok) {
-      return {
-        ...base,
-        state: "unreachable",
-        reason: `Engine health check returned HTTP ${healthRes.status}.`,
-      };
-    }
-
-    const infoRes = await fetch(`${check.env.API_URL}/v1/system/info`, {
-      method: "GET",
-      headers: {
-        Authorization: `Bearer ${check.env.API_KEY}`,
-        Accept: "application/json",
-      },
-      cache: "no-store",
-      signal: controller.signal,
-    });
-
-    if (infoRes.status === 401 || infoRes.status === 403) {
+    if (infoStatus === 401 || infoStatus === 403) {
       return {
         ...base,
         state: "unreachable",
@@ -95,28 +77,35 @@ export async function getEngineStatus(): Promise<EngineStatus> {
       };
     }
 
-    if (!infoRes.ok) {
+    if (infoStatus >= 200 && infoStatus < 300) {
       return {
         ...base,
         state: "connected",
         authenticated: true,
-        reason: `Engine reachable (info HTTP ${infoRes.status}).`,
+        engineVersion:
+          typeof info?.version === "string" ? info.version : undefined,
+        uptimeSec:
+          typeof info?.uptime_sec === "number" ? info.uptime_sec : undefined,
       };
     }
 
-    const info = (await infoRes.json()) as {
-      version?: string;
-      uptime_sec?: number;
-    };
+    const { status: healthStatus } = await pooledJson(`${check.env.API_URL}/healthz`, {
+      timeoutMs: 3000,
+    });
+
+    if (healthStatus < 200 || healthStatus >= 300) {
+      return {
+        ...base,
+        state: "unreachable",
+        reason: `Engine health check returned HTTP ${healthStatus}.`,
+      };
+    }
 
     return {
       ...base,
       state: "connected",
       authenticated: true,
-      engineVersion:
-        typeof info.version === "string" ? info.version : undefined,
-      uptimeSec:
-        typeof info.uptime_sec === "number" ? info.uptime_sec : undefined,
+      reason: `Engine reachable (info HTTP ${infoStatus}).`,
     };
   } catch (err) {
     const message =
@@ -128,7 +117,5 @@ export async function getEngineStatus(): Promise<EngineStatus> {
       state: "unreachable",
       reason: message,
     };
-  } finally {
-    clearTimeout(timeout);
   }
 }

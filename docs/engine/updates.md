@@ -10,7 +10,7 @@ Silent background fetching, automatic self-updating, and unintended cloud auto-d
 
 Each official release is published as one atomic pair bound inside a cryptographically signed manifest containing:
 
-- Release channel (`"light"` for production releases, `"dev"` for rolling pre-releases).
+- Release channel (`"light"` for stable production releases promoted from `rc`, and `"test"`, `"beta"`, or `"rc"` for pre-releases).
 - Exact backend release version (`version` and `backend_version`) and short commit SHA.
 - Protocol compatibility revision.
 - Exact paired frontend release identifier.
@@ -21,10 +21,10 @@ The manifest signature covers every field above, including channel, commit metad
 
 ## Triple-Lock Production Resolution
 
-Both the engine self-updater and standalone installer enforce three independent checks so production hosts can never pull a `dev` build:
+Both the engine self-updater and standalone installer enforce three independent checks so production hosts can never pull a `test`, `beta`, or `rc` pre-release:
 
-1. **Latest-Only Resolution**: Query strictly `/releases/latest`, which excludes every `prerelease: true` development build.
-2. **Strict Stable Tag Check**: Require the resolved tag to match `^v[0-9]+\.[0-9]+\.[0-9]+$` and reject `-dev` or any pre-release or build metadata suffix.
+1. **Latest-Only Resolution**: Query strictly `/releases/latest`, which excludes every `prerelease: true` build.
+2. **Strict Stable Tag Check**: Require the resolved tag to match `^v[0-9]+\.[0-9]+\.[0-9]+$` and reject `-test`, `-beta`, `-rc`, `-dev`, or any pre-release or build metadata suffix.
 3. **Manifest Channel Lock**: Require the signed manifest to declare `"channel": "light"` before accepting or applying any install or upgrade.
 
 ## Lockstep Upgrade Sequence

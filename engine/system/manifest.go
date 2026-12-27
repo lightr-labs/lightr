@@ -16,6 +16,9 @@ const (
 	SyncMismatched      = "mismatched"
 
 	ChannelLight = "light"
+	ChannelTest  = "test"
+	ChannelBeta  = "beta"
+	ChannelRC    = "rc"
 	ChannelDev   = "dev"
 )
 

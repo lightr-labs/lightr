@@ -1,14 +1,11 @@
 import { redirect } from "next/navigation";
 
-import { resolveEntryRoute } from "@/components/auth/guard";
-import { DatabasesView } from "@/components/databases/view";
+import { resolveOrgPath } from "@/components/auth/guard";
 import { getSessionSnapshot } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
 
-export default async function DatabasesPage() {
+export default async function LegacyDatabasesPage() {
   const snapshot = await getSessionSnapshot();
-  const route = resolveEntryRoute(snapshot);
-  if (route !== "/overview") redirect(route);
-  return <DatabasesView />;
+  redirect(resolveOrgPath(snapshot, "/databases"));
 }

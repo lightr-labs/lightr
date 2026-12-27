@@ -34,10 +34,10 @@ export function BrandMark({ collapsed = false, className }: BrandMarkProps) {
       <img
         src={collapsed ? BRAND_ASSETS.icon : BRAND_ASSETS.logo}
         alt={BRAND_NAME}
-        width={collapsed ? 24 : 88}
-        height={24}
+        width={collapsed ? 24 : 62}
+        height={collapsed ? 24 : 20}
         className={cn(
-          "shrink-0 select-none object-contain",
+          "shrink-0 select-none object-contain dark:invert",
           collapsed ? "size-6" : "h-5 w-auto",
         )}
         onError={() => setFailed(true)}
