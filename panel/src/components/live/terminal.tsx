@@ -219,7 +219,7 @@ export function TerminalPanel({
                 setErrorMsg(null);
               }}
             >
-              <SelectTrigger className="h-8 w-[220px] text-xs">
+              <SelectTrigger className="h-8 w-full text-xs sm:w-[220px]">
                 <SelectValue
                   placeholder={
                     mode === "console" ? "Select database" : "Select service"
@@ -285,7 +285,7 @@ export function TerminalPanel({
       )}
 
       <div className="overflow-hidden rounded-lg border bg-[#09090b] shadow-card">
-        <div ref={hostRef} className="h-[440px] w-full p-2">
+        <div ref={hostRef} className="h-[52vh] min-h-[280px] max-h-[520px] w-full p-2 sm:h-[440px]">
           {!connected && (
             <div className="flex h-full items-center justify-center font-mono text-xs text-zinc-400">
               {mode === "console"

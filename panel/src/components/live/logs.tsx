@@ -114,7 +114,7 @@ export function LogsPanel({
           />
 
           <Select value={effectiveServiceId} onValueChange={(v) => { setServiceId(v); setJobId(""); }}>
-            <SelectTrigger className="h-9 w-[180px] text-xs">
+            <SelectTrigger className="h-9 w-full text-xs sm:w-[180px]">
               <SelectValue placeholder="Select service" />
             </SelectTrigger>
             <SelectContent>
@@ -130,7 +130,7 @@ export function LogsPanel({
 
           {source === "job" && (
             <Select value={effectiveJobId} onValueChange={setJobId}>
-              <SelectTrigger className="h-9 w-[180px] font-mono text-xs">
+              <SelectTrigger className="h-9 w-full font-mono text-xs sm:w-[180px]">
                 <SelectValue placeholder="Select job" />
               </SelectTrigger>
               <SelectContent>
@@ -221,7 +221,7 @@ export function LogsPanel({
 
       <div
         ref={scrollRef}
-        className="h-[440px] overflow-auto rounded-lg border bg-card p-3 font-mono text-[11px] leading-5 shadow-card"
+        className="h-[52vh] min-h-[280px] max-h-[520px] overflow-auto rounded-lg border bg-card p-3 font-mono text-[11px] leading-5 shadow-card sm:h-[440px]"
       >
         {rows.length === 0 ? (
           <div className="flex h-full items-center justify-center text-muted-foreground">

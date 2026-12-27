@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.1-test
+
+Release Date: 2026-12-27
+Channel: `test` (patch bump — `panel/` responsive layout and `docs/panel/status.md` only)
+
+### Improvements and Optimizations
+- Wrapped org shell `<main>` children in one authoritative centered container (`max-w-[1200px]`) across all org routes with zero competing per-page width caps.
+- Moved sidebar rail/drawer breakpoint to `lg` (`>=1024px`) so mobile and tablet use the off-canvas slide-over drawer with auto-close on navigation and pinned footer.
+- Tightened topbar responsiveness (`360px+`), made horizontal `TabsList` bars scroll smoothly, added `overscroll-x-contain` on tables, collapsed fixed 2-column grids to single-column on phones, viewport-clamped overlays (`Dialog`, `Sheet`, `DropdownMenu`, `Select`, `Tooltip`), and made terminal/log views viewport-aware.
+- Synced `docs/panel/status.md` with the centered container and responsive standards.
+
 ## 1.0.0-beta
 
 Release Date: 2026-12-27

@@ -422,7 +422,7 @@ export function WorkloadForm() {
                           }
                         />
                       </SelectTrigger>
-                      <SelectContent className="max-h-72 min-w-[300px]">
+                      <SelectContent className="max-h-72 sm:min-w-[300px]">
                         <SelectGroup>
                           {filteredRepos.map((r) => (
                             <SelectItem key={r.full_name} value={r.full_name} className="text-xs">

@@ -185,7 +185,7 @@ export function CreateWorkloadDialog({
               )}
             />
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <FormField
                 control={form.control}
                 name="name"
@@ -226,7 +226,7 @@ export function CreateWorkloadDialog({
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <FormField
                 control={form.control}
                 name="engine"
@@ -301,7 +301,7 @@ export function CreateWorkloadDialog({
                 </Button>
                 {showSource && (
                   <div className="flex flex-col gap-2.5 rounded-md border p-3">
-                    <div className="grid grid-cols-2 gap-2.5">
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                       <FormField
                         control={form.control}
                         name="repo_url"

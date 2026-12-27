@@ -165,7 +165,7 @@ export function OverviewView({
   return (
     <FadeIn className="flex w-full flex-col gap-5 pb-10">
       {/* Grounded Header — never renders engine hostname/version under org name */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="min-w-0">
           <h1 className="text-xl font-semibold tracking-tight text-foreground">
             Overview
@@ -174,7 +174,7 @@ export function OverviewView({
             <p className="text-xs text-muted-foreground">{activeOrg.name}</p>
           )}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Button variant="outline" size="sm" asChild>
             <Link href={href("/databases/new")}>
               <HugeiconsIcon icon={Database01Icon} data-icon="inline-start" strokeWidth={1.75} />

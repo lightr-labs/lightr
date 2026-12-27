@@ -140,7 +140,7 @@ export function DatabaseForm() {
           <CardTitle className="text-sm">Engine</CardTitle>
         </CardHeader>
         <CardContent className="flex flex-col gap-4 py-4">
-          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
             {DB_PRESETS.map((preset) => {
               const selected = engine === preset.id;
               return (
@@ -209,7 +209,7 @@ export function DatabaseForm() {
                     {selectedVersionLabel}
                   </span>
                 </SelectTrigger>
-                <SelectContent className="min-w-[240px]">
+                <SelectContent className="sm:min-w-[240px]">
                   <SelectGroup>
                     {versionOptions.map((v) => {
                       const info = formatDbVersion(engine, v, defaultVer);

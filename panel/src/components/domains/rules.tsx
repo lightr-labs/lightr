@@ -118,7 +118,7 @@ export function RulesPanel({
     <div className="flex flex-col gap-4">
       {domains.length > 0 && (
         <Select value={selectedDomain} onValueChange={setSelectedDomain}>
-          <SelectTrigger className="h-8 w-[240px] font-mono text-xs">
+          <SelectTrigger className="h-8 w-full font-mono text-xs sm:w-[240px]">
             <SelectValue placeholder="Global" />
           </SelectTrigger>
           <SelectContent>

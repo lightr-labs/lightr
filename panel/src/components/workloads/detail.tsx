@@ -219,7 +219,7 @@ function PreviewsTab({ serviceId }: { serviceId: string }) {
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-col gap-2 rounded-lg border p-3">
-        <div className="grid grid-cols-2 gap-2">
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           <Input
             placeholder="branch"
             value={branch}
@@ -500,7 +500,7 @@ function WorkloadDetailBody({
 
             {editing && (
               <div className="flex flex-col gap-3 rounded-lg border p-3">
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   <div className="flex flex-col gap-1">
                     <Label className="text-xs">Name</Label>
                     <Input value={draftName} onChange={(e) => setDraftName(e.target.value)} className="h-8 text-xs" />
