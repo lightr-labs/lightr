@@ -133,8 +133,13 @@ export function QueryWorkbench({
       </div>
 
       {execError && (
-        <div className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 font-mono text-xs text-destructive">
-          {execError}
+        <div className="flex flex-col gap-1 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
+          <div className="font-mono whitespace-pre-wrap break-words">{execError}</div>
+          {(result?.username || result?.database) && (
+            <div className="font-mono text-[11px] text-destructive/80">
+              Attempted user: {result.username || "default"} · database: {result.database || "default"}
+            </div>
+          )}
         </div>
       )}
 

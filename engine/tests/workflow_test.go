@@ -550,3 +550,249 @@ func TestQueueRestartRecoveryFIFO(t *testing.T) {
 		t.Fatalf("expected recovered FIFO order job_queued_1,job_queued_2, got %s", gotResumed)
 	}
 }
+
+func TestDBCredentialsParityAndNoPostgresRoot(t *testing.T) {
+	// 1. PostgreSQL and pgvector must NEVER default or fall back to role "root".
+	for _, eng := range []string{"postgres", "pgvector"} {
+		for _, badUser := range []string{"", "root", "ROOT", "  root  "} {
+			u, db := docker.NormalizeDBCreds(eng, badUser, "")
+			if u != "postgres" || db != "postgres" {
+				t.Fatalf("%s NormalizeDBCreds(%q, \"\") = (%q, %q), want (postgres, postgres)", eng, badUser, u, db)
+			}
+			env := docker.DBInitEnv(eng, badUser, "", "sec123")
+			if !slices.Contains(env, "POSTGRES_USER=postgres") || !slices.Contains(env, "POSTGRES_DB=postgres") || !slices.Contains(env, "POSTGRES_PASSWORD=sec123") {
+				t.Fatalf("%s DBInitEnv(%q) unexpected: %v", eng, badUser, env)
+			}
+			if slices.Contains(env, "POSTGRES_USER=root") {
+				t.Fatalf("%s DBInitEnv emitted forbidden POSTGRES_USER=root: %v", eng, env)
+			}
+			conCmd, _, err := docker.DBConsoleCmd(eng, badUser, "", "sec123")
+			if err != nil {
+				t.Fatalf("%s DBConsoleCmd err: %v", eng, err)
+			}
+			if strings.Join(conCmd, " ") != "psql -U postgres -d postgres" {
+				t.Fatalf("%s DBConsoleCmd(%q) = %v, want psql -U postgres -d postgres", eng, badUser, conCmd)
+			}
+			qCmd, _, _, err := docker.DBQueryCmd(eng, badUser, "", "sec123", "SELECT 1;")
+			if err != nil {
+				t.Fatalf("%s DBQueryCmd err: %v", eng, err)
+			}
+			if !slices.Contains(qCmd, "-U") || slices.Contains(qCmd, "root") {
+				t.Fatalf("%s DBQueryCmd(%q) must not pass root: %v", eng, badUser, qCmd)
+			}
+		}
+		eu, ep, ed := docker.ExtractDBCredsFromEnv(eng, []string{"POSTGRES_PASSWORD=pw1"})
+		if eu != "postgres" || ep != "pw1" || ed != "postgres" {
+			t.Fatalf("%s ExtractDBCredsFromEnv fallback = (%q, %q, %q), want (postgres, pw1, postgres)", eng, eu, ep, ed)
+		}
+	}
+
+	// 2. Stored credentials, container init env, extracted env, and generated URIs match across all 8 engines.
+	cases := []struct {
+		engine   string
+		user     string
+		db       string
+		pw       string
+		wantUser string
+		wantDB   string
+		wantEnv  []string
+		wantNo   string
+		port     int
+		uriSub   string
+	}{
+		{"postgres", "appuser", "appdb", "p@ss1", "appuser", "appdb", []string{"POSTGRES_USER=appuser", "POSTGRES_DB=appdb", "POSTGRES_PASSWORD=p@ss1"}, "", 5432, "postgresql://appuser:p%40ss1@db1:5432/appdb"},
+		{"pgvector", "vecuser", "vecdb", "p@ss2", "vecuser", "vecdb", []string{"POSTGRES_USER=vecuser", "POSTGRES_DB=vecdb", "POSTGRES_PASSWORD=p@ss2"}, "", 5432, "postgresql://vecuser:p%40ss2@db1:5432/vecdb"},
+		{"mysql", "root", "mydb", "m@ss1", "root", "mydb", []string{"MYSQL_ROOT_PASSWORD=m@ss1", "MYSQL_DATABASE=mydb"}, "MYSQL_USER=root", 3306, "mysql://root:m%40ss1@db1:3306/mydb"},
+		{"mysql", "appmysql", "mydb", "m@ss2", "appmysql", "mydb", []string{"MYSQL_USER=appmysql", "MYSQL_PASSWORD=m@ss2", "MYSQL_ROOT_PASSWORD=m@ss2", "MYSQL_DATABASE=mydb"}, "", 3306, "mysql://appmysql:m%40ss2@db1:3306/mydb"},
+		{"mariadb", "root", "madb", "ma@1", "root", "madb", []string{"MARIADB_ROOT_PASSWORD=ma@1", "MARIADB_DATABASE=madb"}, "MARIADB_USER=root", 3306, "mysql://root:ma%401@db1:3306/madb"},
+		{"redis", "", "", "r@1", "", "", []string{"REDIS_PASSWORD=r@1", "REDISCLI_AUTH=r@1"}, "", 6379, "redis://:r%401@db1:6379/0"},
+		{"valkey", "", "", "v@1", "", "", []string{"REDIS_PASSWORD=v@1", "REDISCLI_AUTH=v@1"}, "", 6379, "redis://:v%401@db1:6379/0"},
+		{"mongo", "admin", "mgdb", "mg@1", "admin", "mgdb", []string{"MONGO_INITDB_ROOT_USERNAME=admin", "MONGO_INITDB_ROOT_PASSWORD=mg@1", "MONGO_INITDB_DATABASE=mgdb"}, "", 27017, "mongodb://admin:mg%401@db1:27017/mgdb?authSource=admin"},
+		{"clickhouse", "default", "default", "ch@1", "default", "default", []string{"CLICKHOUSE_USER=default", "CLICKHOUSE_PASSWORD=ch@1", "CLICKHOUSE_DB=default"}, "", 9000, "clickhouse://default:ch%401@db1:9000/default"},
+	}
+	for _, tc := range cases {
+		u, db := docker.NormalizeDBCreds(tc.engine, tc.user, tc.db)
+		if u != tc.wantUser || db != tc.wantDB {
+			t.Fatalf("%s normalize = (%q,%q), want (%q,%q)", tc.engine, u, db, tc.wantUser, tc.wantDB)
+		}
+		env := docker.DBInitEnv(tc.engine, u, db, tc.pw)
+		for _, want := range tc.wantEnv {
+			if !slices.Contains(env, want) {
+				t.Fatalf("%s DBInitEnv missing %q: %v", tc.engine, want, env)
+			}
+		}
+		if tc.wantNo != "" && slices.Contains(env, tc.wantNo) {
+			t.Fatalf("%s DBInitEnv must not emit %q: %v", tc.engine, tc.wantNo, env)
+		}
+		eu, ep, ed := docker.ExtractDBCredsFromEnv(tc.engine, env)
+		if eu != tc.wantUser || ep != tc.pw || ed != tc.wantDB {
+			t.Fatalf("%s ExtractDBCredsFromEnv = (%q,%q,%q), want (%q,%q,%q)", tc.engine, eu, ep, ed, tc.wantUser, tc.pw, tc.wantDB)
+		}
+		cs := docker.BuildDBConnections(tc.engine, eu, ep, "db1", tc.port, ed, false, false, 0, "", "")
+		if cs.InternalURL != tc.uriSub {
+			t.Fatalf("%s InternalURL = %q, want %q", tc.engine, cs.InternalURL, tc.uriSub)
+		}
+	}
+
+	// 3. FormatDBAuthError enriches FATAL: role "root" does not exist without leaking secrets.
+	msg := docker.FormatDBAuthError("postgres", "root", "appdb", `psql: error: connection to server on socket "/var/run/postgresql/.s.PGSQL.5432" failed: FATAL:  role "root" does not exist`)
+	if !strings.Contains(msg, "Authentication mismatch") || !strings.Contains(msg, `user="root"`) || !strings.Contains(msg, `database="appdb"`) {
+		t.Fatalf("unexpected FormatDBAuthError output: %q", msg)
+	}
+
+	// 4. POST /v1/services rejects username="root" for postgres and pgvector.
+	ctx := context.Background()
+	dir := t.TempDir()
+	db, err := core.Open(ctx, filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer db.Close()
+	cipher, err := crypto.GenerateKeyFile(filepath.Join(dir, "master.key"))
+	if err != nil {
+		t.Fatalf("cipher: %v", err)
+	}
+	runner, _ := jobs.NewRunner(db, filepath.Join(dir, "logs"))
+	keyID, _ := crypto.NewID()
+	apiTok, _ := crypto.NewToken()
+	_ = db.CreateKey(ctx, &core.Key{ID: keyID, Name: "root", Hash: crypto.HashToken(apiTok), Scope: "admin"})
+	orgID, _ := crypto.NewID()
+	_ = db.CreateOrg(ctx, &core.Org{ID: orgID, Name: "dbtest", Slug: "dbtest-" + orgID[:6]})
+	cfg := &config.Config{Hostname: "db.example.com", DataDir: dir}
+	srv := api.NewServer(api.Deps{Version: "1.0.0", Config: cfg, DB: db, Cipher: cipher, Runner: runner, Queue: jobs.NewQueue(runner)})
+	h := srv.Handler()
+
+	for _, eng := range []string{"postgres", "pgvector"} {
+		payload := map[string]any{
+			"org_id":    orgID,
+			"kind":      "database",
+			"engine":    eng,
+			"name":      eng + "-bad",
+			"spec_json": `{"username":"root","db_name":"testdb"}`,
+		}
+		raw, _ := json.Marshal(payload)
+		req := httptest.NewRequest(http.MethodPost, "/v1/services", bytes.NewReader(raw))
+		req.Header.Set("Authorization", "Bearer "+apiTok)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 rejecting username=root for %s, got %d body=%s", eng, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestProjectDeployStartAndPersistedBuildLogs(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	db, err := core.Open(ctx, filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer db.Close()
+	cipher, err := crypto.GenerateKeyFile(filepath.Join(dir, "master.key"))
+	if err != nil {
+		t.Fatalf("cipher: %v", err)
+	}
+	runner, err := jobs.NewRunner(db, filepath.Join(dir, "logs"))
+	if err != nil {
+		t.Fatalf("runner: %v", err)
+	}
+	q := jobs.NewQueue(runner)
+	keyID, _ := crypto.NewID()
+	apiTok, _ := crypto.NewToken()
+	_ = db.CreateKey(ctx, &core.Key{ID: keyID, Name: "root", Hash: crypto.HashToken(apiTok), Scope: "admin"})
+	orgID, _ := crypto.NewID()
+	_ = db.CreateOrg(ctx, &core.Org{ID: orgID, Name: "proj", Slug: "proj-" + orgID[:6]})
+
+	cfg := &config.Config{Hostname: "app.example.com", DataDir: dir}
+	srv := api.NewServer(api.Deps{Version: "1.0.0", Config: cfg, DB: db, Cipher: cipher, Runner: runner, Queue: q})
+	h := srv.Handler()
+
+	// 1. Unconfigured project: Start returns explicit 400 error instead of silent failure.
+	emptySvcID, _ := crypto.NewID()
+	_ = db.CreateService(ctx, &core.Service{ID: emptySvcID, OrgID: orgID, Kind: "app", Engine: "auto", Name: "empty-app", SpecJSON: "{}"})
+	reqStart := httptest.NewRequest(http.MethodPost, "/v1/projects/"+emptySvcID+"/start", nil)
+	reqStart.Header.Set("Authorization", "Bearer "+apiTok)
+	recStart := httptest.NewRecorder()
+	h.ServeHTTP(recStart, reqStart)
+	if recStart.Code != http.StatusBadRequest || !strings.Contains(recStart.Body.String(), "no repository URL or container image configured") {
+		t.Fatalf("expected explicit 400 on unconfigured project start, got %d body=%s", recStart.Code, recStart.Body.String())
+	}
+
+	// 2. Deploy via /v1/projects/{id}/deploy executes on worker, persists stage + error logs, transitions state to failed.
+	reqDep := httptest.NewRequest(http.MethodPost, "/v1/projects/"+emptySvcID+"/deploy", bytes.NewReader([]byte(`{}`)))
+	reqDep.Header.Set("Authorization", "Bearer "+apiTok)
+	reqDep.Header.Set("Content-Type", "application/json")
+	recDep := httptest.NewRecorder()
+	h.ServeHTTP(recDep, reqDep)
+	if recDep.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 from /v1/projects/{id}/deploy, got %d body=%s", recDep.Code, recDep.Body.String())
+	}
+	var jobDTO api.JobDTO
+	if err := json.Unmarshal(recDep.Body.Bytes(), &jobDTO); err != nil {
+		t.Fatalf("decode job dto: %v", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	var finalJob *core.Job
+	for time.Now().Before(deadline) {
+		finalJob, _ = db.GetJob(ctx, jobDTO.ID)
+		if finalJob != nil && finalJob.Status == core.JobFailed {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if finalJob == nil || finalJob.Status != core.JobFailed {
+		t.Fatalf("expected deploy job failed cleanly, got %+v", finalJob)
+	}
+	updatedSvc, _ := db.GetService(ctx, emptySvcID)
+	if updatedSvc.State != "failed" {
+		t.Fatalf("expected project state failed after failed deploy, got %q", updatedSvc.State)
+	}
+	reqStream := httptest.NewRequest(http.MethodGet, "/v1/jobs/"+jobDTO.ID+"/stream", nil)
+	reqStream.Header.Set("Authorization", "Bearer "+apiTok)
+	recStream := httptest.NewRecorder()
+	h.ServeHTTP(recStream, reqStream)
+	streamBody := recStream.Body.String()
+	if !strings.Contains(streamBody, "stage") || !strings.Contains(streamBody, "no repository URL or container image configured") {
+		t.Fatalf("expected persisted stage + error lines in job stream, got: %s", streamBody)
+	}
+
+	// 3. Project with image (no container yet): Start auto-enqueues build/deploy job and returns 202 with queued_job_id.
+	imgSvcID, _ := crypto.NewID()
+	_ = db.CreateService(ctx, &core.Service{ID: imgSvcID, OrgID: orgID, Kind: "app", Engine: "image", Image: "nginx:alpine", Name: "img-app", SpecJSON: "{}"})
+	reqImgStart := httptest.NewRequest(http.MethodPost, "/v1/services/"+imgSvcID+"/start", nil)
+	reqImgStart.Header.Set("Authorization", "Bearer "+apiTok)
+	recImgStart := httptest.NewRecorder()
+	h.ServeHTTP(recImgStart, reqImgStart)
+	if recImgStart.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 auto-deploy on image project start, got %d body=%s", recImgStart.Code, recImgStart.Body.String())
+	}
+	var startedDTO api.ServiceDTO
+	if err := json.Unmarshal(recImgStart.Body.Bytes(), &startedDTO); err != nil {
+		t.Fatalf("decode service dto: %v", err)
+	}
+	if startedDTO.QueuedJobID == "" {
+		t.Fatalf("expected queued_job_id returned from start auto-deploy, got %+v", startedDTO)
+	}
+
+	// 4. Queued job stream emits explicit [stage:queue] frame instead of blank screen.
+	queuedJob := &core.Job{
+		ID:        "job_queued_stream",
+		ServiceID: imgSvcID,
+		Kind:      "deploy",
+		Status:    core.JobQueued,
+		LogPath:   filepath.Join(dir, "logs", "job_queued_stream.log"),
+		CreatedAt: core.NowUTC(),
+	}
+	if err := db.CreateJob(ctx, queuedJob); err != nil {
+		t.Fatalf("create queued job: %v", err)
+	}
+	reqQS := httptest.NewRequest(http.MethodGet, "/v1/jobs/"+queuedJob.ID+"/stream", nil)
+	reqQS.Header.Set("Authorization", "Bearer "+apiTok)
+	recQS := httptest.NewRecorder()
+	h.ServeHTTP(recQS, reqQS)
+	if !strings.Contains(recQS.Body.String(), `"stage":"queue"`) {
+		t.Fatalf("expected explicit queue stage frame on queued job stream, got: %s", recQS.Body.String())
+	}
+}

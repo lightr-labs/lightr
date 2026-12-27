@@ -212,21 +212,17 @@ func (o *liveDBUpgradeOps) RemoveVolume(_ context.Context, name string) error {
 
 func (o *liveDBUpgradeOps) StartCandidate(ctx context.Context, image, volumeName, network string) (string, error) {
 	hostVol := filepath.Join(o.srv.d.Config.VolumesDir(), volumeName)
-	env := []string{}
-	pw := o.dsp.PasswordPlain
-	if o.dsp.Encrypted && o.dsp.PasswordEnc != "" {
-		pw, _ = o.srv.d.Cipher.Decrypt(o.dsp.PasswordEnc, crypto.AAD("services", "spec_json", o.sv.ID))
+	pw := ""
+	if o.dsp.PasswordEnc != "" && o.srv.d.Cipher != nil {
+		if dec, err := o.srv.d.Cipher.Decrypt(o.dsp.PasswordEnc, crypto.AAD("services", "spec_json", o.sv.ID)); err == nil && dec != "" {
+			pw = dec
+		}
 	}
-	switch o.sv.Engine {
-	case "postgres", "pgvector":
-		env = append(env, "POSTGRES_USER="+o.dsp.Username, "POSTGRES_PASSWORD="+pw, "POSTGRES_DB="+o.dsp.DBName)
-	case "mysql", "mariadb":
-		env = append(env, "MYSQL_ROOT_PASSWORD="+pw, "MYSQL_DATABASE="+o.dsp.DBName, "MYSQL_USER="+o.dsp.Username, "MYSQL_PASSWORD="+pw)
-	case "mongo":
-		env = append(env, "MONGO_INITDB_ROOT_USERNAME="+o.dsp.Username, "MONGO_INITDB_ROOT_PASSWORD="+pw)
-	case "clickhouse":
-		env = append(env, "CLICKHOUSE_USER="+o.dsp.Username, "CLICKHOUSE_PASSWORD="+pw, "CLICKHOUSE_DB="+o.dsp.DBName)
+	if pw == "" {
+		pw = o.dsp.PasswordPlain
 	}
+	user, dbName := docker.NormalizeDBCreds(o.sv.Engine, o.dsp.Username, o.dsp.DBName)
+	env := docker.DBInitEnv(o.sv.Engine, user, dbName, pw)
 	sfx, _ := crypto.NewID()
 	return o.srv.d.Docker.CreateAndStart(ctx, docker.Spec{
 		Name:         "lightr_upg_" + o.sv.ID[:min(len(o.sv.ID), 6)] + "_" + sfx[:4],
@@ -237,8 +233,6 @@ func (o *liveDBUpgradeOps) StartCandidate(ctx context.Context, image, volumeName
 		Binds:        []string{hostVol + ":" + o.dbSpec.VolumePath},
 		CapAdd:       docker.DBMinimalCaps,
 		InternalPort: o.dbSpec.DefaultPort,
-		MemoryMB:     o.dsp.MemoryMB,
-		CPULimit:     o.dsp.CPULimit,
 		Labels:       map[string]string{"lightr.service_id": o.sv.ID, "lightr.upgrade_candidate": "true"},
 	})
 }

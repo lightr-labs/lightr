@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.1.1-test
+
+Release Date: 2026-12-28
+Protocol Compatibility: Revision 1 (paired `engine/` + `panel/` 1.1.1 test patch release)
+Channel: `test` (fixes — unconstrained containers, strict FIFO deploy queue, DB role/credential parity, and project deploy/start/logs lifecycle)
+
+### Fixes and Improvements
+- **Container Boot, TLS, URIs & Auto-Deploy**: Switched database persistence to writable Docker named volumes (`lightr_vol_<service_id>`), kept rootfs writable with `DAC_READ_SEARCH`, passed `--requirepass` + `REDIS_PASSWORD` for Redis/Valkey, removed `sslip.io` and raw-IP URI fallbacks, fixed Caddy ACME issuer/challenge routing, and surfaced `tls_error` on domain sync failures.
+- **Unconstrained Containers & Strict FIFO Deploy Queue**: Removed default `512 MiB` / `1 CPU` / `256 PIDs` Docker `HostConfig` limits and UI fields, replaced per-service superseding queues with a persistent single-worker SQLite FIFO queue (`concurrency = 1`) with restart recovery (`ReconcileJobsOnRestart` + `Queue.Recover`), exposed `queue_position` and queued cancellation, and surfaced `Queued (#N)` / `On hold` badges across `panel/`.
+- **Database Credential & Role Parity**: Added `NormalizeDBCreds` (rejecting `"root"` for PostgreSQL/pgvector and defaulting strictly to `"postgres"`), synced `DBInitEnv`, `ExtractDBCredsFromEnv`, `buildDBConnection`, `serviceQuery`, `serviceConsole`, and `upgrade.go`, and added `FormatDBAuthError` with attempted `username`/`database` diagnostics.
+- **Project Deploy, Start & Build Logs**: Added `/v1/projects/{id}/{deploy,start,stop,restart,logs}` aliases, auto-enqueued initial builds on `Start` when no container exists (or explicit `400` if unconfigured), guaranteed persisted `[stage:*]`/`[stage:queue]`/`[stage:error]` log lines, and updated `LogsPanel` to automatically display `Build job` logs with `Retry deploy` when no container exists or a build fails.
+
 ## 1.1.0-test
 
 Release Date: 2026-12-28

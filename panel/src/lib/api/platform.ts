@@ -1011,6 +1011,8 @@ export interface QueryResultDTO {
   truncated: boolean;
   duration_ms: number;
   raw_output?: string;
+  username?: string;
+  database?: string;
   error?: string;
 }
 

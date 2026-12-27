@@ -57,14 +57,22 @@ function lineToneClass(stream: string | undefined, message: string): string {
 export function LogsPanel({
   initialServiceId,
   initialJobId,
+  hasContainer,
+  serviceState,
+  onRetryDeploy,
+  retryDeployPending,
 }: {
   initialServiceId?: string;
   initialJobId?: string;
+  hasContainer?: boolean;
+  serviceState?: string;
+  onRetryDeploy?: () => void;
+  retryDeployPending?: boolean;
 }) {
   const { data: services = [] } = useServices();
-  const [source, setSource] = useState<SourceKind>(initialJobId ? "job" : "service");
+  const [pickedSource, setPickedSource] = useState<SourceKind | null>(null);
   const [serviceId, setServiceId] = useState(initialServiceId ?? "");
-  const [jobId, setJobId] = useState(initialJobId ?? "");
+  const [pickedJobId, setPickedJobId] = useState("");
   const [channel, setChannel] = useState<Channel>("all");
   const [tail, setTail] = useState("200");
   const [search, setSearch] = useState("");
@@ -74,7 +82,17 @@ export function LogsPanel({
 
   const effectiveServiceId = initialServiceId || serviceId || services[0]?.id || "";
   const { data: jobs = [] } = useServiceJobs(effectiveServiceId);
-  const effectiveJobId = jobId || jobs[0]?.id || "";
+  const autoPreferJob =
+    Boolean(initialJobId) ||
+    (jobs.length > 0 &&
+      (hasContainer === false ||
+        serviceState === "queued" ||
+        serviceState === "building" ||
+        serviceState === "deploying" ||
+        serviceState === "failed"));
+  const source: SourceKind = pickedSource ?? (autoPreferJob ? "job" : "service");
+  const effectiveJobId = pickedJobId || initialJobId || jobs[0]?.id || "";
+  const selectedJob = jobs.find((j) => j.id === effectiveJobId);
 
   const url = useMemo(() => {
     if (source === "job") {
@@ -82,6 +100,7 @@ export function LogsPanel({
       return `/api/engine/v1/jobs/${encodeURIComponent(effectiveJobId)}/stream`;
     }
     if (!effectiveServiceId) return null;
+    if (hasContainer === false) return null;
     const qs = new URLSearchParams({
       tail,
       follow: following ? "true" : "false",
@@ -89,13 +108,13 @@ export function LogsPanel({
     });
     if (search.trim()) qs.set("search", search.trim());
     return `/api/engine/v1/services/${encodeURIComponent(effectiveServiceId)}/logs?${qs.toString()}`;
-  }, [source, effectiveServiceId, effectiveJobId, tail, following, channel, search]);
+  }, [source, effectiveServiceId, effectiveJobId, hasContainer, tail, following, channel, search]);
 
   const { items, state, error, clear, retry } = useStream<LogLine>({
     url,
     enabled: Boolean(url),
     maxItems: 1000,
-    reconnect: following && source === "service",
+    reconnect: following && (source === "service" || selectedJob?.status === "running" || selectedJob?.status === "queued"),
     resetOnReconnect: true,
     dedupeKey: (item) => {
       if (item.event === "heartbeat") return null;
@@ -169,7 +188,9 @@ export function LogsPanel({
           <Segment
             ariaLabel="Log source"
             value={source}
-            onValueChange={setSource}
+            onValueChange={(next) => {
+              setPickedSource(next as SourceKind);
+            }}
             options={[
               { value: "service", label: "Container" },
               { value: "job", label: "Build job" },
@@ -192,7 +213,7 @@ export function LogsPanel({
               value={effectiveServiceId}
               onValueChange={(v) => {
                 setServiceId(v);
-                setJobId("");
+                setPickedJobId("");
               }}
             >
               <SelectTrigger className="h-8 w-full text-xs sm:w-[170px]">
@@ -211,7 +232,7 @@ export function LogsPanel({
           )}
 
           {showJobPicker && (
-            <Select value={effectiveJobId} onValueChange={setJobId}>
+            <Select value={effectiveJobId} onValueChange={setPickedJobId}>
               <SelectTrigger className="h-8 w-full font-mono text-xs sm:w-[165px]">
                 <SelectValue placeholder="Select job" />
               </SelectTrigger>
@@ -262,8 +283,24 @@ export function LogsPanel({
           <div className="flex items-center gap-2">
             <StateBadge state={statusTone} label={state} />
             {(state === "error" || state === "closed") && (
-              <Button variant="outline" size="xs" onClick={retry}>
-                Retry
+              <Button
+                variant="outline"
+                size="xs"
+                onClick={() => {
+                  if (source === "job" && selectedJob?.status === "failed" && onRetryDeploy) {
+                    onRetryDeploy();
+                    return;
+                  }
+                  if (source === "service" && hasContainer === false && jobs.length > 0) {
+                    setPickedSource("job");
+                    return;
+                  }
+                  retry();
+                }}
+              >
+                {source === "job" && selectedJob?.status === "failed" && onRetryDeploy
+                  ? "Retry deploy"
+                  : "Retry"}
               </Button>
             )}
           </div>
@@ -310,9 +347,40 @@ export function LogsPanel({
         </div>
       </div>
 
-      {error && state === "error" && (
-        <div className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 font-mono text-xs text-destructive">
-          {error}
+      {((error && state === "error") ||
+        (source === "service" && hasContainer === false) ||
+        (source === "job" && selectedJob?.status === "failed")) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
+          <span className="font-mono break-words">
+            {source === "service" && hasContainer === false
+              ? "No active container yet. Switch to Build job logs to inspect the latest deploy output."
+              : source === "job" && selectedJob?.status === "failed"
+                ? `Build job ${selectedJob.id.slice(0, 8)} failed. Inspect error output below or retry deploy.`
+                : error}
+          </span>
+          <div className="flex items-center gap-1.5">
+            {source === "service" && jobs.length > 0 && (
+              <Button
+                variant="outline"
+                size="xs"
+                onClick={() => {
+                  setPickedSource("job");
+                }}
+              >
+                View build logs
+              </Button>
+            )}
+            {onRetryDeploy && (
+              <Button
+                variant="outline"
+                size="xs"
+                disabled={retryDeployPending}
+                onClick={onRetryDeploy}
+              >
+                Retry deploy
+              </Button>
+            )}
+          </div>
         </div>
       )}
 
@@ -321,8 +389,18 @@ export function LogsPanel({
         className="h-[52vh] min-h-[280px] max-h-[560px] overflow-auto rounded-lg border border-zinc-800 bg-[#09090b] p-3 font-mono text-[11.5px] leading-5 text-zinc-200 shadow-card sm:h-[460px]"
       >
         {rows.length === 0 ? (
-          <div className="flex h-full items-center justify-center text-zinc-500">
-            {url ? "Waiting for output" : "No active target selected"}
+          <div className="flex h-full flex-col items-center justify-center gap-2 text-zinc-500">
+            <span>
+              {source === "job" && selectedJob?.status === "queued"
+                ? `Queued${selectedJob.queue_position ? ` (#${selectedJob.queue_position})` : ""} — waiting for active deploy to finish`
+                : source === "service" && hasContainer === false
+                  ? jobs.length > 0
+                    ? "No active container yet — build logs are available under Build job."
+                    : "No active container yet. Click Deploy or Start to run the initial build."
+                  : url
+                    ? "Waiting for output"
+                    : "No active build or container logs yet"}
+            </span>
           </div>
         ) : (
           <div className="flex flex-col">

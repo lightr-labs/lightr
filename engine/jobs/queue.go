@@ -293,7 +293,7 @@ func (q *Queue) execute(item *queueItem, reb Rebuilder) {
 	if fn == nil {
 		if reb == nil {
 			code := int64(1)
-			aj.emit("stderr", "queue recovery handler unavailable")
+			aj.emit("stderr", "[stage:error] queue recovery handler unavailable")
 			item.job.Status = core.JobFailed
 			item.job.ExitCode = &code
 			item.job.FinishedAt = core.NowUTC()
@@ -304,7 +304,7 @@ func (q *Queue) execute(item *queueItem, reb Rebuilder) {
 		rebuilt, rErr := reb(jobCtx, item.job)
 		if rErr != nil {
 			code := int64(1)
-			aj.emit("stderr", "queue recovery failed: "+rErr.Error())
+			aj.emit("stderr", "[stage:error] queue recovery failed: "+rErr.Error())
 			item.job.Status = core.JobFailed
 			item.job.ExitCode = &code
 			item.job.FinishedAt = core.NowUTC()
@@ -315,16 +315,23 @@ func (q *Queue) execute(item *queueItem, reb Rebuilder) {
 		fn = rebuilt
 	}
 
+	aj.emit("stdout", fmt.Sprintf("[stage:start] starting %s job %s", item.job.Kind, item.job.ID[:min(len(item.job.ID), 8)]))
 	code, runErr := fn(jobCtx, aj.emit, item.job)
 	status := core.JobSucceeded
 	switch {
 	case jobCtx.Err() != nil:
 		status = core.JobCancelled
+		aj.emit("stderr", "[stage:cancelled] job cancelled")
 		if code == 0 {
 			code = -1
 		}
 	case runErr != nil || code != 0:
 		status = core.JobFailed
+		if runErr != nil {
+			aj.emit("stderr", "[stage:error] "+runErr.Error())
+		} else {
+			aj.emit("stderr", fmt.Sprintf("[stage:error] job exited with code %d", code))
+		}
 		if code == 0 {
 			code = 1
 		}
