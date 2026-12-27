@@ -47,7 +47,7 @@ var dbEngines = map[string]DBEngine{
 		SupportedVersions: []string{"19", "18", "17", "16", "15"},
 		DefaultPort: 5432, NativePort: 5432,
 		DefaultUser: "postgres", DefaultDB: "postgres", URIScheme: "postgresql",
-		VolumePath: "/var/lib/postgresql", Healthcheck: []string{"CMD-SHELL", "pg_isready"},
+		VolumePath: "/var/lib/postgresql", Healthcheck: []string{"CMD-SHELL", `pg_isready -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-postgres}"`},
 		TLSEnv: true, CLIBin: "psql", DumpBin: "pg_dump",
 	},
 	"pgvector": {
@@ -55,7 +55,7 @@ var dbEngines = map[string]DBEngine{
 		SupportedVersions: []string{"pg19", "pg18", "pg17", "pg16", "pg15"},
 		DefaultPort: 5432, NativePort: 5432,
 		DefaultUser: "postgres", DefaultDB: "postgres", URIScheme: "postgresql",
-		VolumePath: "/var/lib/postgresql", Healthcheck: []string{"CMD-SHELL", "pg_isready"},
+		VolumePath: "/var/lib/postgresql", Healthcheck: []string{"CMD-SHELL", `pg_isready -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-postgres}"`},
 		TLSEnv: true, CLIBin: "psql", DumpBin: "pg_dump",
 	},
 	"mysql": {
@@ -157,6 +157,68 @@ func ValidateDBVersion(engine, version string) (string, error) {
 		return "", fmt.Errorf("invalid database version tag %q", v)
 	}
 	return v, nil
+}
+
+// DBHealthcheck returns the engine healthcheck command bound to the provisioned role/database.
+// For PostgreSQL and pgvector, pg_isready always passes -U and -d so Docker never probes as "root".
+func DBHealthcheck(engine, user, dbName string) []string {
+	eng := strings.ToLower(strings.TrimSpace(engine))
+	if eng == "postgres" || eng == "pgvector" {
+		u, db := NormalizeDBCreds(eng, user, dbName)
+		if validateDBArg("username", u) == nil && validateDBArg("database", db) == nil {
+			return []string{"CMD-SHELL", fmt.Sprintf("pg_isready -U %s -d %s", u, db)}
+		}
+		return []string{"CMD-SHELL", `pg_isready -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-postgres}"`}
+	}
+	if def, ok := LookupDB(eng); ok {
+		return def.Healthcheck
+	}
+	return nil
+}
+
+// EnsurePostgresRoleCmd returns an idempotent command and env slice that waits for PostgreSQL
+// readiness (never probing as "root") and ensures the provisioned role and database exist using
+// psql identifier/literal formatting (\gexec) with zero shell or SQL password interpolation.
+func EnsurePostgresRoleCmd(user, dbName, password string) (cmd []string, env []string, err error) {
+	u, db := NormalizeDBCreds("postgres", user, dbName)
+	if err := validateDBArg("username", u); err != nil {
+		return nil, nil, err
+	}
+	if err := validateDBArg("database", db); err != nil {
+		return nil, nil, err
+	}
+	script := `set -e
+BOOT_USER="${POSTGRES_USER:-postgres}"
+if [ "$BOOT_USER" = "root" ] || [ -z "$BOOT_USER" ]; then BOOT_USER="postgres"; fi
+i=0
+until pg_isready -U "$BOOT_USER" -d postgres >/dev/null 2>&1; do
+  i=$((i + 1))
+  if [ "$i" -ge 30 ]; then echo "postgres not ready after 30s" >&2; exit 1; fi
+  sleep 1
+done
+export PGPASSWORD="${POSTGRES_PASSWORD:-$PG_ENSURE_PASS}"
+if [ -n "$PG_ENSURE_PASS" ]; then
+  psql -U "$BOOT_USER" -d postgres -v ON_ERROR_STOP=1 -v u="$PG_ENSURE_USER" -v p="$PG_ENSURE_PASS" -v d="$PG_ENSURE_DB" <<'SQL'
+SELECT format('CREATE ROLE %I LOGIN SUPERUSER PASSWORD %L', :'u', :'p')
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'u') \gexec
+SELECT format('CREATE DATABASE %I OWNER %I', :'d', :'u')
+WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = :'d') \gexec
+SELECT format('GRANT ALL PRIVILEGES ON DATABASE %I TO %I', :'d', :'u') \gexec
+SQL
+else
+  psql -U "$BOOT_USER" -d postgres -v ON_ERROR_STOP=1 -v u="$PG_ENSURE_USER" -v d="$PG_ENSURE_DB" <<'SQL'
+SELECT format('CREATE ROLE %I LOGIN SUPERUSER', :'u')
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'u') \gexec
+SELECT format('CREATE DATABASE %I OWNER %I', :'d', :'u')
+WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = :'d') \gexec
+SELECT format('GRANT ALL PRIVILEGES ON DATABASE %I TO %I', :'d', :'u') \gexec
+SQL
+fi`
+	env = []string{"PG_ENSURE_USER=" + u, "PG_ENSURE_DB=" + db}
+	if password != "" {
+		env = append(env, "PG_ENSURE_PASS="+password)
+	}
+	return []string{"/bin/sh", "-c", script}, env, nil
 }
 
 // NormalizeDBCreds ensures deterministic, valid credentials for every supported database engine.

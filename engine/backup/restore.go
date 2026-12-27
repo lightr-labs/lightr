@@ -13,6 +13,7 @@ import (
 
 	"engine/core"
 	"engine/crypto"
+	"engine/docker"
 	"engine/jobs"
 )
 
@@ -135,6 +136,7 @@ func BuildRestoreCommand(svc *core.Service, spec core.DBSpec, pw string) (args, 
 	if err := ValidateDBIdent("service id", svc.ID); err != nil {
 		return nil, nil, err
 	}
+	spec.Username, spec.DBName = docker.NormalizeDBCreds(svc.Engine, spec.Username, spec.DBName)
 	if err := ValidateDBIdent("username", spec.Username); err != nil {
 		return nil, nil, err
 	}

@@ -796,3 +796,81 @@ func TestProjectDeployStartAndPersistedBuildLogs(t *testing.T) {
 		t.Fatalf("expected explicit queue stage frame on queued job stream, got: %s", recQS.Body.String())
 	}
 }
+
+func TestPostgresHealthcheckAndRoleEnsureNeverUseRoot(t *testing.T) {
+	for _, eng := range []string{"postgres", "pgvector"} {
+		def, ok := docker.LookupDB(eng)
+		if !ok {
+			t.Fatalf("missing engine %s", eng)
+		}
+		// Default registry healthcheck must never be bare pg_isready (which probes as OS user root).
+		hcRaw := strings.Join(def.Healthcheck, " ")
+		if !strings.Contains(hcRaw, "pg_isready -U") || !strings.Contains(hcRaw, "postgres") {
+			t.Fatalf("%s default healthcheck must bind non-root user: %v", eng, def.Healthcheck)
+		}
+		// DBHealthcheck with blank or "root" must bind postgres, never root.
+		for _, bad := range []string{"", "root", "ROOT"} {
+			hc := strings.Join(docker.DBHealthcheck(eng, bad, ""), " ")
+			if hc != "CMD-SHELL pg_isready -U postgres -d postgres" {
+				t.Fatalf("%s DBHealthcheck(%q) = %q, want postgres", eng, bad, hc)
+			}
+		}
+		// Provisioned custom role and db must be preserved cleanly.
+		hcCustom := strings.Join(docker.DBHealthcheck(eng, "app_role", "app_db"), " ")
+		if hcCustom != "CMD-SHELL pg_isready -U app_role -d app_db" {
+			t.Fatalf("%s DBHealthcheck(app_role, app_db) = %q", eng, hcCustom)
+		}
+	}
+
+	// EnsurePostgresRoleCmd must never pass root and must keep passwords strictly in env.
+	cmd, env, err := docker.EnsurePostgresRoleCmd("root", "", "p'a$s@1")
+	if err != nil {
+		t.Fatalf("EnsurePostgresRoleCmd err: %v", err)
+	}
+	if !slices.Contains(env, "PG_ENSURE_USER=postgres") || !slices.Contains(env, "PG_ENSURE_DB=postgres") || !slices.Contains(env, "PG_ENSURE_PASS=p'a$s@1") {
+		t.Fatalf("EnsurePostgresRoleCmd unexpected env: %v", env)
+	}
+	script := strings.Join(cmd, " ")
+	if strings.Contains(script, "p'a$s@1") {
+		t.Fatal("password must never be interpolated into EnsurePostgresRoleCmd script")
+	}
+	if !strings.Contains(script, `pg_isready -U "$BOOT_USER"`) || !strings.Contains(script, `\gexec`) {
+		t.Fatalf("EnsurePostgresRoleCmd missing safe pg_isready or gexec: %s", script)
+	}
+
+	// EnsurePostgresRoleCmd preserves custom provisioned role/db.
+	_, cEnv, err := docker.EnsurePostgresRoleCmd("svc_user", "svc_db", "pw")
+	if err != nil {
+		t.Fatalf("EnsurePostgresRoleCmd custom err: %v", err)
+	}
+	if !slices.Contains(cEnv, "PG_ENSURE_USER=svc_user") || !slices.Contains(cEnv, "PG_ENSURE_DB=svc_db") {
+		t.Fatalf("EnsurePostgresRoleCmd did not preserve custom creds: %v", cEnv)
+	}
+}
+
+func TestWritableBuildEnvFallback(t *testing.T) {
+	dir := t.TempDir()
+	// Create a regular file so MkdirAll fails (simulating read-only /root/.docker).
+	blocker := filepath.Join(dir, "ro-file")
+	if err := os.WriteFile(blocker, []byte("x"), 0o400); err != nil {
+		t.Fatalf("write blocker: %v", err)
+	}
+	in := []string{"PATH=/usr/bin", "HOME=" + blocker, "DOCKER_CONFIG=" + filepath.Join(blocker, ".docker")}
+	out := build.EnsureWritableBuildEnv(in)
+
+	var dockerCfg, home string
+	for _, kv := range out {
+		if after, ok := strings.CutPrefix(kv, "DOCKER_CONFIG="); ok {
+			dockerCfg = after
+		}
+		if after, ok := strings.CutPrefix(kv, "HOME="); ok {
+			home = after
+		}
+	}
+	if dockerCfg == "" || strings.HasPrefix(dockerCfg, blocker) {
+		t.Fatalf("expected writable DOCKER_CONFIG fallback, got %q (env=%v)", dockerCfg, out)
+	}
+	if home == "" || home == blocker {
+		t.Fatalf("expected writable HOME fallback, got %q (env=%v)", home, out)
+	}
+}

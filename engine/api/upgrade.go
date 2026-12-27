@@ -233,6 +233,7 @@ func (o *liveDBUpgradeOps) StartCandidate(ctx context.Context, image, volumeName
 		Binds:        []string{hostVol + ":" + o.dbSpec.VolumePath},
 		CapAdd:       docker.DBMinimalCaps,
 		InternalPort: o.dbSpec.DefaultPort,
+		Healthcheck:  docker.DBHealthcheck(o.sv.Engine, user, dbName),
 		Labels:       map[string]string{"lightr.service_id": o.sv.ID, "lightr.upgrade_candidate": "true"},
 	})
 }

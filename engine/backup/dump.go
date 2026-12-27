@@ -19,6 +19,7 @@ import (
 
 	"engine/core"
 	"engine/crypto"
+	"engine/docker"
 	"engine/jobs"
 )
 
@@ -65,6 +66,7 @@ func BuildDumpCommand(svc *core.Service, spec core.DBSpec, pw string) (args, env
 		return nil, nil, err
 	}
 	host := "lightr_db_" + svc.ID
+	spec.Username, spec.DBName = docker.NormalizeDBCreds(svc.Engine, spec.Username, spec.DBName)
 	if svc.Engine != "redis" && svc.Engine != "valkey" {
 		if err := ValidateDBIdent("username", spec.Username); err != nil {
 			return nil, nil, err

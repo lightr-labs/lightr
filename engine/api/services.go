@@ -674,12 +674,18 @@ func (s *Server) serviceAction(action string) http.HandlerFunc {
 		case "start":
 			err = s.d.Docker.Start(r.Context(), sv.ContainerID)
 			sv.State = "running"
+			if err == nil {
+				s.ensurePostgresReady(r.Context(), sv, sv.ContainerID, nil)
+			}
 		case "stop":
 			err = s.d.Docker.Stop(r.Context(), sv.ContainerID, 10)
 			sv.State = "stopped"
 		case "restart":
 			err = s.d.Docker.Restart(r.Context(), sv.ContainerID, 10)
 			sv.State = "running"
+			if err == nil {
+				s.ensurePostgresReady(r.Context(), sv, sv.ContainerID, nil)
+			}
 		}
 		if err != nil {
 			writeErr(w, http.StatusBadGateway, err.Error())
@@ -784,6 +790,49 @@ func (s *Server) launchDeploy(ctx context.Context, sv *core.Service, reuseImage 
 	return s.launchDeployOpt(ctx, sv, deployOpt{ReuseImage: reuseImage, NoCache: noCache})
 }
 
+func (s *Server) ensurePostgresReady(ctx context.Context, sv *core.Service, cid string, emit jobs.Emit) {
+	if s.d.Docker == nil || sv == nil || cid == "" || sv.Kind != "database" {
+		return
+	}
+	eng := strings.ToLower(strings.TrimSpace(sv.Engine))
+	if eng != "postgres" && eng != "pgvector" {
+		return
+	}
+	var dsp core.DBSpec
+	_ = json.Unmarshal([]byte(sv.SpecJSON), &dsp)
+	pw := ""
+	if dsp.PasswordEnc != "" && s.d.Cipher != nil {
+		if dec, err := s.d.Cipher.Decrypt(dsp.PasswordEnc, crypto.AAD("services", "spec_json", sv.ID)); err == nil && dec != "" {
+			pw = dec
+		}
+	}
+	if pw == "" {
+		pw = dsp.PasswordPlain
+	}
+	cmd, env, err := docker.EnsurePostgresRoleCmd(dsp.Username, dsp.DBName, pw)
+	if err != nil {
+		if emit != nil {
+			emit("stderr", "[stage:db_init] "+err.Error())
+		}
+		return
+	}
+	eCtx, cancel := context.WithTimeout(ctx, 40*time.Second)
+	defer cancel()
+	_, stderr, code, _, execErr := s.d.Docker.ExecOutput(eCtx, cid, cmd, env, 64*1024)
+	if emit != nil {
+		if execErr != nil || code != 0 {
+			msg := strings.TrimSpace(stderr)
+			if msg == "" && execErr != nil {
+				msg = execErr.Error()
+			}
+			emit("stderr", fmt.Sprintf("[stage:db_init] role/db check warning (exit=%d): %s", code, msg))
+		} else {
+			u, db := docker.NormalizeDBCreds(sv.Engine, dsp.Username, dsp.DBName)
+			emit("stdout", fmt.Sprintf("[stage:db_init] verified role %q and database %q", u, db))
+		}
+	}
+}
+
 func (s *Server) rebuildDeployJob(ctx context.Context, job *core.Job) (jobs.JobFunc, error) {
 	if job == nil || job.ServiceID == "" {
 		return nil, errors.New("queued job missing service_id")
@@ -859,7 +908,6 @@ func (s *Server) makeDeployFunc(sv *core.Service, opt deployOpt) jobs.JobFunc {
 		_ = json.Unmarshal([]byte(sv.SpecJSON), &sp)
 		envMap, buildMap, err := s.resolveEnvs(jCtx, sv.ID)
 		if err != nil {
-			emit("stderr", err.Error())
 			return 1, err
 		}
 
@@ -940,6 +988,7 @@ func (s *Server) makeDeployFunc(sv *core.Service, opt deployOpt) jobs.JobFunc {
 				}
 				dbPassword = pw
 				dbInitEnv = docker.DBInitEnv(sv.Engine, dsp.Username, dsp.DBName, pw)
+				dbHealth = docker.DBHealthcheck(sv.Engine, dsp.Username, dsp.DBName)
 				if sp.ShmSizeMB <= 0 && dsp.ShmSizeMB > 0 {
 					sp.ShmSizeMB = dsp.ShmSizeMB
 				}
@@ -973,7 +1022,6 @@ func (s *Server) makeDeployFunc(sv *core.Service, opt deployOpt) jobs.JobFunc {
 				return 1, errors.New("docker unavailable")
 			}
 			if err := build.PullImage(jCtx, s.d.Docker, img, ru, user, pass, emit); err != nil {
-				emit("stderr", err.Error())
 				return 1, err
 			}
 		} else if img == "" {
@@ -1057,7 +1105,6 @@ func (s *Server) makeDeployFunc(sv *core.Service, opt deployOpt) jobs.JobFunc {
 					MemoryMB: lim.MemoryMB, CPUs: lim.CPUs, Env: buildMap,
 				}, logW)
 				if err != nil {
-					emit("stderr", err.Error())
 					return 1, err
 				}
 				img = res.ImageTag
@@ -1154,6 +1201,9 @@ func (s *Server) makeDeployFunc(sv *core.Service, opt deployOpt) jobs.JobFunc {
 				return 1, err
 			}
 			emit("stdout", fmt.Sprintf("[stage:start] started container %s", cid[:min(len(cid), 12)]))
+			if sv.Kind == "database" {
+				s.ensurePostgresReady(jCtx, sv, cid, emit)
+			}
 			if sp.PreDeployCmd != "" && i == 0 {
 				if code, err := s.d.Docker.Exec(jCtx, cid, []string{"/bin/sh", "-c", sp.PreDeployCmd}, emit); err != nil || code != 0 {
 					_ = s.d.Docker.Remove(context.Background(), cid)

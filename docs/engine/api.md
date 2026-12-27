@@ -134,7 +134,7 @@ The obsolete intermediate folder-only `/v1/projects*` routes have been removed. 
 | `PATCH` | `/v1/services/{id}/access` | Updates database `expose_external` (default `false`), auto-allocates from `20000-29999` when `external_port` is `0` or validates custom port against reserved/allocated/live ports (`409` on conflict), and returns `restart_required` |
 | `GET` | `/v1/services/{id}/logs` | Streams demuxed NDJSON container logs (`tail`, `follow`, `since`, `stream`, `search`) |
 | `GET` | `/v1/services/{id}/exec` | Upgrades to interactive WebSocket PTY exec session |
-| `GET` | `/v1/services/{id}/console` | Upgrades to interactive WebSocket native DB CLI console (`psql`, `mysql`, `mariadb`, `redis-cli`, `valkey-cli`, `mongosh`, `clickhouse-client`) using `buildDBConnection` credentials (never falling back to `root` for PostgreSQL/pgvector) |
+| `GET` | `/v1/services/{id}/console` | Upgrades to interactive WebSocket native DB CLI console (`psql`, `mysql`, `mariadb`, `redis-cli`, `valkey-cli`, `mongosh`, `clickhouse-client`) using `buildDBConnection` credentials (PostgreSQL/pgvector healthchecks, role init, backup/restore, console, and queries never connect as `root`) |
 | `POST` | `/v1/services/{id}/query` | Admin+ bounded non-interactive database query execution using `buildDBConnection` credentials (passwords passed strictly via env vars, `15s` timeout, max `500` rows, returns `{columns, rows, row_count, truncated, duration_ms, raw_output?, username?, database?, error?}` with actionable auth/role mismatch diagnostics) |
 | `GET` | `/v1/services/{id}/stats` | One-shot Docker stats JSON |
 | `GET` | `/v1/services/{id}/metrics` | Historical per-service metrics series (`range`: `15m`, `1h`, `6h`, `24h`) |
