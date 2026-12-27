@@ -91,9 +91,7 @@ while IFS= read -r full_sha; do
   if [[ "$SUBJECT" =~ $CONV_RE ]]; then
     CTYPE="$(printf '%s' "${BASH_REMATCH[1]}" | tr '[:upper:]' '[:lower:]')"
     RAW_SCOPE="${BASH_REMATCH[2]}"
-    DESC="${BASH_REMATCH[4]}"
-    DESC="${DESC//\[skip ci\]/}"
-    DESC="$(printf '%s' "$DESC" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+    DESC="$(printf '%s' "${BASH_REMATCH[4]}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
     if [[ -n "$RAW_SCOPE" ]]; then
       SCOPE_NAME="${RAW_SCOPE#(}"
       SCOPE_NAME="${SCOPE_NAME%)}"
@@ -102,8 +100,7 @@ while IFS= read -r full_sha; do
       BULLET="- ${DESC} (\`${C_SHORT}\`)"
     fi
   else
-    DESC="${SUBJECT//\[skip ci\]/}"
-    DESC="$(printf '%s' "$DESC" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+    DESC="$(printf '%s' "$SUBJECT" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
     BULLET="- ${DESC} (\`${C_SHORT}\`)"
   fi
 

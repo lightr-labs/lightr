@@ -66,7 +66,7 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o lig
 | `light` | Confirmed production releases | Immutable signed `vX.Y.Z` release (`channel: light`), marked Latest Release |
 | `dev` | Active development and PR integration | Single rolling `vX.Y.Z-dev` pre-release (`channel: dev`), never marked latest |
 
-Every push to `dev` automatically updates root `VERSION`, `engine/VERSION`, and `panel/VERSION` in exact SemVer parity (`[skip ci]`): minor tweaks bump `X.Y.Z+1`, single-side major tweaks (`engine/` or `panel/`) bump `X.Y+1.0`, and both-sides major tweaks bump `X+1.0.0`. Merging `dev` into `light` promotes that exact `X.Y.Z` version with zero commits to `light` and removes superseded `vX.Y.Z-dev` pre-releases. Production installs and updates accept only `light` releases from `/releases/latest`.
+Every deployment to `dev` bumps root `VERSION`, `engine/VERSION`, and `panel/VERSION` in exact SemVer parity before push (zero bot commits, zero `[skip ci]`): minor tweaks bump `X.Y.Z+1`, single-side major tweaks (`engine/` or `panel/`) bump `X.Y+1.0`, and both-sides major tweaks bump `X+1.0.0`. Full CI runs on every push, and no release or tag is ever deleted. Merging `dev` into `light` promotes that exact `X.Y.Z` version. Production installs and updates accept only `light` releases from `/releases/latest`.
 
 ## Documentation
 
