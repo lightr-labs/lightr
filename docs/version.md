@@ -4,7 +4,7 @@ This repository keeps three synchronized version files (`VERSION`, `engine/VERSI
 
 ## Automatic Bump Policy on `dev` (`MAJOR.MINOR.PATCH`)
 
-Every push to `dev` automatically updates all three `VERSION` files in lockstep (with a `[skip ci]` commit so loops never trigger). If a push already updated `VERSION` manually, CI keeps that version instead of double-bumping.
+Every push to `dev` automatically updates all three `VERSION` files in lockstep. Patch bumps include `[skip ci]`, while minor and major bumps omit `[skip ci]` (infinite loops are prevented by checking `github.actor != 'github-actions[bot]'`). If a push already updated `VERSION` manually, CI keeps that version instead of double-bumping.
 
 - **Patch (`X.Y.Z+1`)**: Minor tweaks, fixes, refactors, docs, or routine pushes.
 - **Minor (`X.Y+1.0`)**: Major changes (`feat:`, `feat(scope):`, `type!:`, or `BREAKING CHANGE`) touching a **single side** (`engine/` or `panel/` only).
