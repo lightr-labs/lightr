@@ -4,10 +4,13 @@ import type { ReactNode } from "react";
 
 import { Providers } from "@/components/providers";
 import { AppShell } from "@/components/shell/app-shell";
-import { getPublicEnv } from "@/lib/env";
+import { BRAND_ASSETS, BRAND_NAME } from "@/lib/brand";
+import { getEngineStatus } from "@/lib/engine-status";
 import { getPanelVersion } from "@/lib/version";
 
 import "./globals.css";
+
+export const dynamic = "force-dynamic";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -21,17 +24,27 @@ const geistMono = Geist_Mono({
   display: "swap",
 });
 
-export function generateMetadata(): Metadata {
-  const env = getPublicEnv();
-  return {
-    title: env.NEXT_PUBLIC_APP_NAME,
-    description: "Decoupled control panel for the lightr deployment engine.",
-  };
-}
+export const metadata: Metadata = {
+  title: BRAND_NAME,
+  description: "Decoupled control panel for the lightr deployment engine.",
+  icons: {
+    icon: [
+      { url: BRAND_ASSETS.faviconSvg, type: "image/svg+xml" },
+      { url: BRAND_ASSETS.faviconIco, sizes: "any" },
+    ],
+    apple: BRAND_ASSETS.iconPng,
+  },
+};
 
-export default function RootLayout({ children }: { children: ReactNode }) {
-  const env = getPublicEnv();
-  const panelVersion = getPanelVersion();
+export default async function RootLayout({
+  children,
+}: {
+  children: ReactNode;
+}) {
+  const [status, panelVersion] = await Promise.all([
+    getEngineStatus(),
+    Promise.resolve(getPanelVersion()),
+  ]);
 
   return (
     <html
@@ -41,12 +54,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
     >
       <body className="font-sans">
         <Providers>
-          <AppShell
-            appName={env.NEXT_PUBLIC_APP_NAME}
-            panelVersion={panelVersion}
-            connected={false}
-            engineUrl={env.NEXT_PUBLIC_DEFAULT_ENGINE_URL}
-          >
+          <AppShell panelVersion={panelVersion} initialStatus={status}>
             {children}
           </AppShell>
         </Providers>

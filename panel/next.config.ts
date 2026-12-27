@@ -21,7 +21,13 @@ const nextConfig: NextConfig = {
     NEXT_PUBLIC_PANEL_VERSION: readPanelVersion(),
   },
   images: {
-    unoptimized: true,
+    remotePatterns: [
+      {
+        protocol: "https",
+        hostname: "lightr.intenthost.com",
+        pathname: "/brand/**",
+      },
+    ],
   },
   async headers() {
     return [

@@ -3,12 +3,12 @@
 import {
   Menu01Icon,
   Moon02Icon,
-  PlugSocketIcon,
   Search01Icon,
   SidebarLeftIcon,
   Sun03Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { useQuery } from "@tanstack/react-query";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useTheme } from "next-themes";
@@ -20,7 +20,9 @@ import {
   type ReactNode,
 } from "react";
 
+import { BrandMark } from "@/components/shell/brand-mark";
 import { NAV_ITEMS } from "@/components/shell/nav-items";
+import { StatusDot, getStatusLabel } from "@/components/shell/status-dot";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -47,14 +49,14 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { BRAND_NAME } from "@/lib/brand";
+import type { EngineStatus } from "@/lib/engine-status";
 import { cn } from "@/lib/utils";
 
 interface AppShellProps {
   children: ReactNode;
-  appName: string;
   panelVersion: string;
-  connected?: boolean;
-  engineUrl?: string;
+  initialStatus: EngineStatus;
 }
 
 const emptySubscribe = () => () => {};
@@ -77,7 +79,7 @@ function SidebarNav({
   onNavigate?: () => void;
 }) {
   return (
-    <nav className="flex flex-col gap-1 px-2 py-2" aria-label="Primary">
+    <nav className="flex flex-col gap-0.5 px-2 py-2.5" aria-label="Primary">
       {NAV_ITEMS.map((item) => {
         const active =
           item.href === "/" ? pathname === "/" : pathname.startsWith(item.href);
@@ -89,7 +91,7 @@ function SidebarNav({
             prefetch={item.href === "/"}
             onClick={onNavigate}
             className={cn(
-              "flex h-9 items-center gap-2.5 rounded-md px-2.5 text-sm font-medium transition-colors",
+              "flex h-9 items-center gap-2.5 rounded-md px-2.5 text-[13px] font-medium transition-colors duration-150 ease-[var(--ease-out-ui)] active:scale-[0.98] motion-reduce:transform-none",
               collapsed && "justify-center px-0",
               active
                 ? "bg-sidebar-accent text-sidebar-accent-foreground"
@@ -122,10 +124,8 @@ function SidebarNav({
 
 export function AppShell({
   children,
-  appName,
   panelVersion,
-  connected = false,
-  engineUrl,
+  initialStatus,
 }: AppShellProps) {
   const pathname = usePathname();
   const router = useRouter();
@@ -135,6 +135,18 @@ export function AppShell({
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
+
+  const { data: status = initialStatus } = useQuery<EngineStatus>({
+    queryKey: ["engine-status"],
+    queryFn: async () => {
+      const res = await fetch("/api/status", { cache: "no-store" });
+      if (!res.ok) throw new Error("status check failed");
+      return (await res.json()) as EngineStatus;
+    },
+    initialData: initialStatus,
+    refetchInterval: 30_000,
+    staleTime: 15_000,
+  });
 
   const toggleTheme = useCallback(() => {
     setTheme(resolvedTheme === "dark" ? "light" : "dark");
@@ -151,12 +163,14 @@ export function AppShell({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
+  const statusLabel = getStatusLabel(status.state);
+
   return (
     <div className="flex min-h-screen w-full bg-background text-foreground">
       {/* Desktop collapsible sidebar */}
       <aside
         className={cn(
-          "hidden shrink-0 flex-col border-r border-sidebar-border bg-sidebar transition-[width] duration-200 md:flex",
+          "hidden shrink-0 flex-col border-r border-sidebar-border bg-sidebar transition-[width] duration-200 ease-[var(--ease-out-ui)] md:flex",
           collapsed ? "w-[60px]" : "w-[228px]",
         )}
       >
@@ -168,18 +182,11 @@ export function AppShell({
         >
           <Link
             href="/"
-            className="flex items-center gap-2 font-semibold tracking-tight text-foreground"
+            className="flex items-center transition-opacity hover:opacity-80"
+            aria-label={BRAND_NAME}
           >
-            <span className="flex size-6 items-center justify-center rounded-md bg-primary text-xs font-semibold text-primary-foreground">
-              {appName.slice(0, 1).toUpperCase()}
-            </span>
-            {!collapsed && <span className="text-sm">{appName}</span>}
+            <BrandMark collapsed={collapsed} />
           </Link>
-          {!collapsed && (
-            <span className="font-mono text-[11px] text-muted-foreground">
-              v{panelVersion}
-            </span>
-          )}
         </div>
 
         <div className="flex-1 overflow-y-auto">
@@ -189,18 +196,35 @@ export function AppShell({
         <Separator className="bg-sidebar-border" />
         <div
           className={cn(
-            "flex items-center px-3 py-2.5 text-xs text-muted-foreground",
-            collapsed ? "justify-center" : "justify-between",
+            "flex flex-col gap-1 px-3 py-2.5 text-xs text-muted-foreground",
+            collapsed && "items-center px-0",
           )}
         >
-          {!collapsed && <span className="truncate">Control plane</span>}
-          <span
-            className={cn(
-              "size-2 rounded-full",
-              connected ? "bg-foreground" : "bg-muted-foreground/40",
-            )}
-            aria-hidden="true"
-          />
+          {collapsed ? (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <span className="inline-flex size-6 items-center justify-center">
+                  <StatusDot state={status.state} />
+                </span>
+              </TooltipTrigger>
+              <TooltipContent side="right">
+                {statusLabel} · panel v{panelVersion}
+              </TooltipContent>
+            </Tooltip>
+          ) : (
+            <>
+              <div className="flex items-center justify-between gap-2">
+                <span className="truncate font-mono text-[11px]">
+                  {status.engineHost ?? "no engine"}
+                </span>
+                <StatusDot state={status.state} />
+              </div>
+              <div className="flex items-center justify-between gap-2 font-mono text-[11px] opacity-80">
+                <span>panel v{panelVersion}</span>
+                {status.engineVersion && <span>eng v{status.engineVersion}</span>}
+              </div>
+            </>
+          )}
         </div>
       </aside>
 
@@ -214,7 +238,7 @@ export function AppShell({
                 <Button
                   variant="ghost"
                   size="icon"
-                  className="md:hidden"
+                  className="active:scale-[0.97] motion-reduce:transform-none md:hidden"
                   aria-label="Open navigation"
                 >
                   <HugeiconsIcon
@@ -224,14 +248,16 @@ export function AppShell({
                   />
                 </Button>
               </SheetTrigger>
-              <SheetContent side="left" className="w-[248px] bg-sidebar p-0">
+              <SheetContent
+                side="left"
+                className="w-[248px] bg-sidebar p-0 duration-300 ease-[var(--ease-drawer)]"
+              >
                 <SheetHeader className="flex h-14 flex-row items-center justify-between border-b border-sidebar-border px-4 py-0">
-                  <SheetTitle className="text-sm font-semibold tracking-tight">
-                    {appName}
-                  </SheetTitle>
+                  <SheetTitle className="sr-only">{BRAND_NAME}</SheetTitle>
                   <SheetDescription className="sr-only">
                     Primary navigation
                   </SheetDescription>
+                  <BrandMark />
                   <span className="font-mono text-[11px] text-muted-foreground">
                     v{panelVersion}
                   </span>
@@ -248,7 +274,7 @@ export function AppShell({
             <Button
               variant="ghost"
               size="icon"
-              className="hidden md:inline-flex"
+              className="hidden size-8 active:scale-[0.97] motion-reduce:transform-none md:inline-flex"
               onClick={() => setCollapsed((prev) => !prev)}
               aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
             >
@@ -261,23 +287,26 @@ export function AppShell({
 
             <Separator orientation="vertical" className="hidden h-5 md:block" />
 
-            {/* Active engine connection indicator */}
-            <Badge
-              variant={connected ? "default" : "outline"}
-              className="gap-1.5 font-normal"
-            >
-              <HugeiconsIcon
-                icon={PlugSocketIcon}
-                className="size-3.5"
-                strokeWidth={1.75}
-              />
-              <span>{connected ? "Connected" : "Disconnected"}</span>
-              {engineUrl && (
-                <span className="hidden font-mono text-[11px] opacity-70 sm:inline">
-                  {engineUrl}
-                </span>
-              )}
-            </Badge>
+            {/* Live engine connection status pill */}
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Badge
+                  variant="outline"
+                  className="h-7 gap-2 px-2.5 text-xs font-normal"
+                >
+                  <StatusDot state={status.state} />
+                  <span>{statusLabel}</span>
+                  {status.engineHost && (
+                    <span className="hidden font-mono text-[11px] text-muted-foreground sm:inline">
+                      {status.engineHost}
+                    </span>
+                  )}
+                </Badge>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">
+                {status.reason ?? `Authenticated to ${status.engineHost ?? "engine"}`}
+              </TooltipContent>
+            </Tooltip>
           </div>
 
           <div className="flex items-center gap-2">
@@ -286,7 +315,7 @@ export function AppShell({
               variant="outline"
               size="sm"
               onClick={() => setCmdOpen(true)}
-              className="h-8 gap-2 px-2.5 text-muted-foreground"
+              className="h-8 gap-2 px-2.5 text-muted-foreground active:scale-[0.97] motion-reduce:transform-none"
             >
               <HugeiconsIcon
                 icon={Search01Icon}
@@ -294,17 +323,22 @@ export function AppShell({
                 className="size-3.5"
                 strokeWidth={1.75}
               />
-              <span className="hidden text-xs sm:inline">Search...</span>
-              <kbd className="pointer-events-none hidden h-5 items-center rounded border bg-muted px-1.5 font-mono text-[10px] font-medium text-muted-foreground sm:inline-flex">
-                ⌘K
-              </kbd>
+              <span className="hidden text-xs sm:inline">Search</span>
+              <span className="hidden items-center gap-0.5 sm:inline-flex">
+                <kbd className="inline-flex h-5 items-center rounded border bg-muted px-1 font-mono text-[10px] font-medium text-muted-foreground">
+                  ⌘
+                </kbd>
+                <kbd className="inline-flex h-5 items-center rounded border bg-muted px-1 font-mono text-[10px] font-medium text-muted-foreground">
+                  K
+                </kbd>
+              </span>
             </Button>
 
             {/* Theme toggle */}
             <Button
               variant="ghost"
               size="icon"
-              className="size-8"
+              className="size-8 active:scale-[0.97] motion-reduce:transform-none"
               onClick={toggleTheme}
               aria-label="Toggle theme"
             >

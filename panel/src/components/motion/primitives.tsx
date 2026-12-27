@@ -3,11 +3,15 @@
 import { MotionConfig, motion, type HTMLMotionProps } from "motion/react";
 import type { ReactNode } from "react";
 
-export const MOTION_EASE = [0.22, 1, 0.36, 1] as const;
+/** Strong UI ease-out curve for crisp, restrained interactions. */
+export const MOTION_EASE = [0.23, 1, 0.32, 1] as const;
 
 export function MotionProvider({ children }: { children: ReactNode }) {
   return (
-    <MotionConfig reducedMotion="user" transition={{ duration: 0.2, ease: MOTION_EASE }}>
+    <MotionConfig
+      reducedMotion="user"
+      transition={{ duration: 0.18, ease: MOTION_EASE }}
+    >
       {children}
     </MotionConfig>
   );
@@ -29,7 +33,7 @@ export function FadeIn({
     <motion.div
       initial={{ opacity: 0, y: offsetY }}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.22, delay, ease: MOTION_EASE }}
+      transition={{ duration: 0.2, delay, ease: MOTION_EASE }}
       className={className}
       {...props}
     >
