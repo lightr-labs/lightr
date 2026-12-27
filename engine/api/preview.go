@@ -248,7 +248,7 @@ func (s *Server) createPreview(w http.ResponseWriter, r *http.Request) {
 		PRNumber: req.PRNumber, Branch: req.Branch, CommitSHA: req.CommitSHA, Hostname: host,
 	})
 	pv := &core.Service{
-		ID: pid, ProjectID: parent.ProjectID, NodeID: parent.NodeID, ParentID: parent.ID,
+		ID: pid, OrgID: parent.OrgID, NodeID: parent.NodeID, ParentID: parent.ID,
 		Kind: "preview", Engine: parent.Engine, Name: parent.Name + "-pv-" + pid[:6],
 		Environment: "preview", SpecJSON: string(specBytes), State: "stopped", AutoPort: true,
 	}
@@ -362,12 +362,10 @@ func (s *Server) previewAuth(w http.ResponseWriter, r *http.Request) {
 		fwdHost := strings.TrimSuffix(strings.ToLower(strings.Split(fwdHostRaw, ":")[0]), ".")
 		if fwdHost != "" {
 			if dom, err := s.d.DB.GetDomainByHostname(r.Context(), fwdHost); err == nil && dom.Kind == "preview" {
-				if sv, err := s.d.DB.GetService(r.Context(), dom.ServiceID); err == nil {
-					if proj, err := s.d.DB.GetProject(r.Context(), sv.ProjectID); err == nil && proj.OrgID != "" {
-						if _, err := s.d.DB.GetMember(r.Context(), proj.OrgID, u.ID); err != nil {
-							writeErr(w, http.StatusForbidden, "not a member of preview organization")
-							return
-						}
+				if sv, err := s.d.DB.GetService(r.Context(), dom.ServiceID); err == nil && sv.OrgID != "" {
+					if _, err := s.d.DB.GetMember(r.Context(), sv.OrgID, u.ID); err != nil {
+						writeErr(w, http.StatusForbidden, "not a member of preview organization")
+						return
 					}
 				}
 			}
@@ -422,12 +420,10 @@ func (s *Server) previewHandoff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Verify caller belongs to the preview's owning organization before issuing ticket.
-	if sv, err := s.d.DB.GetService(r.Context(), dom.ServiceID); err == nil {
-		if proj, err := s.d.DB.GetProject(r.Context(), sv.ProjectID); err == nil && proj.OrgID != "" {
-			if _, err := s.d.DB.GetMember(r.Context(), proj.OrgID, usr.ID); err != nil {
-				writeErr(w, http.StatusForbidden, "not a member of preview organization")
-				return
-			}
+	if sv, err := s.d.DB.GetService(r.Context(), dom.ServiceID); err == nil && sv.OrgID != "" {
+		if _, err := s.d.DB.GetMember(r.Context(), sv.OrgID, usr.ID); err != nil {
+			writeErr(w, http.StatusForbidden, "not a member of preview organization")
+			return
 		}
 	}
 	tok, err := s.tickets.issue(sess.ID, usr.ID, targetHost)

@@ -20,6 +20,11 @@ type Org struct {
 	UpdatedAt string `json:"updated_at"`
 }
 
+// Network returns the canonical isolated Docker bridge network name for this organization.
+func (o Org) Network() string {
+	return "lightr_net_" + o.ID
+}
+
 func (d *DB) CreateOrg(ctx context.Context, o *Org) error {
 	now := NowUTC()
 	o.Slug = strings.ToLower(strings.TrimSpace(o.Slug))
@@ -112,15 +117,6 @@ func (d *DB) DeleteOrg(ctx context.Context, id string) error {
 
 func (d *DB) CountOrgServices(ctx context.Context, orgID string) (int, error) {
 	var n int
-	err := d.sql.QueryRowContext(ctx, `
-		SELECT COUNT(*) FROM services s
-		INNER JOIN projects p ON p.id = s.project_id
-		WHERE p.org_id = ?`, orgID).Scan(&n)
-	return n, err
-}
-
-func (d *DB) CountProjectServices(ctx context.Context, projectID string) (int, error) {
-	var n int
-	err := d.sql.QueryRowContext(ctx, `SELECT COUNT(*) FROM services WHERE project_id = ?`, projectID).Scan(&n)
+	err := d.sql.QueryRowContext(ctx, `SELECT COUNT(*) FROM services WHERE org_id = ?`, orgID).Scan(&n)
 	return n, err
 }

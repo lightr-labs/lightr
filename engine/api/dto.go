@@ -11,42 +11,65 @@ import (
 	"engine/crypto"
 )
 
+// DBConnectionDTO exposes structured internal and external connection details for a database service.
+type DBConnectionDTO struct {
+	Engine          string `json:"engine"`
+	Version         string `json:"version"`
+	InternalHost    string `json:"internal_host"`
+	InternalPort    int    `json:"internal_port"`
+	Database        string `json:"database"`
+	Username        string `json:"username"`
+	Password        string `json:"password,omitempty"`
+	InternalURI     string `json:"internal_uri"`
+	InternalHTTPURI string `json:"internal_http_uri,omitempty"`
+	ExternalEnabled bool   `json:"external_enabled"`
+	ExternalHost    string `json:"external_host,omitempty"`
+	ExternalIP      string `json:"external_ip,omitempty"`
+	ExternalDomain  string `json:"external_domain,omitempty"`
+	ExternalPort    int    `json:"external_port,omitempty"`
+	ExternalURI     string `json:"external_uri,omitempty"`
+	ExternalIPURI   string `json:"external_ip_uri,omitempty"`
+	ExternalHTTPURI string `json:"external_http_uri,omitempty"`
+	TLSEnabled      bool   `json:"tls_enabled,omitempty"`
+}
+
 // ServiceDTO is the strict API response projection for core.Service.
 // Never exposes raw spec_json (DB passwords / hook hashes) or replicas_json.
 type ServiceDTO struct {
-	ID           string `json:"id"`
-	ProjectID    string `json:"project_id"`
-	NodeID       string `json:"node_id"`
-	ParentID     string `json:"parent_id,omitempty"`
-	ProviderID   string `json:"provider_id,omitempty"`
-	RegistryID   string `json:"registry_id,omitempty"`
-	Kind         string `json:"kind"`
-	Engine       string `json:"engine"`
-	Name         string `json:"name"`
-	Code         string `json:"code"`
-	Environment  string `json:"environment"`
-	State        string `json:"state"`
-	ContainerID  string `json:"container_id,omitempty"`
-	ContainerIP  string `json:"container_ip,omitempty"`
-	Port          int     `json:"port"`
-	AutoPort      bool    `json:"auto_port"`
-	Image         string  `json:"image,omitempty"`
-	RestartPolicy string  `json:"restart_policy,omitempty"`
-	MemoryMB      int     `json:"memory_mb,omitempty"`
-	CPULimit      float64 `json:"cpu_limit,omitempty"`
-	PIDsLimit     int     `json:"pids_limit,omitempty"`
-	DBVersion     string  `json:"db_version,omitempty"`
-	VolumePath    string  `json:"volume_path,omitempty"`
-	HasPassword   bool    `json:"has_password,omitempty"`
-	HasHookToken  bool    `json:"has_hook_token,omitempty"`
-	ReplicaCount  int     `json:"replica_count,omitempty"`
-	CreatedAt     string  `json:"created_at"`
-	UpdatedAt     string  `json:"updated_at"`
+	ID            string           `json:"id"`
+	OrgID         string           `json:"org_id"`
+	NodeID        string           `json:"node_id"`
+	ParentID      string           `json:"parent_id,omitempty"`
+	ProviderID    string           `json:"provider_id,omitempty"`
+	RegistryID    string           `json:"registry_id,omitempty"`
+	Kind          string           `json:"kind"`
+	Engine        string           `json:"engine"`
+	Name          string           `json:"name"`
+	Code          string           `json:"code"`
+	Environment   string           `json:"environment"`
+	State         string           `json:"state"`
+	ContainerID   string           `json:"container_id,omitempty"`
+	ContainerIP   string           `json:"container_ip,omitempty"`
+	Port          int              `json:"port"`
+	AutoPort      bool             `json:"auto_port"`
+	Image         string           `json:"image,omitempty"`
+	RestartPolicy string           `json:"restart_policy,omitempty"`
+	MemoryMB      int              `json:"memory_mb,omitempty"`
+	CPULimit      float64          `json:"cpu_limit,omitempty"`
+	PIDsLimit     int              `json:"pids_limit,omitempty"`
+	DBVersion     string           `json:"db_version,omitempty"`
+	VolumePath    string           `json:"volume_path,omitempty"`
+	HasPassword   bool             `json:"has_password,omitempty"`
+	HasHookToken  bool             `json:"has_hook_token,omitempty"`
+	ReplicaCount  int              `json:"replica_count,omitempty"`
+	Connection    *DBConnectionDTO `json:"connection,omitempty"`
+	CreatedAt     string           `json:"created_at"`
+	UpdatedAt     string           `json:"updated_at"`
 }
 
 func toServiceDTO(s core.Service) ServiceDTO {
 	dto := ServiceDTO{
-		ID: s.ID, ProjectID: s.ProjectID, NodeID: s.NodeID, ParentID: s.ParentID,
+		ID: s.ID, OrgID: s.OrgID, NodeID: s.NodeID, ParentID: s.ParentID,
 		ProviderID: s.ProviderID, RegistryID: s.RegistryID, Kind: s.Kind, Engine: s.Engine,
 		Name: s.Name, Code: s.Code, Environment: s.Environment, State: s.State,
 		ContainerID: s.ContainerID, ContainerIP: s.ContainerIP, Port: s.Port,

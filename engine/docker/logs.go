@@ -30,6 +30,18 @@ type LogOpts struct {
 	Redactor *crypto.Redactor
 }
 
+// SplitDockerTimestamp strips a leading RFC3339/RFC3339Nano timestamp injected by Docker
+// when Timestamps:true is requested, returning a single clean timestamp and message body.
+func SplitDockerTimestamp(raw string) (ts, msg string) {
+	if idx := strings.IndexByte(raw, ' '); idx > 18 && idx <= 40 {
+		cand := raw[:idx]
+		if parsed, err := time.Parse(time.RFC3339Nano, cand); err == nil {
+			return parsed.UTC().Format("2006-01-02T15:04:05.000Z"), raw[idx+1:]
+		}
+	}
+	return core.NowUTC(), raw
+}
+
 // MatchFilter compiles nothing on the hot path when precompiled re is supplied.
 func MatchFilter(stream, line, wantStream, search string) bool {
 	if wantStream != "" && wantStream != "all" && stream != wantStream {
@@ -134,10 +146,11 @@ func (c *Client) StreamServiceLogs(ctx context.Context, containerID string, getC
 
 		insp, _ := c.Inspect(cCtx, curID)
 		isTTY := insp.Container.Config != nil && insp.Container.Config.Tty
-		emitLine := func(stream, line string) {
+		emitLine := func(stream, rawLine string) {
 			if opts.Stream != "" && opts.Stream != "all" && stream != opts.Stream {
 				return
 			}
+			ts, line := SplitDockerTimestamp(rawLine)
 			line = red.Scrub(line)
 			if opts.Search != "" {
 				if searchRe != nil {
@@ -148,7 +161,7 @@ func (c *Client) StreamServiceLogs(ctx context.Context, containerID string, getC
 					return
 				}
 			}
-			emit(map[string]string{"ts": core.NowUTC(), "stream": stream, "container_id": curID, "line": line})
+			emit(map[string]string{"ts": ts, "stream": stream, "container_id": curID, "line": line})
 		}
 
 		if isTTY {

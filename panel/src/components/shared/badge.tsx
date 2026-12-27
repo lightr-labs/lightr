@@ -33,6 +33,8 @@ function toneForState(state: string): Tone {
     s === "pending" ||
     s === "building" ||
     s === "deploying" ||
+    s === "restarting" ||
+    s === "issuing" ||
     s === "unconfigured" ||
     s === "cloudflare_proxied"
   ) {
@@ -41,6 +43,8 @@ function toneForState(state: string): Tone {
   if (
     s === "failed" ||
     s === "error" ||
+    s === "crashloop" ||
+    s === "oom_killed" ||
     s === "unreachable" ||
     s === "mismatch" ||
     s === "nxdomain" ||

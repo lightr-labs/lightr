@@ -1,8 +1,8 @@
 # Schema
 
-`engine/core/migrations/001.sql`, `002_avatars.sql`, and `003_email.sql` define **41 normalized application tables** in SQLite with WAL mode, `busy_timeout=5000`, `synchronous=NORMAL`, and `foreign_keys=ON` enabled on every connection (`engine/core/db.go`).
+`engine/core/migrations/001.sql`, `002_avatars.sql`, `003_email.sql`, and `004_org_scoped_resources.sql` define **40 normalized application tables** in SQLite with WAL mode, `busy_timeout=5000`, `synchronous=NORMAL`, and `foreign_keys=ON` enabled on every connection (`engine/core/db.go`).
 
-Migrations are embedded via `//go:embed migrations/*.sql` and executed through `engine/core/migrate.go`, which records version state in `goose_db_version`. Baseline `001.sql` creates 38 core tables (including security scan tables), `002_avatars.sql` adds `orgs.logo_url` and `users.avatar_url`, and `003_email.sql` adds 3 normalized transactional email tables (`email_configs`, `email_preferences`, `email_logs`), bringing the schema to **41 application tables**.
+Migrations are embedded via `//go:embed migrations/*.sql` and executed through `engine/core/migrate.go`, which temporarily disables FK checks around schema table rebuilds and records version state in `goose_db_version`. Baseline `001.sql` creates 38 core tables (including security scan tables), `002_avatars.sql` adds `orgs.logo_url` and `users.avatar_url`, `003_email.sql` adds 3 normalized transactional email tables (`email_configs`, `email_preferences`, `email_logs`), and `004_org_scoped_resources.sql` migrates `services` and `envs` directly onto `org_id` and drops the obsolete `projects` folder table, bringing the schema to **40 application tables**.
 
 `core.DB.WithImmediateTx` provides explicit `BEGIN IMMEDIATE` transactions on pinned connections for race-sensitive writes. Polymorphic `scope_type`/`scope_id` columns are not used; all ownership uses explicit foreign keys.
 
@@ -31,7 +31,7 @@ erDiagram
     nodes ||--o{ services : "node_id (RESTRICT)"
     nodes ||--o{ metrics : "node_id (CASCADE)"
     providers ||--o{ provider_events : "provider_id (CASCADE)"
-    projects ||--o{ services : "project_id (CASCADE)"
+    orgs ||--o{ services : "org_id (CASCADE)"
     services ||--o{ services : "parent_id (CASCADE)"
     services ||--o| service_apps : "service_id (CASCADE)"
     services ||--o| service_databases : "service_id (CASCADE)"
@@ -43,7 +43,7 @@ erDiagram
     services ||--o{ service_labels : "service_id (CASCADE)"
     services ||--o{ service_list_items : "service_id (CASCADE)"
     providers ||--o{ services : "provider_id / registry_id (SET NULL)"
-    projects ||--o{ envs : "project_id (CASCADE)"
+    orgs ||--o{ envs : "org_id (CASCADE)"
     services ||--o{ envs : "service_id (CASCADE)"
     services ||--o{ domains : "service_id (CASCADE)"
     providers ||--o{ domains : "dns_provider_id (SET NULL)"
@@ -91,7 +91,7 @@ erDiagram
 
 | Table | Primary Key | Foreign Keys & Delete Behavior | Key Columns |
 | --- | --- | --- | --- |
-| `services` | `id` | `project_id` CASCADE, `node_id` RESTRICT, `parent_id` CASCADE, `provider_id` SET NULL, `registry_id` SET NULL | `kind`, `engine`, `name`, `code` (UNIQUE DNS alias), `environment`, `state`, `container_id`, `container_ip`, `port`, `auto_port`, `image` |
+| `services` | `id` | `org_id` CASCADE, `node_id` RESTRICT, `parent_id` CASCADE, `provider_id` SET NULL, `registry_id` SET NULL | `kind`, `engine`, `name`, `code` (UNIQUE DNS alias), `environment`, `state`, `container_id`, `container_ip`, `port`, `auto_port`, `image` (`UNIQUE(org_id, name)`) |
 | `service_apps` | `service_id` | `service_id` CASCADE | git/build/command/limit/preview/runtime, `hook_hash`, `image_retention`, `desired_replicas`, `shm_size_mb`, `stop_grace_sec`, `public_status`, proxy tuning |
 | `service_databases` | `service_id` | `service_id` CASCADE | `version`, `db_name`, `username`, `password_enc`, `password_plain`, `encrypted`, `expose_external`, `external_port`, `tls_enabled`, `shm_size_mb`, `volume_path`, limits, `public_status` |
 | `service_composes` | `service_id` | `service_id` CASCADE | `source_type`, `repo_url`, `branch`, `compose_path`, `compose_yaml` |
@@ -106,7 +106,7 @@ erDiagram
 
 | Table | Primary Key | Foreign Keys & Delete Behavior | Key Columns |
 | --- | --- | --- | --- |
-| `envs` | `id` | `org_id` CASCADE, `project_id` CASCADE, `service_id` CASCADE | `CHECK(service_id IS NOT NULL OR project_id IS NOT NULL)`, `environment`, `key`, `value_enc`, `value_plain`, `encrypted`, `build_arg` |
+| `envs` | `id` | `org_id` CASCADE, `service_id` CASCADE | `CHECK(service_id IS NOT NULL OR org_id IS NOT NULL)`, `environment`, `key`, `value_enc`, `value_plain`, `encrypted`, `build_arg` |
 | `domains` | `id` | `service_id` CASCADE, `dns_provider_id` SET NULL | `hostname` (UNIQUE), `kind`, `port`, `https`, `tls_mode`, `cert_enc`, `key_enc`, `dns_status`, `ssl_status`, `ssl_expiry` (`UpdateDomain` preserves existing certs when blank) |
 | `domain_dns_checks` | `domain_id` | `domain_id` CASCADE | `status`, `expected_ipv4`, `expected_ipv6`, `cname`, `cloudflare_proxied`, `ssl_status`, `ssl_issuer`, `ssl_expiry`, `error`, `checked_at` |
 | `domain_dns_records` | (`domain_id`, `kind`, `value`) | `domain_id` CASCADE | `kind` (`ip`, `caa`), `value` |
@@ -128,7 +128,7 @@ erDiagram
 - `scans` (`id` PK, `mode` [`local`|`ai`], `provider`, `model`, `status`, `summary`, severity counts, `error`, `created_at`, `finished_at`).
 - `warnings` (`id` PK, `scan_id` FK -> `scans(id)` ON DELETE CASCADE, nullable `service_id` FK -> `services(id)` ON DELETE CASCADE, `severity`, `category`, `title`, `impact`, `remediation`, `fingerprint`, `source` [`local`|`ai`], `status` [`active`|`acknowledged`|`dismissed`], `created_at`, `updated_at`).
 
-## Transactional Email & Outbox Tables (`003_email.sql` — 41 Total Tables)
+## Transactional Email & Outbox Tables (`003_email.sql` & `004_org_scoped_resources.sql` — 40 Total Tables)
 
 | Table | Primary Key | Foreign Keys & Delete Behavior | Key Columns |
 | --- | --- | --- | --- |

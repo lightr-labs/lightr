@@ -1,14 +1,14 @@
 import { redirect } from "next/navigation";
 
-import { resolveEntryRoute } from "@/components/auth/guard";
-import { WorkloadForm } from "@/components/workloads/form";
-import { getSessionSnapshot } from "@/lib/session";
+import { orgHref } from "@/lib/org";
 
 export const dynamic = "force-dynamic";
 
-export default async function NewWorkloadPage() {
-  const snapshot = await getSessionSnapshot();
-  const route = resolveEntryRoute(snapshot);
-  if (route !== "/overview") redirect(route);
-  return <WorkloadForm />;
+export default async function RedirectNewWorkloadPage({
+  params,
+}: {
+  params: Promise<{ slug: string }>;
+}) {
+  const { slug } = await params;
+  redirect(orgHref(slug, "/projects/new"));
 }

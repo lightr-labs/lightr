@@ -96,12 +96,6 @@ func (r *Reconciler) Once(ctx context.Context) {
 	if r.docker == nil || r.docker.Ping(ctx) != nil {
 		return
 	}
-	projs := make(map[string]core.Project)
-	if list, err := r.db.ListProjects(ctx); err == nil {
-		for _, p := range list {
-			projs[p.ID] = p
-		}
-	}
 	if svcs, err := r.db.ListServices(ctx, "", ""); err == nil {
 		if sorted, sErr := core.SortDeps(svcs); sErr == nil {
 			svcs = sorted
@@ -113,15 +107,23 @@ func (r *Reconciler) Once(ctx context.Context) {
 			if s.State != "running" {
 				continue
 			}
-			netName := ""
-			if p, ok := projs[s.ProjectID]; ok {
-				netName = p.Network
-			}
+			netName := docker.OrgNetwork(s.OrgID)
 			updated := false
 			if s.ContainerID != "" {
 				if insp, err := r.docker.Inspect(ctx, s.ContainerID); err == nil {
-					if insp.Container.State != nil && !insp.Container.State.Running {
-						_ = r.docker.Start(ctx, s.ContainerID)
+					if insp.Container.State != nil {
+						st := insp.Container.State
+						mapped, detail := docker.MapContainerState(
+							st.Running, st.Restarting, st.OOMKilled,
+							string(st.Status), insp.Container.RestartCount, st.ExitCode,
+						)
+						if mapped == "stopped" {
+							_ = r.docker.Start(ctx, s.ContainerID)
+						} else if mapped != s.State {
+							slog.Info("updated honest container state", "service", s.Name, "old", s.State, "new", mapped, "detail", detail)
+							s.State = mapped
+							updated = true
+						}
 					}
 					// Critical reboot recovery: re-read fresh bridge IP because Docker IPs can change after reboot.
 					if cip, _, err := r.docker.BridgeIP(ctx, s.ContainerID, netName); err == nil && cip != "" && cip != s.ContainerIP {

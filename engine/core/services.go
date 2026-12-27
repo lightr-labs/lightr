@@ -20,7 +20,7 @@ type Thresholds struct {
 	DownThreshold    int     `json:"down_threshold"`
 }
 
-// Replica describes one running replica container on a project bridge network.
+// Replica describes one running replica container on an org bridge network.
 type Replica struct {
 	ID   string `json:"id"`
 	IP   string `json:"ip"`
@@ -49,7 +49,7 @@ func MarshalReplicas(list []Replica) string {
 
 type Service struct {
 	ID           string `json:"id"`
-	ProjectID    string `json:"project_id"`
+	OrgID        string `json:"org_id"`
 	NodeID       string `json:"node_id"`
 	ParentID     string `json:"parent_id,omitempty"`
 	ProviderID   string `json:"provider_id,omitempty"`
@@ -177,7 +177,7 @@ func ValidateServiceSpec(kind, raw string) error {
 	}
 }
 
-const serviceCols = `id, project_id, node_id, parent_id, provider_id, registry_id, kind, engine, name, code, environment,
+const serviceCols = `id, org_id, node_id, parent_id, provider_id, registry_id, kind, engine, name, code, environment,
 	state, container_id, container_ip, port, auto_port, image, created_at, updated_at`
 
 func scanService(sc interface{ Scan(...any) error }) (*Service, error) {
@@ -185,7 +185,7 @@ func scanService(sc interface{ Scan(...any) error }) (*Service, error) {
 	var parentID, provID, regID, cid, cip, img sql.NullString
 	var autoPort int
 	if err := sc.Scan(
-		&s.ID, &s.ProjectID, &s.NodeID, &parentID, &provID, &regID, &s.Kind, &s.Engine, &s.Name, &s.Code, &s.Environment,
+		&s.ID, &s.OrgID, &s.NodeID, &parentID, &provID, &regID, &s.Kind, &s.Engine, &s.Name, &s.Code, &s.Environment,
 		&s.State, &cid, &cip, &s.Port, &autoPort, &img, &s.CreatedAt, &s.UpdatedAt,
 	); err != nil {
 		return nil, err
@@ -544,7 +544,7 @@ func (d *DB) CreateService(ctx context.Context, s *Service) error {
 	return d.WithImmediateTx(ctx, func(conn *sql.Conn) error {
 		if _, err := conn.ExecContext(ctx, `
 			INSERT INTO services (`+serviceCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			s.ID, s.ProjectID, s.NodeID, nullString(s.ParentID), nullString(s.ProviderID), nullString(s.RegistryID),
+			s.ID, s.OrgID, s.NodeID, nullString(s.ParentID), nullString(s.ProviderID), nullString(s.RegistryID),
 			s.Kind, s.Engine, s.Name, s.Code, s.Environment, s.State, nullString(s.ContainerID), nullString(s.ContainerIP),
 			s.Port, boolToInt(s.AutoPort), nullString(s.Image), s.CreatedAt, s.UpdatedAt,
 		); err != nil {
@@ -567,12 +567,12 @@ func (d *DB) GetService(ctx context.Context, id string) (*Service, error) {
 	return s, nil
 }
 
-func (d *DB) ListServices(ctx context.Context, projectID, kind string) ([]Service, error) {
+func (d *DB) ListServices(ctx context.Context, orgID, kind string) ([]Service, error) {
 	q := `SELECT ` + serviceCols + ` FROM services WHERE 1=1`
 	var args []any
-	if projectID != "" {
-		q += ` AND project_id = ?`
-		args = append(args, projectID)
+	if orgID != "" {
+		q += ` AND org_id = ?`
+		args = append(args, orgID)
 	}
 	if kind != "" {
 		q += ` AND kind = ?`

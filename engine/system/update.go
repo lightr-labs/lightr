@@ -497,7 +497,7 @@ func UpdateWithOptions(ctx context.Context, opts UpdateOptions) error {
 func Export(ctx context.Context, db *core.DB) (map[string]any, error) {
 	settings, _ := db.ListPublicSettings(ctx)
 	providers, _ := db.ListProviders(ctx, "")
-	projects, _ := db.ListProjects(ctx)
+	orgs, _ := db.ListOrgs(ctx)
 	services, _ := db.ListServices(ctx, "", "")
 	domains, _ := db.ListDomains(ctx, "")
 	rules, _ := db.ListRules(ctx, "")
@@ -505,7 +505,7 @@ func Export(ctx context.Context, db *core.DB) (map[string]any, error) {
 	schedules, _ := db.ListSchedules(ctx, "", "")
 	return map[string]any{
 		"exported_at": core.NowUTC(), "settings": settings, "providers": providers,
-		"projects": projects, "services": services, "domains": domains,
+		"orgs": orgs, "services": services, "domains": domains,
 		"rules": rules, "mounts": mounts, "schedules": schedules,
 	}, nil
 }

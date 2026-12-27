@@ -156,7 +156,7 @@ function DatabaseDetailBody({
           <SheetDescription className="font-mono text-xs">{endpoint}</SheetDescription>
         </SheetHeader>
 
-        <Tabs defaultValue="overview" className="px-4 pt-4">
+        <Tabs defaultValue="overview" className="px-4 pt-3">
           <TabsList className="grid w-full grid-cols-3">
             <TabsTrigger value="overview">Overview</TabsTrigger>
             <TabsTrigger value="env">Env</TabsTrigger>

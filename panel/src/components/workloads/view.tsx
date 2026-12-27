@@ -27,14 +27,6 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/menu";
 import { Input } from "@/components/ui/input";
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   Table,
@@ -51,7 +43,6 @@ import type { components } from "@/lib/api/schema";
 import {
   useDeleteService,
   useDeployService,
-  useProjects,
   useServiceAction,
   useServices,
 } from "@/lib/api/workloads";
@@ -60,17 +51,15 @@ type Service = components["schemas"]["ServiceDTO"];
 
 export function WorkloadsView() {
   const router = useRouter();
-  const { href } = useOrgContext();
+  const { activeOrg, href } = useOrgContext();
   const [search, setSearch] = useState("");
-  const [projectId, setProjectId] = useState("all");
   const [createOpen, setCreateOpen] = useState(false);
   const [selected, setSelected] = useState<Service | null>(null);
   const [toDelete, setToDelete] = useState<Service | null>(null);
 
-  const { data: projects = [] } = useProjects();
   const { data: services = [], isLoading } = useServices(
     "app",
-    projectId === "all" ? undefined : projectId,
+    activeOrg?.id,
     search.trim() || undefined,
   );
   const action = useServiceAction();
@@ -81,7 +70,7 @@ export function WorkloadsView() {
     if (!toDelete) return;
     try {
       await del.mutateAsync(toDelete.id);
-      toast.success("Deleted workload.");
+      toast.success("Deleted project.");
       if (selected?.id === toDelete.id) setSelected(null);
       setToDelete(null);
     } catch (err) {
@@ -92,19 +81,12 @@ export function WorkloadsView() {
   return (
     <FadeIn className="flex flex-col gap-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-lg font-semibold tracking-tight">Workloads</h1>
-        <Button size="sm" asChild={projects.length > 0} disabled={projects.length === 0}>
-          {projects.length > 0 ? (
-            <Link href={href("/workloads/new")}>
-              <HugeiconsIcon icon={Add01Icon} data-icon="inline-start" className="size-4" strokeWidth={1.75} />
-              New
-            </Link>
-          ) : (
-            <>
-              <HugeiconsIcon icon={Add01Icon} data-icon="inline-start" className="size-4" strokeWidth={1.75} />
-              New
-            </>
-          )}
+        <h1 className="text-lg font-semibold tracking-tight">Projects</h1>
+        <Button size="sm" asChild>
+          <Link href={href("/projects/new")}>
+            <HugeiconsIcon icon={Add01Icon} data-icon="inline-start" className="size-4" strokeWidth={1.75} />
+            New project
+          </Link>
         </Button>
       </div>
 
@@ -116,27 +98,12 @@ export function WorkloadsView() {
             strokeWidth={1.75}
           />
           <Input
-            placeholder="Search"
+            placeholder="Search projects"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             className="h-8 pl-8 text-xs"
           />
         </div>
-        <Select value={projectId} onValueChange={setProjectId}>
-          <SelectTrigger className="h-8 w-[180px] text-xs">
-            <SelectValue placeholder="All projects" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectGroup>
-              <SelectItem value="all">All projects</SelectItem>
-              {projects.map((p) => (
-                <SelectItem key={p.id} value={p.id}>
-                  {p.name}
-                </SelectItem>
-              ))}
-            </SelectGroup>
-          </SelectContent>
-        </Select>
       </div>
 
       {isLoading ? (
@@ -148,13 +115,11 @@ export function WorkloadsView() {
       ) : services.length === 0 ? (
         <EmptyState
           icon={Layers01Icon}
-          title="No workloads"
+          title="No projects"
           action={
-            projects.length > 0 ? (
-              <Button size="sm" variant="outline" asChild>
-                <Link href={href("/workloads/new")}>New workload</Link>
-              </Button>
-            ) : undefined
+            <Button size="sm" variant="outline" asChild>
+              <Link href={href("/projects/new")}>New project</Link>
+            </Button>
           }
         />
       ) : (
@@ -175,7 +140,7 @@ export function WorkloadsView() {
                 <TableRow
                   key={sv.id}
                   className="cursor-pointer"
-                  onClick={() => router.push(href(`/workloads/${sv.id}`))}
+                  onClick={() => router.push(href(`/projects/${sv.id}`))}
                 >
                   <TableCell className="py-2.5 text-sm font-medium">{sv.name}</TableCell>
                   <TableCell className="py-2.5 font-mono text-xs text-muted-foreground">
@@ -200,7 +165,7 @@ export function WorkloadsView() {
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end">
                         <DropdownMenuGroup>
-                          <DropdownMenuItem onSelect={() => router.push(href(`/workloads/${sv.id}`))}>
+                          <DropdownMenuItem onSelect={() => router.push(href(`/projects/${sv.id}`))}>
                             Open page
                           </DropdownMenuItem>
                           <DropdownMenuItem onSelect={() => setSelected(sv)}>Inspect</DropdownMenuItem>
@@ -244,12 +209,12 @@ export function WorkloadsView() {
         </div>
       )}
 
-      <CreateWorkloadDialog open={createOpen} onOpenChange={setCreateOpen} projects={projects} />
+      <CreateWorkloadDialog open={createOpen} onOpenChange={setCreateOpen} />
       <WorkloadDetail service={selected} onClose={() => setSelected(null)} />
       <ConfirmDialog
         open={Boolean(toDelete)}
         onOpenChange={(o) => !o && setToDelete(null)}
-        title="Delete workload"
+        title="Delete project"
         description={toDelete ? `${toDelete.name} (${toDelete.code})` : ""}
         confirmLabel="Delete"
         destructive

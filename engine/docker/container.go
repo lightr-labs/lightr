@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -22,6 +23,102 @@ import (
 	"engine/jobs"
 )
 
+// DBMinimalCaps grants official database entrypoints the minimal POSIX capabilities
+// needed to initialize data directories (chown/chmod) and drop privileges cleanly,
+// while keeping NET_RAW, SYS_ADMIN, SYS_PTRACE, and all other capabilities dropped.
+var DBMinimalCaps = []string{"CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID"}
+
+// ExternalDBPortMin/Max define the managed host TCP port pool for optional DB external access.
+const (
+	ExternalDBPortMin = 20000
+	ExternalDBPortMax = 29999
+)
+
+// SystemReservedPorts cannot be assigned to database external TCP bindings.
+var SystemReservedPorts = map[int]string{
+	22:   "SSH",
+	80:   "HTTP / Caddy",
+	443:  "HTTPS / Caddy",
+	2019: "Caddy Admin API",
+	9090: "lightr Engine API",
+}
+
+// IsHostPortFree verifies a TCP port is currently unbound on the host.
+func IsHostPortFree(port int) bool {
+	if port < 1 || port > 65535 {
+		return false
+	}
+	ln, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
+	if err != nil {
+		return false
+	}
+	_ = ln.Close()
+	return true
+}
+
+// ValidateExternalDBPort checks range, reserved system ports, allocated DB ports, and live OS listeners.
+func ValidateExternalDBPort(port int, usedPorts map[int]string, selfID string) error {
+	if port < 1024 || port > 65535 {
+		return fmt.Errorf("external_port must be between 1024 and 65535")
+	}
+	if reason, reserved := SystemReservedPorts[port]; reserved {
+		return fmt.Errorf("port %d is reserved by %s", port, reason)
+	}
+	if ownerID, taken := usedPorts[port]; taken && ownerID != selfID {
+		return fmt.Errorf("port %d is already allocated to another database service", port)
+	}
+	if !IsHostPortFree(port) {
+		if ownerID, ok := usedPorts[port]; ok && ownerID == selfID {
+			return nil
+		}
+		return fmt.Errorf("port %d is already in use on this host", port)
+	}
+	return nil
+}
+
+// AllocateExternalDBPort selects the first free port inside 20000-29999 not in usedPorts and free on the host.
+func AllocateExternalDBPort(usedPorts map[int]string, checkHost func(int) bool) (int, error) {
+	if checkHost == nil {
+		checkHost = IsHostPortFree
+	}
+	for p := ExternalDBPortMin; p <= ExternalDBPortMax; p++ {
+		if _, reserved := SystemReservedPorts[p]; reserved {
+			continue
+		}
+		if _, taken := usedPorts[p]; taken {
+			continue
+		}
+		if checkHost(p) {
+			return p, nil
+		}
+	}
+	return 0, fmt.Errorf("no free ports available in managed range %d-%d", ExternalDBPortMin, ExternalDBPortMax)
+}
+
+// MapContainerState translates Docker inspect state fields into honest lightr service states.
+func MapContainerState(running, restarting, oomKilled bool, dockerStatus string, restartCount, exitCode int) (state, detail string) {
+	st := strings.ToLower(strings.TrimSpace(dockerStatus))
+	if restarting || st == "restarting" {
+		if exitCode != 0 {
+			return "restarting", fmt.Sprintf("restarting (exit=%d, restarts=%d)", exitCode, restartCount)
+		}
+		return "restarting", fmt.Sprintf("restarting (restarts=%d)", restartCount)
+	}
+	if oomKilled {
+		return "crashloop", "killed by OOM"
+	}
+	if running || st == "running" {
+		return "running", ""
+	}
+	if exitCode != 0 {
+		if restartCount >= 3 {
+			return "crashloop", fmt.Sprintf("crash loop (exit=%d, restarts=%d)", exitCode, restartCount)
+		}
+		return "failed", fmt.Sprintf("exited with code %d", exitCode)
+	}
+	return "stopped", ""
+}
+
 // Spec describes a hardened container launched by lightr.
 type Spec struct {
 	Name          string
@@ -32,6 +129,7 @@ type Spec struct {
 	Env           []string
 	Cmd           []string
 	Binds         []string
+	CapAdd        []string
 	Labels        map[string]string
 	InternalPort  int
 	HostPort      int
@@ -186,6 +284,7 @@ func (c *Client) CreateAndStart(ctx context.Context, spec Spec) (string, error) 
 		Binds: spec.Binds, PortBindings: bindings, AutoRemove: spec.AutoRemove,
 		ShmSize:       int64(spec.ShmSizeMB) * 1024 * 1024,
 		CapDrop:       []string{"ALL"},
+		CapAdd:        spec.CapAdd,
 		SecurityOpt:   []string{"no-new-privileges:true"},
 		LogConfig:     container.LogConfig{Type: "json-file", Config: map[string]string{"max-size": "10m", "max-file": "3"}},
 		RestartPolicy: container.RestartPolicy{Name: rp},
@@ -209,7 +308,9 @@ func (c *Client) CreateAndStart(ctx context.Context, spec Spec) (string, error) 
 	}
 	for _, extra := range spec.ExtraNetworks {
 		if extra != "" && extra != spec.Network {
-			_, _ = c.cli.NetworkConnect(ctx, extra, client.NetworkConnectOptions{Container: created.ID})
+			if err := c.EnsureNetwork(ctx, extra); err == nil {
+				_, _ = c.cli.NetworkConnect(ctx, extra, client.NetworkConnectOptions{Container: created.ID})
+			}
 		}
 	}
 	return created.ID, nil

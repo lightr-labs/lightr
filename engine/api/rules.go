@@ -198,9 +198,7 @@ func (s *Server) revealRule(w http.ResponseWriter, r *http.Request) {
 	if rec.DomainID != "" {
 		if dom, err := s.d.DB.GetDomain(r.Context(), rec.DomainID); err == nil {
 			if sv, err := s.d.DB.GetService(r.Context(), dom.ServiceID); err == nil {
-				if pr, err := s.d.DB.GetProject(r.Context(), sv.ProjectID); err == nil {
-					orgID = pr.OrgID
-				}
+				orgID = sv.OrgID
 			}
 		}
 	}

@@ -9,9 +9,37 @@ import (
 	"github.com/moby/moby/client"
 )
 
-// ProjectNetwork returns the canonical isolated bridge network name for a project.
-func ProjectNetwork(projectID string) string {
-	return "lightr_net_" + projectID
+// EdgeNetwork is the shared reverse-proxy bridge network used exclusively by HTTP-routed workloads.
+// Databases are never attached to this network.
+const EdgeNetwork = "lightr-edge"
+
+// OrgNetwork returns the canonical isolated bridge network name for an organization.
+// Every organization gets one dedicated private bridge network shared across its Projects (apps)
+// and Databases, strictly isolated from all other organizations.
+func OrgNetwork(orgID string) string {
+	return "lightr_net_" + orgID
+}
+
+// ServiceExtraNetworks enforces strict network isolation: HTTP workloads join lightr-edge,
+// while databases remain strictly isolated inside their project bridge network.
+func ServiceExtraNetworks(kind string, requested []string) []string {
+	out := make([]string, 0, len(requested)+1)
+	seen := map[string]bool{}
+	for _, n := range requested {
+		t := strings.TrimSpace(n)
+		if t == "" || seen[t] {
+			continue
+		}
+		if kind == "database" && t == EdgeNetwork {
+			continue
+		}
+		seen[t] = true
+		out = append(out, t)
+	}
+	if kind == "app" && !seen[EdgeNetwork] {
+		out = append(out, EdgeNetwork)
+	}
+	return out
 }
 
 // EnsureNetwork creates the isolated bridge network if absent.

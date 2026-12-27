@@ -25,39 +25,31 @@ import (
 
 func (s *Server) listServices(w http.ResponseWriter, r *http.Request) {
 	p, _ := currentPrincipal(r.Context())
-	projID := r.URL.Query().Get("project_id")
-	if projID != "" {
-		if _, ok := s.requireProjectAccess(w, r, projID, "viewer"); !ok {
+	orgID := strings.TrimSpace(r.URL.Query().Get("org_id"))
+	if orgID != "" {
+		if !s.hasOrgAccess(r.Context(), p, orgID, "viewer") {
+			writeErr(w, http.StatusForbidden, "access denied for organization")
 			return
 		}
+	} else if p.orgID != "" {
+		orgID = p.orgID
 	}
-	list, err := s.d.DB.ListServices(r.Context(), projID, r.URL.Query().Get("kind"))
+	list, err := s.d.DB.ListServices(r.Context(), orgID, r.URL.Query().Get("kind"))
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	// Filter cross-org services out when caller is user/org-scoped.
-	if projID == "" && (p.userID != "" || p.orgID != "") {
+	// Filter cross-org services out when caller is user-scoped without explicit org_id.
+	if orgID == "" && p.userID != "" {
 		allowed := map[string]bool{}
-		if p.userID != "" {
-			if orgs, err := s.d.DB.ListUserOrgs(r.Context(), p.userID); err == nil {
-				for _, o := range orgs {
-					allowed[o.ID] = true
-				}
-			}
-		} else if p.orgID != "" {
-			allowed[p.orgID] = true
-		}
-		projOrg := map[string]string{}
-		if projs, err := s.d.DB.ListProjects(r.Context()); err == nil {
-			for _, pr := range projs {
-				projOrg[pr.ID] = pr.OrgID
+		if orgs, err := s.d.DB.ListUserOrgs(r.Context(), p.userID); err == nil {
+			for _, o := range orgs {
+				allowed[o.ID] = true
 			}
 		}
 		out := make([]core.Service, 0, len(list))
 		for _, sv := range list {
-			oid := projOrg[sv.ProjectID]
-			if oid == "" || allowed[oid] {
+			if sv.OrgID == "" || allowed[sv.OrgID] {
 				out = append(out, sv)
 			}
 		}
@@ -269,6 +261,7 @@ func (s *Server) assignMagicDomain(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) createService(w http.ResponseWriter, r *http.Request) {
+	p, _ := currentPrincipal(r.Context())
 	var req struct {
 		core.Service
 		SpecJSON    string `json:"spec_json"`
@@ -282,12 +275,26 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) {
 	if req.SpecJSON != "" {
 		sv.SpecJSON = req.SpecJSON
 	}
-	if sv.ProjectID == "" {
-		writeErr(w, http.StatusBadRequest, "project_id is required")
+	sv.OrgID = strings.TrimSpace(sv.OrgID)
+	if sv.OrgID == "" {
+		sv.OrgID = p.orgID
+	}
+	if sv.OrgID == "" && p.userID != "" {
+		if orgs, err := s.d.DB.ListUserOrgs(r.Context(), p.userID); err == nil && len(orgs) > 0 {
+			sv.OrgID = orgs[0].ID
+		}
+	}
+	if sv.OrgID == "" {
+		if orgs, err := s.d.DB.ListOrgs(r.Context()); err == nil && len(orgs) > 0 {
+			sv.OrgID = orgs[0].ID
+		}
+	}
+	if sv.OrgID == "" {
+		writeErr(w, http.StatusBadRequest, "org_id is required")
 		return
 	}
-	proj, ok := s.requireProjectAccess(w, r, sv.ProjectID, "developer")
-	if !ok {
+	if !s.hasOrgAccess(r.Context(), p, sv.OrgID, "developer") {
+		writeErr(w, http.StatusForbidden, "access denied for organization")
 		return
 	}
 	if sv.ProviderID != "" {
@@ -295,7 +302,7 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		if proj.OrgID != "" && prov.OrgID != "" && prov.OrgID != proj.OrgID {
+		if sv.OrgID != "" && prov.OrgID != "" && prov.OrgID != sv.OrgID {
 			writeErr(w, http.StatusForbidden, "provider belongs to a different organization")
 			return
 		}
@@ -305,7 +312,7 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		if proj.OrgID != "" && reg.OrgID != "" && reg.OrgID != proj.OrgID {
+		if sv.OrgID != "" && reg.OrgID != "" && reg.OrgID != sv.OrgID {
 			writeErr(w, http.StatusForbidden, "registry provider belongs to a different organization")
 			return
 		}
@@ -389,8 +396,8 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) {
 			sv.State = "deploying"
 		}
 	}
-	if proj.OrgID != "" && s.bus != nil {
-		s.bus.Publish(BusEvent{OrgID: proj.OrgID, Type: "service.state", Resource: "services", ResourceID: sv.ID, Status: sv.State, Message: "service created: " + sv.Name})
+	if sv.OrgID != "" && s.bus != nil {
+		s.bus.Publish(BusEvent{OrgID: sv.OrgID, Type: "service.state", Resource: "services", ResourceID: sv.ID, Status: sv.State, Message: "service created: " + sv.Name})
 	}
 	var dom *core.Domain
 	if req.MagicDomain {
@@ -428,13 +435,22 @@ func (s *Server) getService(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, _ := currentPrincipal(r.Context())
-	if proj, err := s.d.DB.GetProject(r.Context(), sv.ProjectID); err == nil && proj.OrgID != "" {
-		if !s.hasOrgAccess(r.Context(), p, proj.OrgID, "viewer") {
+	if sv.OrgID != "" {
+		if !s.hasOrgAccess(r.Context(), p, sv.OrgID, "viewer") {
 			writeErr(w, http.StatusForbidden, "access denied for service organization")
 			return
 		}
 	}
-	writeJSON(w, http.StatusOK, toServiceDTO(*sv))
+	dto := toServiceDTO(*sv)
+	if sv.Kind == "database" {
+		canReveal := roleRank(p.role) >= roleRank("admin")
+		if sv.OrgID != "" {
+			canReveal = s.hasOrgAccess(r.Context(), p, sv.OrgID, "admin")
+		}
+		conn, _, _ := s.buildDBConnection(r.Context(), sv, canReveal)
+		dto.Connection = conn
+	}
+	writeJSON(w, http.StatusOK, dto)
 }
 
 func (s *Server) updateServiceAccess(w http.ResponseWriter, r *http.Request) {
@@ -455,17 +471,42 @@ func (s *Server) updateServiceAccess(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid json")
 		return
 	}
-	if req.ExposeExternal && (req.ExternalPort < 1024 || req.ExternalPort > 65535) {
-		writeErr(w, http.StatusBadRequest, "external_port must be between 1024 and 65535 when exposed")
-		return
-	}
 	var dsp core.DBSpec
 	_ = json.Unmarshal([]byte(sv.SpecJSON), &dsp)
-	dsp.ExposeExternal = req.ExposeExternal
+
 	if req.ExposeExternal {
-		dsp.ExternalPort = req.ExternalPort
+		used := map[int]string{}
+		if allSvcs, err := s.d.DB.ListServices(r.Context(), "", "database"); err == nil {
+			for _, other := range allSvcs {
+				var oSpec core.DBSpec
+				if json.Unmarshal([]byte(other.SpecJSON), &oSpec) == nil && oSpec.ExposeExternal && oSpec.ExternalPort > 0 {
+					used[oSpec.ExternalPort] = other.ID
+				}
+			}
+		}
+		chosenPort := req.ExternalPort
+		if chosenPort == 0 {
+			if dsp.ExposeExternal && dsp.ExternalPort > 0 {
+				chosenPort = dsp.ExternalPort
+			} else {
+				allocated, err := docker.AllocateExternalDBPort(used, nil)
+				if err != nil {
+					writeErr(w, http.StatusConflict, err.Error())
+					return
+				}
+				chosenPort = allocated
+			}
+		} else {
+			if err := docker.ValidateExternalDBPort(chosenPort, used, sv.ID); err != nil {
+				writeErr(w, http.StatusConflict, err.Error())
+				return
+			}
+		}
+		dsp.ExposeExternal = true
+		dsp.ExternalPort = chosenPort
 		dsp.TLSEnabled = req.TLSEnabled
 	} else {
+		dsp.ExposeExternal = false
 		dsp.ExternalPort = 0
 		dsp.TLSEnabled = false
 	}
@@ -480,10 +521,11 @@ func (s *Server) updateServiceAccess(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"service_id":      sv.ID,
-		"expose_external": dsp.ExposeExternal,
-		"external_port":   dsp.ExternalPort,
-		"tls_enabled":     dsp.TLSEnabled,
+		"service_id":       sv.ID,
+		"expose_external":  dsp.ExposeExternal,
+		"external_port":    dsp.ExternalPort,
+		"tls_enabled":      dsp.TLSEnabled,
+		"restart_required": sv.ContainerID != "",
 	})
 }
 
@@ -508,8 +550,8 @@ func (s *Server) deleteService(w http.ResponseWriter, r *http.Request) {
 		if s.d.Caddy != nil {
 			_ = s.d.Caddy.Sync(r.Context())
 		}
-		if proj, pErr := s.d.DB.GetProject(r.Context(), sv.ProjectID); pErr == nil && proj.OrgID != "" && s.bus != nil {
-			s.bus.Publish(BusEvent{OrgID: proj.OrgID, Type: "service.state", Resource: "services", ResourceID: id, Status: "deleted", Message: "service deleted: " + sv.Name})
+		if sv.OrgID != "" && s.bus != nil {
+			s.bus.Publish(BusEvent{OrgID: sv.OrgID, Type: "service.state", Resource: "services", ResourceID: id, Status: "deleted", Message: "service deleted: " + sv.Name})
 		}
 	}
 	delResp(w, err)
@@ -667,10 +709,7 @@ func (s *Server) launchDeployOpt(ctx context.Context, sv *core.Service, opt depl
 				s.d.Notify.Emit(ev, "Deploy "+sv.Name, "image="+job.ImageTag, nil)
 			}
 		}()
-		proj, err := s.d.DB.GetProject(jCtx, sv.ProjectID)
-		if err != nil {
-			return 1, err
-		}
+		orgNet := docker.OrgNetwork(sv.OrgID)
 		var sp core.AppSpec
 		_ = json.Unmarshal([]byte(sv.SpecJSON), &sp)
 		envMap, buildMap, err := s.resolveEnvs(jCtx, sv.ID)
@@ -701,7 +740,7 @@ func (s *Server) launchDeployOpt(ctx context.Context, sv *core.Service, opt depl
 				}
 				volPath := docker.DBVolumePath(sv.Engine, ver)
 				if s.d.Config != nil && volPath != "" {
-					hostVol := filepath.Join(s.d.Config.VolumesDir(), proj.ID, sv.ID)
+					hostVol := filepath.Join(s.d.Config.VolumesDir(), sv.OrgID, sv.ID)
 					if mkErr := os.MkdirAll(hostVol, 0o700); mkErr != nil {
 						emit("stderr", "volume dir failed: "+mkErr.Error())
 						return 1, mkErr
@@ -727,7 +766,7 @@ func (s *Server) launchDeployOpt(ctx context.Context, sv *core.Service, opt depl
 				}
 			}
 			if dsp.ExposeExternal && dsp.TLSEnabled && s.d.Config != nil {
-				tlsDir := filepath.Join(s.d.Config.VolumesDir(), proj.ID, sv.ID, "tls")
+				tlsDir := filepath.Join(s.d.Config.VolumesDir(), sv.OrgID, sv.ID, "tls")
 				if _, _, err := docker.EnsureDBTLS(tlsDir, sv.Name); err != nil {
 					emit("stderr", "tls cert gen failed: "+err.Error())
 					return 1, err
@@ -803,6 +842,11 @@ func (s *Server) launchDeployOpt(ctx context.Context, sv *core.Service, opt depl
 				eng := sv.Engine
 				if eng == "auto" {
 					eng = det.Engine
+					reason := strings.Join(det.Reasons, ", ")
+					if reason == "" {
+						reason = "default rule"
+					}
+					emit("stdout", fmt.Sprintf("[stage:detect] auto-selected builder=%s (%s)", eng, reason))
 				}
 				bldr, err := build.Lookup(eng)
 				if err != nil {
@@ -857,7 +901,7 @@ func (s *Server) launchDeployOpt(ctx context.Context, sv *core.Service, opt depl
 		if dbVolBind != "" {
 			binds = append(binds, dbVolBind)
 		}
-		labels := map[string]string{"lightr.project_id": proj.ID, "lightr.service_id": sv.ID}
+		labels := map[string]string{"lightr.org_id": sv.OrgID, "lightr.service_id": sv.ID}
 		for k, v := range sp.Labels {
 			labels[k] = v
 		}
@@ -876,14 +920,27 @@ func (s *Server) launchDeployOpt(ctx context.Context, sv *core.Service, opt depl
 		if rp == "" {
 			rp = "unless-stopped"
 		}
+		var capAdd []string
+		var hostPort int
+		var bindPublic bool
+		if sv.Kind == "database" {
+			capAdd = docker.DBMinimalCaps
+			var dsp core.DBSpec
+			if json.Unmarshal([]byte(sv.SpecJSON), &dsp) == nil && dsp.ExposeExternal && dsp.ExternalPort > 0 {
+				hostPort = dsp.ExternalPort
+				bindPublic = true
+			}
+		}
+		extraNets := docker.ServiceExtraNetworks(sv.Kind, sp.ExtraNetworks)
 		newReps := make([]core.Replica, 0, replicas)
 		for i := range replicas {
 			sfx, _ := crypto.NewID()
 			// Zero-downtime cutover: boot and healthcheck WITHOUT the live internal alias first.
 			cid, err := s.d.Docker.CreateAndStart(jCtx, docker.Spec{
 				Name: fmt.Sprintf("lightr_svc_%s_%d_%s", sv.ID[:6], i, sfx[:4]), Image: img,
-				Network: proj.Network, ExtraNetworks: sp.ExtraNetworks, Alias: "",
-				Env: envList, Cmd: customCmd, Binds: binds, InternalPort: sv.Port,
+				Network: orgNet, ExtraNetworks: extraNets, Alias: "",
+				Env: envList, Cmd: customCmd, Binds: binds, CapAdd: capAdd,
+				InternalPort: sv.Port, HostPort: hostPort, BindPublic: bindPublic,
 				MemoryMB: sp.MemoryMB, CPULimit: sp.CPULimit, PIDsLimit: sp.PIDsLimit, ShmSizeMB: sp.ShmSizeMB,
 				RestartPolicy: rp, Healthcheck: dbHealth, Labels: labels,
 			})
@@ -902,7 +959,7 @@ func (s *Server) launchDeployOpt(ctx context.Context, sv *core.Service, opt depl
 					return 1, fmt.Errorf("pre_deploy_cmd failed (exit=%d): %v", code, err)
 				}
 			}
-			cip, exposed, err := s.d.Docker.BridgeIP(jCtx, cid, proj.Network)
+			cip, exposed, err := s.d.Docker.BridgeIP(jCtx, cid, orgNet)
 			if err != nil || cip == "" {
 				_ = s.d.Docker.Remove(context.Background(), cid)
 				for _, r := range newReps {
@@ -930,7 +987,7 @@ func (s *Server) launchDeployOpt(ctx context.Context, sv *core.Service, opt depl
 		sv.ReplicasJSON = core.MarshalReplicas(newReps)
 		// Atomically cut over permanent internal DNS alias after healthcheck passes.
 		if sv.Code != "" {
-			if err := s.d.Docker.SwapAlias(jCtx, proj.Network, oldCID, newReps[0].ID, sv.Code); err != nil {
+			if err := s.d.Docker.SwapAlias(jCtx, orgNet, oldCID, newReps[0].ID, sv.Code); err != nil {
 				emit("stderr", "alias swap warning: "+err.Error())
 			}
 		}
@@ -1029,8 +1086,8 @@ func (s *Server) serviceLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, _ := currentPrincipal(r.Context())
-	if proj, err := s.d.DB.GetProject(r.Context(), sv.ProjectID); err == nil && proj.OrgID != "" {
-		if !s.hasOrgAccess(r.Context(), p, proj.OrgID, "viewer") {
+	if sv.OrgID != "" {
+		if !s.hasOrgAccess(r.Context(), p, sv.OrgID, "viewer") {
 			writeErr(w, http.StatusForbidden, "access denied for service organization")
 			return
 		}
@@ -1269,18 +1326,8 @@ func (s *Server) serviceQuery(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "query exceeds 32 KiB limit")
 		return
 	}
-	var dsp core.DBSpec
-	_ = json.Unmarshal([]byte(sv.SpecJSON), &dsp)
-	pw := dsp.PasswordPlain
-	if dsp.Encrypted && dsp.PasswordEnc != "" && s.d.Cipher != nil {
-		var err error
-		pw, err = s.d.Cipher.Decrypt(dsp.PasswordEnc, crypto.AAD("services", "spec_json", sv.ID))
-		if err != nil {
-			writeErr(w, http.StatusInternalServerError, "decrypt credentials failed")
-			return
-		}
-	}
-	cmd, env, format, err := docker.DBQueryCmd(sv.Engine, dsp.Username, dsp.DBName, pw, q)
+	conn, _, _ := s.buildDBConnection(r.Context(), sv, true)
+	cmd, env, format, err := docker.DBQueryCmd(sv.Engine, conn.Username, conn.Database, conn.Password, q)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -1295,8 +1342,8 @@ func (s *Server) serviceQuery(w http.ResponseWriter, r *http.Request) {
 	stdout, stderr, exitCode, bufTrunc, execErr := s.d.Docker.ExecOutput(ctx, sv.ContainerID, cmd, env, 1<<20)
 	durMs := time.Since(start).Milliseconds()
 
-	if proj, pErr := s.d.DB.GetProject(r.Context(), sv.ProjectID); pErr == nil && proj != nil {
-		s.writeRevealAudit(r.Context(), r, proj.OrgID, "service.query", sv.ID)
+	if sv.OrgID != "" {
+		s.writeRevealAudit(r.Context(), r, sv.OrgID, "service.query", sv.ID)
 	}
 
 	if execErr != nil {

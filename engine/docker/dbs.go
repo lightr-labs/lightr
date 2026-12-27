@@ -28,68 +28,79 @@ type DBEngine struct {
 	DefaultVer        string   `json:"default_version"`
 	SupportedVersions []string `json:"supported_versions"`
 	DefaultPort       int      `json:"default_port"`
+	NativePort        int      `json:"native_port,omitempty"`
+	HTTPPort          int      `json:"http_port,omitempty"`
+	DefaultUser       string   `json:"default_user,omitempty"`
+	DefaultDB         string   `json:"default_db,omitempty"`
+	URIScheme         string   `json:"uri_scheme,omitempty"`
 	VolumePath        string   `json:"volume_path"`
 	Healthcheck       []string `json:"healthcheck"`
 	TLSEnv            bool     `json:"tls_env"`
 	CLIBin            string   `json:"cli_bin"`
+	DumpBin           string   `json:"dump_bin,omitempty"`
 }
 
 var dbEngines = map[string]DBEngine{
 	"postgres": {
 		Name: "postgres", Image: "postgres", DefaultVer: "19",
 		SupportedVersions: []string{"19", "18", "17", "16", "15"},
-		DefaultPort: 5432,
+		DefaultPort: 5432, NativePort: 5432,
+		DefaultUser: "postgres", DefaultDB: "postgres", URIScheme: "postgresql",
 		VolumePath: "/var/lib/postgresql", Healthcheck: []string{"CMD-SHELL", "pg_isready"},
-		TLSEnv: true, CLIBin: "psql",
+		TLSEnv: true, CLIBin: "psql", DumpBin: "pg_dump",
 	},
 	"pgvector": {
 		Name: "pgvector", Image: "pgvector/pgvector", DefaultVer: "pg19",
 		SupportedVersions: []string{"pg19", "pg18", "pg17", "pg16", "pg15"},
-		DefaultPort: 5432,
+		DefaultPort: 5432, NativePort: 5432,
+		DefaultUser: "postgres", DefaultDB: "postgres", URIScheme: "postgresql",
 		VolumePath: "/var/lib/postgresql", Healthcheck: []string{"CMD-SHELL", "pg_isready"},
-		TLSEnv: true, CLIBin: "psql",
+		TLSEnv: true, CLIBin: "psql", DumpBin: "pg_dump",
 	},
 	"mysql": {
 		Name: "mysql", Image: "mysql", DefaultVer: "9.7",
 		SupportedVersions: []string{"9.7", "8.4"},
-		DefaultPort: 3306,
+		DefaultPort: 3306, NativePort: 3306,
+		DefaultUser: "root", URIScheme: "mysql",
 		VolumePath: "/var/lib/mysql", Healthcheck: []string{"CMD", "mysqladmin", "ping", "-h", "localhost"},
-		TLSEnv: true, CLIBin: "mysql",
+		TLSEnv: true, CLIBin: "mysql", DumpBin: "mysqldump",
 	},
 	"mariadb": {
 		Name: "mariadb", Image: "mariadb", DefaultVer: "12.3",
 		SupportedVersions: []string{"12.3", "11.8", "11.4", "10.11"},
-		DefaultPort: 3306,
+		DefaultPort: 3306, NativePort: 3306,
+		DefaultUser: "root", URIScheme: "mysql",
 		VolumePath: "/var/lib/mysql", Healthcheck: []string{"CMD", "healthcheck.sh", "--connect", "--innodb_initialized"},
-		TLSEnv: true, CLIBin: "mariadb",
+		TLSEnv: true, CLIBin: "mariadb", DumpBin: "mariadb-dump",
 	},
 	"redis": {
 		Name: "redis", Image: "redis", DefaultVer: "8",
 		SupportedVersions: []string{"8.12", "8", "7.4"},
-		DefaultPort: 6379,
+		DefaultPort: 6379, NativePort: 6379, URIScheme: "redis",
 		VolumePath: "/data", Healthcheck: []string{"CMD", "redis-cli", "ping"},
-		TLSEnv: true, CLIBin: "redis-cli",
+		TLSEnv: true, CLIBin: "redis-cli", DumpBin: "redis-cli",
 	},
 	"valkey": {
 		Name: "valkey", Image: "valkey/valkey", DefaultVer: "9.2",
 		SupportedVersions: []string{"9.2", "9.1", "9.0", "8.1"},
-		DefaultPort: 6379,
+		DefaultPort: 6379, NativePort: 6379, URIScheme: "redis",
 		VolumePath: "/data", Healthcheck: []string{"CMD", "valkey-cli", "ping"},
-		TLSEnv: true, CLIBin: "valkey-cli",
+		TLSEnv: true, CLIBin: "valkey-cli", DumpBin: "valkey-cli",
 	},
 	"mongo": {
 		Name: "mongo", Image: "mongo", DefaultVer: "9.0",
 		SupportedVersions: []string{"9.0", "8.3", "8.0", "7.0"},
-		DefaultPort: 27017,
+		DefaultPort: 27017, NativePort: 27017, URIScheme: "mongodb",
 		VolumePath: "/data/db", Healthcheck: []string{"CMD", "mongosh", "--eval", "db.adminCommand('ping')"},
-		TLSEnv: true, CLIBin: "mongosh",
+		TLSEnv: true, CLIBin: "mongosh", DumpBin: "mongodump",
 	},
 	"clickhouse": {
 		Name: "clickhouse", Image: "clickhouse/clickhouse-server", DefaultVer: "26",
 		SupportedVersions: []string{"26", "25"},
-		DefaultPort: 8123,
+		DefaultPort: 8123, NativePort: 9000, HTTPPort: 8123,
+		DefaultUser: "default", DefaultDB: "default", URIScheme: "clickhouse",
 		VolumePath: "/var/lib/clickhouse", Healthcheck: []string{"CMD", "wget", "--spider", "-q", "http://127.0.0.1:8123/ping"},
-		TLSEnv: true, CLIBin: "clickhouse-client",
+		TLSEnv: true, CLIBin: "clickhouse-client", DumpBin: "clickhouse-client",
 	},
 }
 
@@ -226,14 +237,61 @@ func DBInitEnv(engine, user, dbName, password string) []string {
 	}
 }
 
+// ExtractDBCredsFromEnv parses container environment entries (KEY=VALUE) to recover
+// database username, password, and database name for containers created before credential persistence.
+func ExtractDBCredsFromEnv(engine string, env []string) (user, password, dbName string) {
+	kv := make(map[string]string, len(env))
+	for _, entry := range env {
+		idx := strings.IndexByte(entry, '=')
+		if idx <= 0 {
+			continue
+		}
+		kv[entry[:idx]] = entry[idx+1:]
+	}
+	first := func(keys ...string) string {
+		for _, k := range keys {
+			if v := strings.TrimSpace(kv[k]); v != "" {
+				return v
+			}
+		}
+		return ""
+	}
+	switch strings.ToLower(strings.TrimSpace(engine)) {
+	case "postgres", "pgvector":
+		return first("POSTGRES_USER"), first("POSTGRES_PASSWORD"), first("POSTGRES_DB")
+	case "mysql":
+		u := first("MYSQL_USER")
+		pw := first("MYSQL_PASSWORD", "MYSQL_ROOT_PASSWORD")
+		if u == "" && first("MYSQL_ROOT_PASSWORD") != "" {
+			u = "root"
+		}
+		return u, pw, first("MYSQL_DATABASE")
+	case "mariadb":
+		u := first("MARIADB_USER", "MYSQL_USER")
+		pw := first("MARIADB_PASSWORD", "MYSQL_PASSWORD", "MARIADB_ROOT_PASSWORD", "MYSQL_ROOT_PASSWORD")
+		if u == "" && first("MARIADB_ROOT_PASSWORD", "MYSQL_ROOT_PASSWORD") != "" {
+			u = "root"
+		}
+		return u, pw, first("MARIADB_DATABASE", "MYSQL_DATABASE")
+	case "redis", "valkey":
+		return "", first("REDIS_PASSWORD", "REDISCLI_AUTH", "VALKEY_PASSWORD"), ""
+	case "mongo":
+		return first("MONGO_INITDB_ROOT_USERNAME"), first("MONGO_INITDB_ROOT_PASSWORD"), first("MONGO_INITDB_DATABASE")
+	case "clickhouse":
+		return first("CLICKHOUSE_USER"), first("CLICKHOUSE_PASSWORD"), first("CLICKHOUSE_DB")
+	default:
+		return "", "", ""
+	}
+}
+
 // DBConnURL builds an internal database connection string using the service's permanent
 // internal DNS code (never a raw IP address) with properly encoded credentials.
 func DBConnURL(engine, user, password, internalCode string, port int, dbName string) string {
 	return DBConnURLTLS(engine, user, password, internalCode, port, dbName, false)
 }
 
-// DBConnURLTLS builds an internal database connection string reflecting actual TLS state
-// and URL-encoding userinfo and database names.
+// DBConnURLTLS builds a native database connection string with URL-encoded credentials.
+// TLS query params / schemes are appended only when tlsEnabled is true (never forced on internal URIs).
 func DBConnURLTLS(engine, user, password, internalCode string, port int, dbName string, tlsEnabled bool) string {
 	host := strings.TrimSpace(internalCode)
 	encPath := url.PathEscape(dbName)
@@ -251,11 +309,11 @@ func DBConnURLTLS(engine, user, password, internalCode string, port int, dbName 
 		if port <= 0 {
 			port = 5432
 		}
-		sslMode := "disable"
+		q := ""
 		if tlsEnabled {
-			sslMode = "require"
+			q = "?sslmode=require"
 		}
-		return fmt.Sprintf("postgres://%s%s:%d/%s?sslmode=%s", userinfo(user, password), host, port, encPath, sslMode)
+		return fmt.Sprintf("postgresql://%s%s:%d/%s%s", userinfo(user, password), host, port, encPath, q)
 	case "mysql", "mariadb":
 		if port <= 0 {
 			port = 3306
@@ -265,25 +323,13 @@ func DBConnURLTLS(engine, user, password, internalCode string, port int, dbName 
 			q = "?tls=true"
 		}
 		return fmt.Sprintf("mysql://%s%s:%d/%s%s", userinfo(user, password), host, port, encPath, q)
-	case "redis":
+	case "redis", "valkey":
 		if port <= 0 {
 			port = 6379
 		}
 		scheme := "redis"
 		if tlsEnabled {
 			scheme = "rediss"
-		}
-		if password != "" {
-			return fmt.Sprintf("%s://%s%s:%d/0", scheme, url.UserPassword("", password).String()+"@", host, port)
-		}
-		return fmt.Sprintf("%s://%s:%d/0", scheme, host, port)
-	case "valkey":
-		if port <= 0 {
-			port = 6379
-		}
-		scheme := "valkey"
-		if tlsEnabled {
-			scheme = "valkeys"
 		}
 		if password != "" {
 			return fmt.Sprintf("%s://%s%s:%d/0", scheme, url.UserPassword("", password).String()+"@", host, port)
@@ -300,16 +346,95 @@ func DBConnURLTLS(engine, user, password, internalCode string, port int, dbName 
 		return fmt.Sprintf("mongodb://%s%s:%d/%s?%s", userinfo(user, password), host, port, encPath, q)
 	case "clickhouse":
 		if port <= 0 {
-			port = 8123
+			port = 9000
 		}
-		scheme := "http"
-		if tlsEnabled {
-			scheme = "https"
-		}
-		return fmt.Sprintf("%s://%s%s:%d/%s", scheme, userinfo(user, password), host, port, encPath)
+		return fmt.Sprintf("clickhouse://%s%s:%d/%s", userinfo(user, password), host, port, encPath)
 	default:
 		return fmt.Sprintf("%s:%d", host, port)
 	}
+}
+
+// DBHTTPURL builds the HTTP endpoint URL for ClickHouse (port 8123).
+func DBHTTPURL(user, password, host string, port int, dbName string, tlsEnabled bool) string {
+	h := strings.TrimSpace(host)
+	if h == "" {
+		return ""
+	}
+	if port <= 0 {
+		port = 8123
+	}
+	scheme := "http"
+	if tlsEnabled {
+		scheme = "https"
+	}
+	ui := ""
+	if user != "" || password != "" {
+		if password == "" {
+			ui = url.User(user).String() + "@"
+		} else {
+			ui = url.UserPassword(user, password).String() + "@"
+		}
+	}
+	return fmt.Sprintf("%s://%s%s:%d/%s", scheme, ui, h, port, url.PathEscape(dbName))
+}
+
+// DBConnectionStrings holds deterministic internal and external (domain + IP) URIs.
+type DBConnectionStrings struct {
+	InternalURL       string
+	InternalHTTPURL   string
+	ExternalHost      string
+	ExternalDomain    string
+	ExternalDomainURL string
+	ExternalIP        string
+	ExternalIPURL     string
+	ExternalURL       string
+	ExternalHTTPURL   string
+}
+
+// BuildDBConnections computes internal (private org network, never forcing TLS) and
+// external (domain or IP fallback, reflecting actual TLS state) URIs for all 8 engines.
+func BuildDBConnections(engine, user, password, internalHost string, internalPort int, dbName string, tlsEnabled, exposeExternal bool, externalPort int, customDomain, publicIP string) DBConnectionStrings {
+	eng := strings.ToLower(strings.TrimSpace(engine))
+	// Internal private Docker network URIs never force TLS query parameters or schemes.
+	intURL := DBConnURLTLS(eng, user, password, internalHost, internalPort, dbName, false)
+	if eng == "clickhouse" {
+		intURL = DBConnURLTLS(eng, user, password, internalHost, 9000, dbName, false)
+	}
+	extDomain := strings.TrimSpace(customDomain)
+	extIP := strings.TrimSpace(publicIP)
+	extHost := extDomain
+	if extHost == "" {
+		extHost = extIP
+	}
+	out := DBConnectionStrings{
+		InternalURL:    intURL,
+		ExternalHost:   extHost,
+		ExternalDomain: extDomain,
+		ExternalIP:     extIP,
+	}
+	if eng == "clickhouse" {
+		out.InternalHTTPURL = DBHTTPURL(user, password, internalHost, 8123, dbName, false)
+	}
+	if exposeExternal && externalPort > 0 {
+		if out.ExternalDomain != "" {
+			out.ExternalDomainURL = DBConnURLTLS(eng, user, password, out.ExternalDomain, externalPort, dbName, tlsEnabled)
+			if eng == "clickhouse" {
+				out.ExternalHTTPURL = DBHTTPURL(user, password, out.ExternalDomain, externalPort, dbName, tlsEnabled)
+			}
+		}
+		if out.ExternalIP != "" {
+			out.ExternalIPURL = DBConnURLTLS(eng, user, password, out.ExternalIP, externalPort, dbName, tlsEnabled)
+			if eng == "clickhouse" && out.ExternalHTTPURL == "" {
+				out.ExternalHTTPURL = DBHTTPURL(user, password, out.ExternalIP, externalPort, dbName, tlsEnabled)
+			}
+		}
+		if out.ExternalDomainURL != "" {
+			out.ExternalURL = out.ExternalDomainURL
+		} else {
+			out.ExternalURL = out.ExternalIPURL
+		}
+	}
+	return out
 }
 
 // LookupDB returns the verified engine spec for any supported database engine.

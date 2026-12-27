@@ -117,12 +117,6 @@ func (s *Server) cloneService(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	srcProj, err := s.d.DB.GetProject(ctx, src.ProjectID)
-	if err != nil {
-		delResp(w, err)
-		return
-	}
-
 	newCode, err := s.d.DB.AllocateServiceCode(ctx, newName)
 	if err != nil {
 		safeErr(w, http.StatusInternalServerError, "failed to allocate service code", err)
@@ -131,7 +125,7 @@ func (s *Server) cloneService(w http.ResponseWriter, r *http.Request) {
 
 	now := core.NowUTC()
 	cloned := &core.Service{
-		ID: newID, ProjectID: src.ProjectID, NodeID: src.NodeID, ProviderID: src.ProviderID, RegistryID: src.RegistryID,
+		ID: newID, OrgID: src.OrgID, NodeID: src.NodeID, ProviderID: src.ProviderID, RegistryID: src.RegistryID,
 		Kind: src.Kind, Engine: src.Engine, Name: newName, Code: newCode, Environment: newEnv, SpecJSON: specJSON,
 		State: "stopped", ReplicasJSON: "[]", Port: 0, AutoPort: src.AutoPort, Image: src.Image,
 		CreatedAt: now, UpdatedAt: now,
@@ -141,9 +135,9 @@ func (s *Server) cloneService(w http.ResponseWriter, r *http.Request) {
 	mountsCloned := 0
 	if err := s.d.DB.WithImmediateTx(ctx, func(conn *sql.Conn) error {
 		if _, err := conn.ExecContext(ctx, `
-			INSERT INTO services (id, project_id, node_id, parent_id, provider_id, registry_id, kind, engine, name, code, environment, state, container_id, container_ip, port, auto_port, image, created_at, updated_at)
+			INSERT INTO services (id, org_id, node_id, parent_id, provider_id, registry_id, kind, engine, name, code, environment, state, container_id, container_ip, port, auto_port, image, created_at, updated_at)
 			VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, 'stopped', NULL, NULL, 0, ?, ?, ?, ?)`,
-			cloned.ID, cloned.ProjectID, cloned.NodeID, nullStr(cloned.ProviderID), nullStr(cloned.RegistryID),
+			cloned.ID, cloned.OrgID, cloned.NodeID, nullStr(cloned.ProviderID), nullStr(cloned.RegistryID),
 			cloned.Kind, cloned.Engine, cloned.Name, cloned.Code, cloned.Environment,
 			boolInt(cloned.AutoPort), nullStr(cloned.Image), now, now,
 		); err != nil {
@@ -174,9 +168,9 @@ func (s *Server) cloneService(w http.ResponseWriter, r *http.Request) {
 					vEnc, vPlain = ct, ""
 				}
 				if _, err := conn.ExecContext(ctx, `
-					INSERT INTO envs (id, org_id, project_id, service_id, environment, key, value_enc, value_plain, encrypted, build_arg, created_at, updated_at)
-					VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-					eid, nullStr(srcProj.OrgID), cloned.ProjectID, cloned.ID, newEnv, e.Key, nullStr(vEnc), nullStr(vPlain),
+					INSERT INTO envs (id, org_id, service_id, environment, key, value_enc, value_plain, encrypted, build_arg, created_at, updated_at)
+					VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+					eid, nullStr(cloned.OrgID), cloned.ID, newEnv, e.Key, nullStr(vEnc), nullStr(vPlain),
 					boolInt(e.Encrypted), boolInt(e.BuildArg), now, now,
 				); err != nil {
 					return err

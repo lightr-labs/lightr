@@ -405,7 +405,7 @@ function WorkloadDetailBody({
           <SheetDescription className="font-mono text-xs">{endpoint}</SheetDescription>
         </SheetHeader>
 
-        <Tabs defaultValue="config" className="px-4 pt-4">
+        <Tabs defaultValue="config" className="px-4 pt-3">
           <TabsList className="grid w-full grid-cols-4">
             <TabsTrigger value="config">Config</TabsTrigger>
             <TabsTrigger value="env">Env</TabsTrigger>
@@ -488,7 +488,7 @@ function WorkloadDetailBody({
                 Edit
               </Button>
               <Button size="sm" variant="ghost" asChild>
-                <Link href={href(`/workloads/${service.id}`)}>Open page</Link>
+                <Link href={href(`/projects/${service.id}`)}>Open page</Link>
               </Button>
               <Button size="sm" variant="ghost" asChild>
                 <Link href={href(`/live/logs?service=${service.id}`)}>Logs</Link>

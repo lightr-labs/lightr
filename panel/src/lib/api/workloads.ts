@@ -9,42 +9,27 @@ import type { components } from "@/lib/api/schema";
 type S = components["schemas"];
 
 export const WORKLOAD_KEYS = {
-  projects: ["projects"] as const,
-  services: (kind?: string, projectId?: string) =>
-    ["services", kind ?? "all", projectId ?? "all"] as const,
+  services: (kind?: string, orgId?: string) =>
+    ["services", kind ?? "all", orgId ?? "all"] as const,
   service: (id: string) => ["service", id] as const,
   builds: (id: string) => ["builds", id] as const,
-  envs: (serviceId?: string, projectId?: string) =>
-    ["envs", serviceId ?? "", projectId ?? ""] as const,
+  envs: (serviceId?: string, orgId?: string) =>
+    ["envs", serviceId ?? "", orgId ?? ""] as const,
   jobs: (serviceId: string) => ["jobs", serviceId] as const,
   domains: (serviceId?: string) => ["domains", serviceId ?? "all"] as const,
   rules: (domainId?: string) => ["rules", domainId ?? "global"] as const,
   previewDomain: ["preview-domain"] as const,
 };
 
-export function useProjects() {
-  return useQuery<S["ProjectDTO"][], ApiError>({
-    queryKey: WORKLOAD_KEYS.projects,
-    queryFn: async () => {
-      const { data, error, response } = await engineClient.GET("/v1/projects", {
-        params: { query: { limit: 100 } },
-      });
-      if (error || !data) throw parseApiError(response.status, error, response.headers);
-      return data.projects;
-    },
-    staleTime: 60_000,
-  });
-}
-
-export function useServices(kind?: string, projectId?: string, q?: string) {
+export function useServices(kind?: string, orgId?: string, q?: string) {
   return useQuery<S["ServiceDTO"][], ApiError>({
-    queryKey: [...WORKLOAD_KEYS.services(kind, projectId), q ?? ""],
+    queryKey: [...WORKLOAD_KEYS.services(kind, orgId), q ?? ""],
     queryFn: async () => {
       const { data, error, response } = await engineClient.GET("/v1/services", {
         params: {
           query: {
             kind: kind || undefined,
-            project_id: projectId || undefined,
+            org_id: orgId || undefined,
             q: q || undefined,
             limit: 100,
           },
@@ -78,7 +63,7 @@ export function useCreateService() {
     S["ServiceDTO"] | { service: S["ServiceDTO"]; domain?: S["DomainDTO"] },
     ApiError,
     {
-      project_id: string;
+      org_id?: string;
       kind: string;
       engine: string;
       name: string;
@@ -376,16 +361,16 @@ export function useServiceJobs(serviceId: string) {
   });
 }
 
-export function useEnvs(serviceId?: string, projectId?: string) {
+export function useEnvs(serviceId?: string, orgId?: string) {
   return useQuery<S["EnvView"][], ApiError>({
-    queryKey: WORKLOAD_KEYS.envs(serviceId, projectId),
-    enabled: Boolean(serviceId || projectId),
+    queryKey: WORKLOAD_KEYS.envs(serviceId, orgId),
+    enabled: Boolean(serviceId || orgId),
     queryFn: async () => {
       const { data, error, response } = await engineClient.GET("/v1/envs", {
         params: {
           query: {
             service_id: serviceId || undefined,
-            project_id: !serviceId ? projectId || undefined : undefined,
+            org_id: !serviceId ? orgId || undefined : undefined,
           },
         },
       });
@@ -402,7 +387,7 @@ export function useUpsertEnv() {
     ApiError,
     {
       service_id?: string;
-      project_id?: string;
+      org_id?: string;
       environment?: string;
       key: string;
       value: string;
@@ -428,7 +413,7 @@ export function useBulkEnvs() {
     ApiError,
     {
       service_id?: string;
-      project_id?: string;
+      org_id?: string;
       raw: string;
       encrypted: boolean;
       build_arg: boolean;

@@ -621,13 +621,11 @@ func (c *ServeCmd) Run() error {
 			}
 			notif.Emit(t, fmt.Sprintf("Container %s: %s", ev.Action, ev.Name), "service_id="+ev.ServiceID, nil)
 			if b := busPtr.Load(); b != nil && ev.ServiceID != "" {
-				if sv, err := db.GetService(ctx, ev.ServiceID); err == nil {
-					if pr, err := db.GetProject(ctx, sv.ProjectID); err == nil && pr.OrgID != "" {
-						b.Publish(api.BusEvent{
-							OrgID: pr.OrgID, Type: "container.event", Resource: "services", ResourceID: ev.ServiceID,
-							Status: ev.Action, Message: "container " + ev.Action + ": " + ev.Name,
-						})
-					}
+				if sv, err := db.GetService(ctx, ev.ServiceID); err == nil && sv.OrgID != "" {
+					b.Publish(api.BusEvent{
+						OrgID: sv.OrgID, Type: "container.event", Resource: "services", ResourceID: ev.ServiceID,
+						Status: ev.Action, Message: "container " + ev.Action + ": " + ev.Name,
+					})
 				}
 			}
 		})

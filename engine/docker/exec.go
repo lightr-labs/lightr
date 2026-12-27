@@ -165,9 +165,14 @@ func (c *Client) ExecWSEnv(ctx context.Context, containerID string, cmd, env []s
 	return c.ExecWSOrigin(ctx, containerID, cmd, env, origin, w, r)
 }
 
+// DefaultShellCmd returns the portable shell command preferring bash and falling back to sh.
+func DefaultShellCmd() []string {
+	return []string{"/bin/sh", "-c", "if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi"}
+}
+
 func (c *Client) ExecWSOrigin(ctx context.Context, containerID string, cmd, env []string, uiOrigin string, w http.ResponseWriter, r *http.Request) error {
 	if len(cmd) == 0 {
-		cmd = []string{"/bin/sh", "-c", "if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi"}
+		cmd = DefaultShellCmd()
 	}
 	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 		OriginPatterns: WSOriginPatterns(uiOrigin),

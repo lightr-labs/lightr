@@ -3,6 +3,7 @@ package build
 import (
 	"context"
 	"fmt"
+	"os/exec"
 	"sort"
 )
 
@@ -11,6 +12,9 @@ type Pack struct{}
 func (p *Pack) Name() string { return "buildpacks" }
 
 func (p *Pack) Build(ctx context.Context, req Request, log LogFunc) (Result, error) {
+	if _, err := exec.LookPath("pack"); err != nil {
+		return Result{}, fmt.Errorf("pack CLI (buildpacks) is not installed on this server; install it via POST /v1/builders/install ({\"builder\":\"pack\"})")
+	}
 	appDir := req.AppDir
 	if appDir == "" {
 		appDir = req.RepoDir

@@ -9,7 +9,8 @@ All unidirectional live streams send non-buffering headers (`Cache-Control: no-c
 
 ## 2. Live Container Runtime Logs Stream (`GET /v1/services/{id}/logs`)
 
-- Implemented in `engine/docker/logs.go` (`StreamServiceLogs`). Demuxes non-TTY Docker streams with `stdcopy.StdCopy`, compiles `search` regex once per stream, guards writes with a mutex, redacts service secrets, and performs seamless zero-downtime handoff when a deployment replaces the active container (emitting `{"event":"container_switched","old_id":"...","new_id":"...","ts":"..."}` without disconnecting the client).
+- Implemented in `engine/docker/logs.go` (`StreamServiceLogs`). Demuxes non-TTY Docker streams with `stdcopy.StdCopy`, parses and strips leading Docker RFC3339Nano timestamps via `SplitDockerTimestamp` (emitting one clean timestamp per frame), compiles `search` regex once per stream, guards writes with a mutex, redacts service secrets, emits `15s` keepalive heartbeats, and performs seamless zero-downtime handoff when a deployment replaces the active container (emitting `{"event":"container_switched","old_id":"...","new_id":"...","ts":"..."}` without disconnecting the client).
+- Panel clients replace/deduplicate buffered tail snapshots on reconnect (`resetOnReconnect: true` + `dedupeKey`) so historical lines never duplicate across reconnects.
 - Query parameters: `tail` (default `200`), `follow` (default `true`), `since`, `stream` (`all`/`stdout`/`stderr`), `search`. Forwards transparently for remote worker services.
 
 ## 3. Live Domain Access Logs Stream (`GET /v1/domains/{id}/logs`)
@@ -28,7 +29,7 @@ All unidirectional live streams send non-buffering headers (`Cache-Control: no-c
 
 ## 6. Interactive Container Terminal WebSocket (`GET /v1/services/{id}/exec`)
 
-- Implemented in `engine/docker/exec.go`. Full-duplex PTY shell with strict frontend `Origin` matching (`WSOriginPatterns`), short-lived one-time ticket auth (`POST /v1/auth/ws-ticket` via panel `/api/ws`), JSON terminal resize control messages (`{"type":"resize","cols":N,"rows":M}`), idle timeout (`ExecIdleTimeout`), guaranteed process cleanup on disconnect, and transparent remote worker proxying.
+- Implemented in `engine/docker/exec.go`. Full-duplex PTY shell (`DefaultShellCmd` preferring `bash` with `sh` fallback) with strict frontend `Origin` matching (`WSOriginPatterns`), fail-closed short-lived one-time ticket auth (`POST /v1/auth/ws-ticket` via panel `/api/ws`, which rejects any non-2xx ticket response with an explicit error instead of returning an unauthenticated URL), JSON terminal resize control messages (`{"type":"resize","cols":N,"rows":M}`), idle timeout (`ExecIdleTimeout`), guaranteed process cleanup on disconnect, explicit error frames on exec/attach failure, and transparent remote worker proxying.
 
 ## 7. Interactive Database Console WebSocket (`GET /v1/services/{id}/console`)
 

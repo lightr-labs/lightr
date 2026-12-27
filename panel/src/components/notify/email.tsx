@@ -52,7 +52,7 @@ import {
   type EmailEventPrefDTO,
 } from "@/lib/api/platform";
 
-const CATEGORY_ORDER = ["Team", "Auth", "Workloads", "Backups", "Domains", "Host"];
+const CATEGORY_ORDER = ["Team", "Auth", "Projects", "Backups", "Domains", "Host"];
 
 export function EmailPanel() {
   const { activeOrg } = useOrgContext();

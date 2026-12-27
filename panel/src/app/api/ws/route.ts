@@ -58,19 +58,26 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
       cache: "no-store",
     });
 
-    let ticket = "";
-    if (ticketRes.ok) {
-      const payload = (await ticketRes.json().catch(() => null)) as
-        | { ticket?: string }
-        | null;
-      ticket = payload?.ticket ?? "";
-    } else if (ticketRes.status === 401 || ticketRes.status === 403) {
-      const errBody = (await ticketRes.json().catch(() => null)) as
-        | { error?: string }
-        | null;
+    if (!ticketRes.ok) {
+      const text = await ticketRes.text().catch(() => "");
+      let msg = `Engine returned HTTP ${ticketRes.status} requesting terminal ticket.`;
+      try {
+        const errBody = JSON.parse(text) as { error?: string } | null;
+        if (errBody?.error) msg = errBody.error;
+      } catch {
+        if (text.trim()) msg = text.trim();
+      }
+      return NextResponse.json({ error: msg }, { status: ticketRes.status });
+    }
+
+    const payload = (await ticketRes.json().catch(() => null)) as
+      | { ticket?: string }
+      | null;
+    const ticket = payload?.ticket?.trim() ?? "";
+    if (!ticket) {
       return NextResponse.json(
-        { error: errBody?.error || "Terminal access denied." },
-        { status: ticketRes.status },
+        { error: "Engine did not return a terminal ticket." },
+        { status: 502 },
       );
     }
 
@@ -81,7 +88,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
       kind === "node"
         ? `${base}/v1/nodes/${encodeURIComponent(nodeId)}/exec`
         : `${base}/v1/services/${encodeURIComponent(serviceId)}/${kind}`;
-    parsed.search = ticket ? `?ticket=${encodeURIComponent(ticket)}` : "";
+    parsed.search = `?ticket=${encodeURIComponent(ticket)}`;
 
     return NextResponse.json(
       { url: parsed.toString() },

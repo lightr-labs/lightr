@@ -140,7 +140,7 @@ export interface components {
     };
     ServiceDTO: {
       id: string;
-      project_id: string;
+      org_id: string;
       node_id: string;
       parent_id?: string;
       provider_id?: string;
@@ -196,7 +196,7 @@ export interface components {
     };
     EnvView: {
       id: string;
-      project_id?: string;
+      org_id?: string;
       service_id?: string;
       environment?: string;
       key: string;
@@ -593,7 +593,7 @@ export interface paths {
     get: {
       parameters: {
         query?: {
-          project_id?: string;
+          org_id?: string;
           kind?: string;
           q?: string;
           status?: string;
@@ -617,7 +617,7 @@ export interface paths {
       requestBody: {
         content: {
           "application/json": {
-            project_id: string;
+            org_id?: string;
             kind: string;
             engine: string;
             name: string;
@@ -858,7 +858,7 @@ export interface paths {
       parameters: {
         query?: {
           service_id?: string;
-          project_id?: string;
+          org_id?: string;
           environment?: string;
           q?: string;
         };
@@ -879,7 +879,7 @@ export interface paths {
       requestBody: {
         content: {
           "application/json": {
-            project_id?: string;
+            org_id?: string;
             service_id?: string;
             environment?: string;
             key: string;
@@ -900,7 +900,7 @@ export interface paths {
       requestBody: {
         content: {
           "application/json": {
-            project_id?: string;
+            org_id?: string;
             service_id?: string;
             environment?: string;
             raw: string;

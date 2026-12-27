@@ -8,19 +8,19 @@ import (
 
 	"engine/core"
 	"engine/crypto"
+	"engine/docker"
 )
 
 type moveReport struct {
-	DryRun          bool     `json:"dry_run"`
-	Moved           bool     `json:"moved"`
-	CrossOrg        bool     `json:"cross_org"`
-	NameConflict    bool     `json:"name_conflict"`
-	BrokenDeps      []string `json:"broken_deps,omitempty"`
-	BrokenEnvRefs   []string `json:"broken_env_refs,omitempty"`
-	ProviderLeaks   []string `json:"provider_leaks,omitempty"`
-	InternalCode    string   `json:"internal_code,omitempty"`
-	TargetProjectID string   `json:"target_project_id,omitempty"`
-	TargetOrgID     string   `json:"target_org_id,omitempty"`
+	DryRun        bool     `json:"dry_run"`
+	Moved         bool     `json:"moved"`
+	CrossOrg      bool     `json:"cross_org"`
+	NameConflict  bool     `json:"name_conflict"`
+	BrokenDeps    []string `json:"broken_deps,omitempty"`
+	BrokenEnvRefs []string `json:"broken_env_refs,omitempty"`
+	ProviderLeaks []string `json:"provider_leaks,omitempty"`
+	InternalCode  string   `json:"internal_code,omitempty"`
+	TargetOrgID   string   `json:"target_org_id,omitempty"`
 }
 
 func (s *Server) moveService(w http.ResponseWriter, r *http.Request) {
@@ -31,30 +31,25 @@ func (s *Server) moveService(w http.ResponseWriter, r *http.Request) {
 		delResp(w, err)
 		return
 	}
-	srcProj, err := s.d.DB.GetProject(ctx, sv.ProjectID)
-	if err != nil {
-		delResp(w, err)
-		return
-	}
 	var req struct {
-		TargetProjectID string            `json:"target_project_id"`
+		TargetOrgID     string            `json:"target_org_id"`
 		NewName         string            `json:"new_name"`
 		DryRun          bool              `json:"dry_run"`
 		RegenerateCode  bool              `json:"regenerate_code"`
 		DetachProviders bool              `json:"detach_providers"`
 		ProviderMap     map[string]string `json:"provider_map"`
 	}
-	if err := readJSON(w, r, &req); err != nil || strings.TrimSpace(req.TargetProjectID) == "" {
-		writeErr(w, http.StatusBadRequest, "target_project_id is required")
+	if err := readJSON(w, r, &req); err != nil || strings.TrimSpace(req.TargetOrgID) == "" {
+		writeErr(w, http.StatusBadRequest, "target_org_id is required")
 		return
 	}
-	dstProj, err := s.d.DB.GetProject(ctx, req.TargetProjectID)
+	dstOrg, err := s.d.DB.GetOrg(ctx, req.TargetOrgID)
 	if err != nil {
 		delResp(w, err)
 		return
 	}
 	// Dual-org authorization: require owner or admin in BOTH source AND destination orgs.
-	if !s.hasOrgAccess(ctx, p, srcProj.OrgID, "admin") || !s.hasOrgAccess(ctx, p, dstProj.OrgID, "admin") {
+	if !s.hasOrgAccess(ctx, p, sv.OrgID, "admin") || !s.hasOrgAccess(ctx, p, dstOrg.ID, "admin") {
 		writeErr(w, http.StatusForbidden, "admin or owner role required in both source and destination organizations")
 		return
 	}
@@ -65,7 +60,7 @@ func (s *Server) moveService(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		prov, err := s.d.DB.GetProvider(ctx, dstProvID)
-		if err != nil || prov.OrgID != dstProj.OrgID {
+		if err != nil || prov.OrgID != dstOrg.ID {
 			writeErr(w, http.StatusForbidden, "remapped provider does not belong to destination organization")
 			return
 		}
@@ -75,17 +70,16 @@ func (s *Server) moveService(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(req.NewName) != "" {
 		targetName = strings.TrimSpace(req.NewName)
 	}
-	crossOrg := srcProj.OrgID != dstProj.OrgID
+	crossOrg := sv.OrgID != dstOrg.ID
 	rep := moveReport{
-		DryRun:          req.DryRun,
-		CrossOrg:        crossOrg,
-		InternalCode:    sv.Code,
-		TargetProjectID: dstProj.ID,
-		TargetOrgID:     dstProj.OrgID,
+		DryRun:       req.DryRun,
+		CrossOrg:     crossOrg,
+		InternalCode: sv.Code,
+		TargetOrgID:  dstOrg.ID,
 	}
 
-	// Check name collision in destination project.
-	if siblings, err := s.d.DB.ListServices(ctx, dstProj.ID, ""); err == nil {
+	// Check name collision in destination organization.
+	if siblings, err := s.d.DB.ListServices(ctx, dstOrg.ID, ""); err == nil {
 		for _, sib := range siblings {
 			if sib.ID != sv.ID && strings.EqualFold(sib.Name, targetName) {
 				rep.NameConflict = true
@@ -140,7 +134,7 @@ func (s *Server) moveService(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if rep.NameConflict {
-		writeJSON(w, http.StatusConflict, map[string]any{"error": "service name collision in target project", "report": rep})
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "name collision in target organization", "report": rep})
 		return
 	}
 	if crossOrg && len(rep.ProviderLeaks) > 0 && !req.DetachProviders {
@@ -169,22 +163,23 @@ func (s *Server) moveService(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	srcOrgID := sv.OrgID
 	if err := s.d.DB.WithImmediateTx(ctx, func(conn *sql.Conn) error {
 		if _, err := conn.ExecContext(ctx, `
-			UPDATE services SET project_id = ?, name = ?, code = ?, provider_id = ?, registry_id = ?, updated_at = ?
+			UPDATE services SET org_id = ?, name = ?, code = ?, provider_id = ?, registry_id = ?, updated_at = ?
 			WHERE id = ?`,
-			dstProj.ID, targetName, newCode, nullStr(newProv), nullStr(newReg), core.NowUTC(), sv.ID,
+			dstOrg.ID, targetName, newCode, nullStr(newProv), nullStr(newReg), core.NowUTC(), sv.ID,
 		); err != nil {
 			return err
 		}
-		// Move child preview services alongside their parent so none remain orphaned in the old org/project.
-		if _, err := conn.ExecContext(ctx, `UPDATE services SET project_id = ?, updated_at = ? WHERE parent_id = ?`,
-			dstProj.ID, core.NowUTC(), sv.ID,
+		// Move child preview services alongside their parent so none remain orphaned in the old org.
+		if _, err := conn.ExecContext(ctx, `UPDATE services SET org_id = ?, updated_at = ? WHERE parent_id = ?`,
+			dstOrg.ID, core.NowUTC(), sv.ID,
 		); err != nil {
 			return err
 		}
-		if _, err := conn.ExecContext(ctx, `UPDATE envs SET project_id = ?, org_id = ? WHERE service_id = ? OR service_id IN (SELECT id FROM services WHERE parent_id = ?)`,
-			dstProj.ID, nullStr(dstProj.OrgID), sv.ID, sv.ID,
+		if _, err := conn.ExecContext(ctx, `UPDATE envs SET org_id = ? WHERE service_id = ? OR service_id IN (SELECT id FROM services WHERE parent_id = ?)`,
+			nullStr(dstOrg.ID), sv.ID, sv.ID,
 		); err != nil {
 			return err
 		}
@@ -239,9 +234,11 @@ func (s *Server) moveService(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Zero-IP Docker bridge network rewiring: abort disconnecting old network if attaching new network fails!
-	if s.d.Docker != nil && sv.ContainerID != "" && srcProj.Network != dstProj.Network {
-		if err := s.d.Docker.ConnectWithAlias(ctx, dstProj.Network, sv.ContainerID, newCode); err == nil {
-			if cip, _, bErr := s.d.Docker.BridgeIP(ctx, sv.ContainerID, dstProj.Network); bErr == nil && cip != "" {
+	srcNet := docker.OrgNetwork(srcOrgID)
+	dstNet := docker.OrgNetwork(dstOrg.ID)
+	if s.d.Docker != nil && sv.ContainerID != "" && srcNet != dstNet {
+		if err := s.d.Docker.ConnectWithAlias(ctx, dstNet, sv.ContainerID, newCode); err == nil {
+			if cip, _, bErr := s.d.Docker.BridgeIP(ctx, sv.ContainerID, dstNet); bErr == nil && cip != "" {
 				if updated, uErr := s.d.DB.GetService(ctx, sv.ID); uErr == nil {
 					updated.ContainerIP = cip
 					_ = s.d.DB.UpdateService(ctx, updated)
@@ -250,11 +247,11 @@ func (s *Server) moveService(w http.ResponseWriter, r *http.Request) {
 			if s.d.Caddy != nil {
 				_ = s.d.Caddy.Sync(ctx)
 			}
-			_ = s.d.Docker.Disconnect(ctx, srcProj.Network, sv.ContainerID)
+			_ = s.d.Docker.Disconnect(ctx, srcNet, sv.ContainerID)
 		}
 	}
 
-	for _, oid := range []string{srcProj.OrgID, dstProj.OrgID} {
+	for _, oid := range []string{srcOrgID, dstOrg.ID} {
 		if oid == "" {
 			continue
 		}
@@ -264,7 +261,7 @@ func (s *Server) moveService(w http.ResponseWriter, r *http.Request) {
 			Method: "POST", Path: fmt.Sprintf("/v1/services/%s/move", sv.ID),
 			Resource: "services", TargetID: sv.ID, Status: http.StatusOK, IP: clientIP(r),
 		})
-		if srcProj.OrgID == dstProj.OrgID {
+		if srcOrgID == dstOrg.ID {
 			break
 		}
 	}
@@ -272,107 +269,4 @@ func (s *Server) moveService(w http.ResponseWriter, r *http.Request) {
 	rep.Moved = true
 	rep.InternalCode = newCode
 	writeJSON(w, http.StatusOK, rep)
-}
-
-func (s *Server) moveProject(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	p, _ := currentPrincipal(r.Context())
-	proj, err := s.d.DB.GetProject(ctx, r.PathValue("id"))
-	if err != nil {
-		delResp(w, err)
-		return
-	}
-	var req struct {
-		TargetOrgID     string `json:"target_org_id"`
-		DryRun          bool   `json:"dry_run"`
-		DetachProviders bool   `json:"detach_providers"`
-	}
-	if err := readJSON(w, r, &req); err != nil || strings.TrimSpace(req.TargetOrgID) == "" {
-		writeErr(w, http.StatusBadRequest, "target_org_id is required")
-		return
-	}
-	if !s.hasOrgAccess(ctx, p, proj.OrgID, "admin") || !s.hasOrgAccess(ctx, p, req.TargetOrgID, "admin") {
-		writeErr(w, http.StatusForbidden, "admin or owner role required in both source and destination organizations")
-		return
-	}
-	if _, err := s.d.DB.GetOrg(ctx, req.TargetOrgID); err != nil {
-		writeErr(w, http.StatusNotFound, "destination organization not found")
-		return
-	}
-	if proj.OrgID == req.TargetOrgID {
-		writeJSON(w, http.StatusOK, moveReport{Moved: true, CrossOrg: false, TargetOrgID: req.TargetOrgID})
-		return
-	}
-
-	svcs, _ := s.d.DB.ListServices(ctx, proj.ID, "")
-	var leaks []string
-	for _, sv := range svcs {
-		if sv.ProviderID != "" {
-			leaks = append(leaks, sv.Name+":provider_id")
-		}
-		if sv.RegistryID != "" {
-			leaks = append(leaks, sv.Name+":registry_id")
-		}
-		if scheds, err := s.d.DB.ListSchedules(ctx, sv.ID, ""); err == nil {
-			for _, sc := range scheds {
-				if sc.ProviderID != "" {
-					leaks = append(leaks, sv.Name+":schedule.provider_id")
-				}
-			}
-		}
-		if doms, err := s.d.DB.ListDomains(ctx, sv.ID); err == nil {
-			for _, dm := range doms {
-				if dm.DNSProviderID != "" {
-					leaks = append(leaks, sv.Name+":domain.dns_provider_id")
-				}
-			}
-		}
-	}
-	if req.DryRun {
-		writeJSON(w, http.StatusOK, moveReport{
-			DryRun: true, CrossOrg: true, TargetOrgID: req.TargetOrgID, ProviderLeaks: leaks,
-		})
-		return
-	}
-	if len(leaks) > 0 && !req.DetachProviders {
-		writeJSON(w, http.StatusConflict, map[string]any{"error": "project has cross-org provider bindings; pass detach_providers=true", "provider_leaks": leaks})
-		return
-	}
-
-	if err := s.d.DB.WithImmediateTx(ctx, func(conn *sql.Conn) error {
-		if _, err := conn.ExecContext(ctx, `UPDATE projects SET org_id = ?, updated_at = ? WHERE id = ?`, req.TargetOrgID, core.NowUTC(), proj.ID); err != nil {
-			return err
-		}
-		if _, err := conn.ExecContext(ctx, `UPDATE envs SET org_id = ? WHERE project_id = ?`, req.TargetOrgID, proj.ID); err != nil {
-			return err
-		}
-		if len(leaks) > 0 {
-			if _, err := conn.ExecContext(ctx, `UPDATE services SET provider_id = NULL, registry_id = NULL WHERE project_id = ?`, proj.ID); err != nil {
-				return err
-			}
-			if _, err := conn.ExecContext(ctx, `UPDATE schedules SET provider_id = NULL WHERE service_id IN (SELECT id FROM services WHERE project_id = ?)`, proj.ID); err != nil {
-				return err
-			}
-			if _, err := conn.ExecContext(ctx, `UPDATE domains SET dns_provider_id = NULL WHERE service_id IN (SELECT id FROM services WHERE project_id = ?)`, proj.ID); err != nil {
-				return err
-			}
-		}
-		return nil
-	}); err != nil {
-		safeErr(w, http.StatusInternalServerError, "move project failed", err)
-		return
-	}
-
-	for _, oid := range []string{proj.OrgID, req.TargetOrgID} {
-		if oid == "" {
-			continue
-		}
-		aid, _ := crypto.NewID()
-		_ = s.d.DB.CreateAudit(ctx, &core.Audit{
-			ID: aid, KeyID: p.keyID, UserID: p.userID, OrgID: oid,
-			Method: "POST", Path: fmt.Sprintf("/v1/projects/%s/move", proj.ID),
-			Resource: "projects", TargetID: proj.ID, Status: http.StatusOK, IP: clientIP(r),
-		})
-	}
-	writeJSON(w, http.StatusOK, moveReport{Moved: true, CrossOrg: true, TargetOrgID: req.TargetOrgID, ProviderLeaks: leaks})
 }

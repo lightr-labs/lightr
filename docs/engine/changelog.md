@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.1.0-test
+
+Release Date: 2026-12-28
+Protocol Compatibility: Revision 1 (paired `engine/` + `panel/` 1.1.0 test pre-release)
+Channel: `test` (both-sides feature milestone — flat org-scoped Projects, isolation, unified 8-engine DB registry, dual Internal/External URIs, and full-width workspace tabs)
+
+### Major Changes
+- **Flat Org-Scoped Projects (`004_org_scoped_resources.sql`)**: Removed the intermediate project-folder layer across `engine/` and `panel/`. `services` and `envs` attach directly to `org_id` (41 → **40 normalized tables**), Docker isolation uses `lightr_net_<org_id>`, obsolete `/v1/projects*` endpoints are removed, and `panel/` promotes Workloads into **Projects** (`/[slug]/projects`, `/[slug]/projects/new`, `/[slug]/projects/[id]`) with clean redirects from `/[slug]/workloads*`.
+- **Container Isolation, PG 19 Boot Permissions & Managed External TCP Pool**: Added `DBMinimalCaps` (`CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `SETGID`, `SETUID`) while keeping `CapDrop: ["ALL"]`, excluded databases from `lightr-edge`, added managed `20000-29999` external TCP port allocation, honest container state mapping (`crashloop`, `restarting`, `failed`, `running`, `stopped`), and `POST /v1/domains/{id}/tls/retry`.
+- **Unified 8-Engine Database Registry & Dual Connection Strings**: Consolidated `postgres`, `pgvector`, `mysql`, `mariadb`, `redis`, `valkey`, `mongo`, and `clickhouse` defaults and metadata into one `dbEngines` registry, added container-env fallback credential extraction (`ExtractDBCredsFromEnv`), returned structured `connection` objects on `GET /v1/services/{id}` and `/connection` with URL-encoded internal (no forced TLS) and external (domain or IP fallback) native URIs, and routed `POST /v1/services/{id}/query` through `buildDBConnection` across all SQL and database engines.
+- **Full-Width Workspace Tabs, Fail-Closed WS Tickets & Detached Builds**: Removed the boxed pill tab variant in favor of one full-width bottom-bordered underline strip across all tabbed pages, added fail-closed WebSocket ticket exchange in `/api/ws`, fixed single-timestamp log parsing and reconnect deduplication, detached build jobs from HTTP request cancellation, and added builder preflight checks.
+- **README & Documentation Sync**: Fixed broken `docs/setup/guide.md` link in `README.md` and synced `README.md`, `docs/engine/*`, and `docs/panel/status.md` to `1.1.0` / `40` tables.
+
 ## 1.0.1-test
 
 Release Date: 2026-12-27

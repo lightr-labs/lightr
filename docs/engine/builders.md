@@ -29,6 +29,13 @@ All engines honor `no_cache: true` on deploy requests (`--no-cache` for `dockerf
 | `static` | `static.go` | Generates a temporary Dockerfile based on `caddy:2-alpine` serving the publish dir on port `8080` with `encode zstd gzip` and SPA fallback `try_files {path} /index.html` |
 | `image` | `image.go` | Pulls a prebuilt image via the Moby SDK with optional registry authentication |
 
+## Detached Build Lifecycle & Missing CLI Preflight
+
+- Both `jobs.Queue.Enqueue` and `jobs.Runner.Run` detach execution from the caller's HTTP request context (`context.Background()`), so closing a browser tab, refreshing, or hitting a proxy timeout never auto-cancels an active build. Explicit cancellation runs exclusively through `Runner.Cancel(jobID)`.
+- Default build timeout is `1800s` (configurable via `build_timeout_sec` in `settings`).
+- When `auto` is selected, `engine/api/services.go` logs the chosen builder and exact detection reason (`[stage:detect] auto-selected builder=<name> (<reason>)`) before building.
+- Optional host CLI builders (`railpack`, `nixpacks`, `pack`) run an explicit `exec.LookPath` preflight check and immediately return an actionable install error referencing `POST /v1/builders/install` if missing.
+
 ## CLI Status & On-Demand Install
 
 - `build.Status(ctx)` checks `PATH` and version output for `docker_buildx`, `railpack`, `nixpacks`, and `pack`.

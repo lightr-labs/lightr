@@ -37,12 +37,12 @@ import { errorMessage } from "@/lib/api/errors";
 
 export function EnvEditor({
   serviceId,
-  projectId,
+  orgId,
 }: {
   serviceId?: string;
-  projectId?: string;
+  orgId?: string;
 }) {
-  const { data: envs = [], isLoading } = useEnvs(serviceId, projectId);
+  const { data: envs = [], isLoading } = useEnvs(serviceId, orgId);
   const upsert = useUpsertEnv();
   const bulk = useBulkEnvs();
   const reveal = useRevealEnv();
@@ -61,7 +61,7 @@ export function EnvEditor({
     try {
       await upsert.mutateAsync({
         service_id: serviceId,
-        project_id: projectId,
+        org_id: orgId,
         key: key.trim(),
         value,
         encrypted,
@@ -80,7 +80,7 @@ export function EnvEditor({
     try {
       const saved = await bulk.mutateAsync({
         service_id: serviceId,
-        project_id: projectId,
+        org_id: orgId,
         raw: bulkRaw,
         encrypted,
         build_arg: buildArg,

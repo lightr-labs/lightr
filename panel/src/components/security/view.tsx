@@ -646,7 +646,7 @@ export function SecurityView({ initialTab = "providers" }: { initialTab?: Securi
     <FadeIn className="flex flex-col gap-5">
       <h1 className="text-lg font-semibold tracking-tight">Security</h1>
 
-      <Tabs value={tab} onValueChange={setTab} className="gap-4">
+      <Tabs value={tab} onValueChange={setTab}>
         <TabsList>
           <TabsTrigger value="providers">OAuth / OIDC</TabsTrigger>
           <TabsTrigger value="passkeys">Passkeys</TabsTrigger>
@@ -655,7 +655,7 @@ export function SecurityView({ initialTab = "providers" }: { initialTab?: Securi
           <TabsTrigger value="scans">Scans</TabsTrigger>
         </TabsList>
 
-        <TabsContent value="providers" className="flex flex-col gap-4">
+        <TabsContent value="providers" className="flex flex-col gap-4 pt-4">
           {providersLoading ? (
             <Skeleton className="h-44 w-full" />
           ) : (
@@ -672,16 +672,16 @@ export function SecurityView({ initialTab = "providers" }: { initialTab?: Securi
           )}
         </TabsContent>
 
-        <TabsContent value="passkeys">
+        <TabsContent value="passkeys" className="pt-4">
           <PasskeysTab />
         </TabsContent>
-        <TabsContent value="keys">
+        <TabsContent value="keys" className="pt-4">
           <ApiKeysTab />
         </TabsContent>
-        <TabsContent value="sessions">
+        <TabsContent value="sessions" className="pt-4">
           <SessionsTab />
         </TabsContent>
-        <TabsContent value="scans">
+        <TabsContent value="scans" className="pt-4">
           <ScansTab />
         </TabsContent>
       </Tabs>

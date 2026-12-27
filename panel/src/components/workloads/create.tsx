@@ -1,7 +1,7 @@
 "use client";
 
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useForm, useWatch } from "react-hook-form";
 import { toast } from "sonner";
 import { z } from "zod";
@@ -32,15 +32,12 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { useOrgContext } from "@/components/shell/context";
 import { errorMessage } from "@/lib/api/errors";
-import type { components } from "@/lib/api/schema";
 import { useCreateService } from "@/lib/api/workloads";
 import { BUILD_ENGINES } from "@/lib/learning";
 
-type Project = components["schemas"]["ProjectDTO"];
-
 const schema = z.object({
-  project_id: z.string().min(1, "Select project"),
   name: z.string().trim().min(2, "Min 2 chars"),
   environment: z.string().trim().min(1),
   engine: z.enum(BUILD_ENGINES),
@@ -63,19 +60,17 @@ type Values = z.infer<typeof schema>;
 export function CreateWorkloadDialog({
   open,
   onOpenChange,
-  projects,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  projects: Project[];
 }) {
+  const { activeOrg } = useOrgContext();
   const create = useCreateService();
   const [showSource, setShowSource] = useState(false);
 
   const form = useForm<Values>({
     resolver: zodResolver(schema),
     defaultValues: {
-      project_id: projects[0]?.id ?? "",
       name: "",
       environment: "prod",
       engine: "auto",
@@ -96,13 +91,6 @@ export function CreateWorkloadDialog({
 
   const engineVal = useWatch({ control: form.control, name: "engine" });
   const autoPort = useWatch({ control: form.control, name: "auto_port" });
-  const projectId = useWatch({ control: form.control, name: "project_id" });
-
-  useEffect(() => {
-    if (!projectId && projects[0]?.id) {
-      form.setValue("project_id", projects[0].id);
-    }
-  }, [form, projectId, projects]);
 
   const onSubmit = async (vals: Values) => {
     const portNum = vals.auto_port ? 0 : Number.parseInt(vals.port, 10) || 3000;
@@ -118,7 +106,7 @@ export function CreateWorkloadDialog({
 
     try {
       await create.mutateAsync({
-        project_id: vals.project_id,
+        org_id: activeOrg?.id,
         kind: "app",
         engine: vals.engine,
         name: vals.name,
@@ -129,7 +117,7 @@ export function CreateWorkloadDialog({
         magic_domain: vals.magic_domain,
         spec_json: Object.keys(spec).length > 0 ? JSON.stringify(spec) : undefined,
       });
-      toast.success("Created workload.");
+      toast.success("Created project.");
       form.reset({
         ...form.getValues(),
         name: "",
@@ -154,37 +142,10 @@ export function CreateWorkloadDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-md max-h-[90vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle className="text-sm font-semibold">New workload</DialogTitle>
+          <DialogTitle className="text-sm font-semibold">New project</DialogTitle>
         </DialogHeader>
         <Form {...form}>
           <form onSubmit={form.handleSubmit(onSubmit)} className="flex flex-col gap-3.5">
-            <FormField
-              control={form.control}
-              name="project_id"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel className="text-xs">Project</FormLabel>
-                  <Select value={field.value} onValueChange={field.onChange}>
-                    <FormControl>
-                      <SelectTrigger className="w-full">
-                        <SelectValue placeholder="Select project" />
-                      </SelectTrigger>
-                    </FormControl>
-                    <SelectContent>
-                      <SelectGroup>
-                        {projects.map((p) => (
-                          <SelectItem key={p.id} value={p.id}>
-                            {p.name}
-                          </SelectItem>
-                        ))}
-                      </SelectGroup>
-                    </SelectContent>
-                  </Select>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <FormField
                 control={form.control}

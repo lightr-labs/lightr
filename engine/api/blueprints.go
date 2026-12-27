@@ -11,7 +11,6 @@ import (
 	"engine/caddy"
 	"engine/core"
 	"engine/crypto"
-	"engine/docker"
 )
 
 func (s *Server) blueprintOptions(ctx context.Context, name, customDomain string) blueprint.Options {
@@ -82,30 +81,11 @@ func (s *Server) deployBlueprint(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Find or create project strictly within the caller's authorized org.
-	var proj *core.Project
-	if projs, err := s.d.DB.ListOrgProjects(ctx, orgID); err == nil {
-		for i := range projs {
-			if strings.EqualFold(projs[i].Name, plan.Project) {
-				proj = &projs[i]
-				break
-			}
-		}
-	}
-	if proj == nil {
-		pid, _ := crypto.NewID()
-		proj = &core.Project{ID: pid, OrgID: orgID, Name: plan.Project, Network: docker.ProjectNetwork(pid)}
-		if err := s.d.DB.CreateProject(ctx, proj); err != nil {
-			writeErr(w, http.StatusBadRequest, err.Error())
-			return
-		}
-	}
-
-	// Create compose service.
+	// Create compose project/app directly under the caller's authorized org.
 	sid, _ := crypto.NewID()
 	specBytes, _ := json.Marshal(core.ComposeSpec{SourceType: "inline", ComposeYAML: plan.ComposeYAML})
 	sv := &core.Service{
-		ID: sid, ProjectID: proj.ID, Kind: "compose", Engine: "compose",
+		ID: sid, OrgID: orgID, Kind: "compose", Engine: "compose",
 		Name: caddy.Slugify(plan.Name), Environment: plan.Environment, SpecJSON: string(specBytes), State: "stopped",
 	}
 	if err := s.d.DB.CreateService(ctx, sv); err != nil {
@@ -113,7 +93,7 @@ func (s *Server) deployBlueprint(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, e := range plan.Envs {
-		_, _ = s.upsertOneEnv(ctx, proj.ID, sv.ID, sv.Environment, e.Key, e.Value, e.Encrypted, e.BuildArg)
+		_, _ = s.upsertOneEnv(ctx, orgID, sv.ID, sv.Environment, e.Key, e.Value, e.Encrypted, e.BuildArg)
 	}
 	for _, ds := range plan.Domains {
 		did, _ := crypto.NewID()
@@ -127,5 +107,5 @@ func (s *Server) deployBlueprint(w http.ResponseWriter, r *http.Request) {
 		_ = s.d.Caddy.Sync(ctx)
 	}
 	j, _ := s.launchDeploy(ctx, sv, "", false)
-	writeJSON(w, http.StatusAccepted, map[string]any{"project": proj, "service": sv, "plan": plan, "job": j})
+	writeJSON(w, http.StatusAccepted, map[string]any{"service": toServiceDTO(*sv), "plan": plan, "job": j})
 }

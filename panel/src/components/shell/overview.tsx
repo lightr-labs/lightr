@@ -37,7 +37,7 @@ import {
   useNodes,
   useProviders,
 } from "@/lib/api/platform";
-import { useDomains, useProjects, useServices } from "@/lib/api/workloads";
+import { useDomains, useServices } from "@/lib/api/workloads";
 import type { EngineStatus } from "@/lib/status";
 import { cn } from "@/lib/utils";
 
@@ -125,10 +125,9 @@ export function OverviewView({
     poll: false,
   });
   const { data: latency } = usePingLatency(isConnected);
-  const { data: workloads = [], isLoading: workloadsLoading } = useServices("app");
-  const { data: databases = [], isLoading: dbsLoading } = useServices("database");
+  const { data: workloads = [], isLoading: workloadsLoading } = useServices("app", activeOrg?.id);
+  const { data: databases = [], isLoading: dbsLoading } = useServices("database", activeOrg?.id);
   const { data: domains = [] } = useDomains();
-  const { data: projects = [] } = useProjects();
   const { data: jobs = [] } = useJobs();
   const { data: nodes = [] } = useNodes();
   const { data: gitProviders = [] } = useProviders("git", activeOrg?.id);
@@ -160,7 +159,6 @@ export function OverviewView({
 
   const showNodes = nodes.length > 1;
   const showGit = gitProviders.length > 0;
-  const showProjects = projects.length > 1;
 
   return (
     <FadeIn className="flex w-full flex-col gap-5 pb-10">
@@ -182,9 +180,9 @@ export function OverviewView({
             </Link>
           </Button>
           <Button size="sm" asChild>
-            <Link href={href("/workloads/new")}>
+            <Link href={href("/projects/new")}>
               <HugeiconsIcon icon={Add01Icon} data-icon="inline-start" strokeWidth={1.75} />
-              Deploy workload
+              Deploy project
             </Link>
           </Button>
         </div>
@@ -279,13 +277,13 @@ export function OverviewView({
       {/* Resource Health Cards */}
       <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
         <Link
-          href={href("/workloads")}
+          href={href("/projects")}
           className="flex flex-col gap-2.5 rounded-lg border bg-card p-4 shadow-card transition-colors hover:bg-accent/50"
         >
           <div className="flex items-center justify-between">
             <span className="inline-flex items-center gap-2 text-sm font-semibold text-foreground">
               <HugeiconsIcon icon={Layers01Icon} className="size-4 text-muted-foreground" strokeWidth={1.75} />
-              Workloads
+              Projects
             </span>
             <HugeiconsIcon icon={ArrowRight01Icon} className="size-3.5 text-muted-foreground" strokeWidth={1.75} />
           </div>
@@ -298,7 +296,7 @@ export function OverviewView({
               </span>
               <span className="truncate whitespace-nowrap text-xs text-muted-foreground tabular-nums">
                 {workloads.length === 0
-                  ? "No services yet"
+                  ? "No projects yet"
                   : `${wRunning} running · ${wBuilding} building${wFailed > 0 ? ` · ${wFailed} failed` : ""}`}
               </span>
             </div>
@@ -480,17 +478,17 @@ export function OverviewView({
               </span>
               <span className="text-muted-foreground">Manage</span>
             </Link>
-            {(showProjects || showNodes || showGit) && (
+            {(showNodes || showGit) && (
               <Link
-                href={href("/projects")}
+                href={href("/nodes")}
                 className="flex items-center justify-between gap-3 py-3 text-xs transition-colors hover:text-foreground"
               >
                 <span className="inline-flex items-center gap-2.5 text-foreground">
                   <HugeiconsIcon icon={Settings02Icon} className="size-4 text-muted-foreground" strokeWidth={1.75} />
-                  <span className="font-medium">Infrastructure</span>
+                  <span className="font-medium">Cluster nodes</span>
                 </span>
                 <span className="tabular-nums text-muted-foreground">
-                  {projects.length} proj · {nodes.length} node{nodes.length === 1 ? "" : "s"}
+                  {nodes.length} node{nodes.length === 1 ? "" : "s"}
                 </span>
               </Link>
             )}

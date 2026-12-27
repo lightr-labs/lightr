@@ -100,6 +100,11 @@ export function TerminalPanel({
         }
 
         disposeTerm = () => term.dispose();
+        requestAnimationFrame(() => {
+          if (!cancelled && container.clientWidth > 0 && container.clientHeight > 0) {
+            fit.fit();
+          }
+        });
 
         socket = new WebSocket(target.url);
         socket.binaryType = "arraybuffer";

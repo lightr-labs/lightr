@@ -14,7 +14,7 @@ import (
 
 type envView struct {
 	ID          string `json:"id"`
-	ProjectID   string `json:"project_id,omitempty"`
+	OrgID       string `json:"org_id,omitempty"`
 	ServiceID   string `json:"service_id,omitempty"`
 	Environment string `json:"environment,omitempty"`
 	Key         string `json:"key"`
@@ -31,7 +31,7 @@ func toEnvView(e core.Env) envView {
 		v = "••••••••"
 	}
 	return envView{
-		ID: e.ID, ProjectID: e.ProjectID, ServiceID: e.ServiceID, Environment: e.Environment,
+		ID: e.ID, OrgID: e.OrgID, ServiceID: e.ServiceID, Environment: e.Environment,
 		Key: e.Key, Value: v, Encrypted: e.Encrypted, BuildArg: e.BuildArg,
 		CreatedAt: e.CreatedAt, UpdatedAt: e.UpdatedAt,
 	}
@@ -65,8 +65,8 @@ func (s *Server) resolveEnvs(ctx context.Context, serviceID string) (runtime, bu
 			buildKeys[e.Key] = true
 		}
 	}
-	// Load project-scoped shared variables for this service's environment.
-	sharedItems, err := s.d.DB.ListProjectEnvs(ctx, sv.ProjectID, sv.Environment)
+	// Load org-scoped shared variables for this service's environment.
+	sharedItems, err := s.d.DB.ListOrgEnvs(ctx, sv.OrgID, sv.Environment)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -80,7 +80,7 @@ func (s *Server) resolveEnvs(ctx context.Context, serviceID string) (runtime, bu
 	}
 	// Build sibling map using permanent internal DNS codes (never raw container IPs).
 	sibs := make(map[string]core.Sibling)
-	if list, err := s.d.DB.ListServices(ctx, sv.ProjectID, ""); err == nil {
+	if list, err := s.d.DB.ListServices(ctx, sv.OrgID, ""); err == nil {
 		for _, other := range list {
 			host := other.Code
 			if host == "" {
@@ -106,7 +106,7 @@ func (s *Server) resolveEnvs(ctx context.Context, serviceID string) (runtime, bu
 	return runtime, buildArgs, nil
 }
 
-func (s *Server) upsertOneEnv(ctx context.Context, projectID, serviceID, environment, key, value string, encrypted, buildArg bool) (*envView, error) {
+func (s *Server) upsertOneEnv(ctx context.Context, orgID, serviceID, environment, key, value string, encrypted, buildArg bool) (*envView, error) {
 	if environment == "" {
 		environment = "prod"
 	}
@@ -114,14 +114,14 @@ func (s *Server) upsertOneEnv(ctx context.Context, projectID, serviceID, environ
 	var err error
 	if serviceID != "" {
 		ex, err = s.d.DB.GetEnvByKey(ctx, serviceID, key)
-		if projectID == "" {
+		if orgID == "" {
 			if sv, sErr := s.d.DB.GetService(ctx, serviceID); sErr == nil {
-				projectID = sv.ProjectID
+				orgID = sv.OrgID
 				environment = sv.Environment
 			}
 		}
 	} else {
-		ex, err = s.d.DB.GetProjectEnvByKey(ctx, projectID, environment, key)
+		ex, err = s.d.DB.GetOrgEnvByKey(ctx, orgID, environment, key)
 	}
 	if err != nil && !errors.Is(err, core.ErrNotFound) {
 		return nil, err
@@ -131,7 +131,7 @@ func (s *Server) upsertOneEnv(ctx context.Context, projectID, serviceID, environ
 		e = ex
 	} else {
 		id, _ := crypto.NewID()
-		e = &core.Env{ID: id, ProjectID: projectID, ServiceID: serviceID, Environment: environment, Key: key}
+		e = &core.Env{ID: id, OrgID: orgID, ServiceID: serviceID, Environment: environment, Key: key}
 	}
 	e.Encrypted, e.BuildArg, e.Environment = encrypted, buildArg, environment
 	if encrypted {
@@ -156,6 +156,7 @@ func (s *Server) upsertOneEnv(ctx context.Context, projectID, serviceID, environ
 }
 
 func (s *Server) listEnvs(w http.ResponseWriter, r *http.Request) {
+	p, _ := currentPrincipal(r.Context())
 	q := r.URL.Query()
 	var items []core.Env
 	var err error
@@ -164,13 +165,16 @@ func (s *Server) listEnvs(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		items, err = s.d.DB.ListEnvs(r.Context(), svcID)
-	} else if projID := q.Get("project_id"); projID != "" {
-		if _, ok := s.requireProjectAccess(w, r, projID, "viewer"); !ok {
+	} else if orgID := q.Get("org_id"); orgID != "" {
+		if !s.hasOrgAccess(r.Context(), p, orgID, "viewer") {
+			writeErr(w, http.StatusForbidden, "access denied for organization")
 			return
 		}
-		items, err = s.d.DB.ListProjectEnvs(r.Context(), projID, q.Get("environment"))
+		items, err = s.d.DB.ListOrgEnvs(r.Context(), orgID, q.Get("environment"))
+	} else if p.orgID != "" {
+		items, err = s.d.DB.ListOrgEnvs(r.Context(), p.orgID, q.Get("environment"))
 	} else {
-		writeErr(w, http.StatusBadRequest, "service_id or project_id is required")
+		writeErr(w, http.StatusBadRequest, "service_id or org_id is required")
 		return
 	}
 	if err != nil {
@@ -206,8 +210,9 @@ func (s *Server) listEnvs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) upsertEnv(w http.ResponseWriter, r *http.Request) {
+	p, _ := currentPrincipal(r.Context())
 	var req struct {
-		ProjectID   string `json:"project_id"`
+		OrgID       string `json:"org_id"`
 		ServiceID   string `json:"service_id"`
 		Environment string `json:"environment"`
 		Key         string `json:"key"`
@@ -215,8 +220,8 @@ func (s *Server) upsertEnv(w http.ResponseWriter, r *http.Request) {
 		Encrypted   *bool  `json:"encrypted"`
 		BuildArg    bool   `json:"build_arg"`
 	}
-	if err := readJSON(w, r, &req); err != nil || (req.ServiceID == "" && req.ProjectID == "") || strings.TrimSpace(req.Key) == "" {
-		writeErr(w, http.StatusBadRequest, "key and either service_id or project_id are required")
+	if err := readJSON(w, r, &req); err != nil || strings.TrimSpace(req.Key) == "" {
+		writeErr(w, http.StatusBadRequest, "key and either service_id or org_id are required")
 		return
 	}
 	if req.ServiceID != "" {
@@ -224,13 +229,23 @@ func (s *Server) upsertEnv(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		if req.ProjectID != "" && req.ProjectID != sv.ProjectID {
-			writeErr(w, http.StatusBadRequest, "service_id does not belong to project_id")
+		if req.OrgID != "" && req.OrgID != sv.OrgID {
+			writeErr(w, http.StatusBadRequest, "service_id does not belong to org_id")
 			return
 		}
-		req.ProjectID = sv.ProjectID
-	} else if _, ok := s.requireProjectAccess(w, r, req.ProjectID, "developer"); !ok {
-		return
+		req.OrgID = sv.OrgID
+	} else {
+		if req.OrgID == "" {
+			req.OrgID = p.orgID
+		}
+		if req.OrgID == "" {
+			writeErr(w, http.StatusBadRequest, "key and either service_id or org_id are required")
+			return
+		}
+		if !s.hasOrgAccess(r.Context(), p, req.OrgID, "developer") {
+			writeErr(w, http.StatusForbidden, "access denied for organization")
+			return
+		}
 	}
 	if err := build.ValidateEnvKey(strings.TrimSpace(req.Key)); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -240,7 +255,7 @@ func (s *Server) upsertEnv(w http.ResponseWriter, r *http.Request) {
 	if req.Encrypted != nil {
 		enc = *req.Encrypted
 	}
-	v, err := s.upsertOneEnv(r.Context(), req.ProjectID, req.ServiceID, req.Environment, strings.TrimSpace(req.Key), req.Value, enc, req.BuildArg)
+	v, err := s.upsertOneEnv(r.Context(), req.OrgID, req.ServiceID, req.Environment, strings.TrimSpace(req.Key), req.Value, enc, req.BuildArg)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -249,16 +264,17 @@ func (s *Server) upsertEnv(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) bulkEnvs(w http.ResponseWriter, r *http.Request) {
+	p, _ := currentPrincipal(r.Context())
 	var req struct {
-		ProjectID   string `json:"project_id"`
+		OrgID       string `json:"org_id"`
 		ServiceID   string `json:"service_id"`
 		Environment string `json:"environment"`
 		Raw         string `json:"raw"`
 		Encrypted   *bool  `json:"encrypted"`
 		BuildArg    bool   `json:"build_arg"`
 	}
-	if err := readJSON(w, r, &req); err != nil || (req.ServiceID == "" && req.ProjectID == "") {
-		writeErr(w, http.StatusBadRequest, "service_id or project_id is required")
+	if err := readJSON(w, r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "service_id or org_id is required")
 		return
 	}
 	if req.ServiceID != "" {
@@ -266,13 +282,23 @@ func (s *Server) bulkEnvs(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		if req.ProjectID != "" && req.ProjectID != sv.ProjectID {
-			writeErr(w, http.StatusBadRequest, "service_id does not belong to project_id")
+		if req.OrgID != "" && req.OrgID != sv.OrgID {
+			writeErr(w, http.StatusBadRequest, "service_id does not belong to org_id")
 			return
 		}
-		req.ProjectID = sv.ProjectID
-	} else if _, ok := s.requireProjectAccess(w, r, req.ProjectID, "developer"); !ok {
-		return
+		req.OrgID = sv.OrgID
+	} else {
+		if req.OrgID == "" {
+			req.OrgID = p.orgID
+		}
+		if req.OrgID == "" {
+			writeErr(w, http.StatusBadRequest, "service_id or org_id is required")
+			return
+		}
+		if !s.hasOrgAccess(r.Context(), p, req.OrgID, "developer") {
+			writeErr(w, http.StatusForbidden, "access denied for organization")
+			return
+		}
 	}
 	enc := true
 	if req.Encrypted != nil {
@@ -295,7 +321,7 @@ func (s *Server) bulkEnvs(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		v := strings.Trim(strings.TrimSpace(line[idx+1:]), `"'`)
-		if view, err := s.upsertOneEnv(r.Context(), req.ProjectID, req.ServiceID, req.Environment, k, v, enc, req.BuildArg); err == nil {
+		if view, err := s.upsertOneEnv(r.Context(), req.OrgID, req.ServiceID, req.Environment, k, v, enc, req.BuildArg); err == nil {
 			out = append(out, *view)
 		}
 	}
@@ -303,6 +329,7 @@ func (s *Server) bulkEnvs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) revealEnv(w http.ResponseWriter, r *http.Request) {
+	p, _ := currentPrincipal(r.Context())
 	e, err := s.d.DB.GetEnv(r.Context(), r.PathValue("id"))
 	if err != nil {
 		delResp(w, err)
@@ -312,11 +339,12 @@ func (s *Server) revealEnv(w http.ResponseWriter, r *http.Request) {
 		if _, ok := s.requireServiceAccess(w, r, e.ServiceID, "admin"); !ok {
 			return
 		}
-	} else if e.ProjectID != "" {
-		if _, ok := s.requireProjectAccess(w, r, e.ProjectID, "admin"); !ok {
+	} else if e.OrgID != "" {
+		if !s.hasOrgAccess(r.Context(), p, e.OrgID, "admin") {
+			writeErr(w, http.StatusForbidden, "access denied for organization")
 			return
 		}
-	} else if p, _ := currentPrincipal(r.Context()); !s.isPlatformOwner(p) {
+	} else if !s.isPlatformOwner(p) {
 		writeErr(w, http.StatusForbidden, "access denied")
 		return
 	}
@@ -325,17 +353,12 @@ func (s *Server) revealEnv(w http.ResponseWriter, r *http.Request) {
 		safeErr(w, http.StatusInternalServerError, "decrypt env failed", err)
 		return
 	}
-	orgID := e.OrgID
-	if orgID == "" && e.ProjectID != "" {
-		if pr, err := s.d.DB.GetProject(r.Context(), e.ProjectID); err == nil {
-			orgID = pr.OrgID
-		}
-	}
-	s.writeRevealAudit(r.Context(), r, orgID, "envs", e.ID)
+	s.writeRevealAudit(r.Context(), r, e.OrgID, "envs", e.ID)
 	writeJSON(w, http.StatusOK, map[string]any{"id": e.ID, "key": e.Key, "value": val, "encrypted": e.Encrypted})
 }
 
 func (s *Server) deleteEnv(w http.ResponseWriter, r *http.Request) {
+	p, _ := currentPrincipal(r.Context())
 	e, err := s.d.DB.GetEnv(r.Context(), r.PathValue("id"))
 	if err != nil {
 		delResp(w, err)
@@ -345,11 +368,12 @@ func (s *Server) deleteEnv(w http.ResponseWriter, r *http.Request) {
 		if _, ok := s.requireServiceAccess(w, r, e.ServiceID, "developer"); !ok {
 			return
 		}
-	} else if e.ProjectID != "" {
-		if _, ok := s.requireProjectAccess(w, r, e.ProjectID, "developer"); !ok {
+	} else if e.OrgID != "" {
+		if !s.hasOrgAccess(r.Context(), p, e.OrgID, "developer") {
+			writeErr(w, http.StatusForbidden, "access denied for organization")
 			return
 		}
-	} else if p, _ := currentPrincipal(r.Context()); !s.isPlatformOwner(p) {
+	} else if !s.isPlatformOwner(p) {
 		writeErr(w, http.StatusForbidden, "access denied")
 		return
 	}

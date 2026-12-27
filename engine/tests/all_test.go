@@ -94,14 +94,14 @@ func TestExact13TablesAndRealFKCascade(t *testing.T) {
 		"audits", "auth_providers", "auth_tokens", "domain_dns_checks", "domain_dns_records",
 		"domains", "email_configs", "email_logs", "email_preferences", "envs", "identities",
 		"jobs", "keys", "members", "metrics", "mounts",
-		"nodes", "orgs", "passkey_transports", "passkeys", "projects", "provider_events",
+		"nodes", "orgs", "passkey_transports", "passkeys", "provider_events",
 		"providers", "rules", "scans", "schedules", "service_apps", "service_composes", "service_databases",
 		"service_dependencies", "service_labels", "service_list_items", "service_previews",
 		"service_replicas", "service_thresholds", "services", "sessions", "settings",
 		"user_recovery_codes", "users", "warnings",
 	}
-	if strings.Join(got, ",") != strings.Join(want, ",") || len(got) != 41 {
-		t.Fatalf("expected exact 41 tables %v, got %d: %v", want, len(got), got)
+	if strings.Join(got, ",") != strings.Join(want, ",") || len(got) != 40 {
+		t.Fatalf("expected exact 40 tables %v, got %d: %v", want, len(got), got)
 	}
 	fkRows, err := db.SQL().QueryContext(ctx, "PRAGMA foreign_key_check;")
 	if err != nil {
@@ -112,26 +112,26 @@ func TestExact13TablesAndRealFKCascade(t *testing.T) {
 		t.Fatal("foreign_key_check returned violations")
 	}
 
-	// Real FK cascade test: project -> service -> preview -> env -> domain -> rule -> mount -> schedule -> metric
-	// Plus job & audit (MUST survive project delete with NULLed FKs!).
+	// Real FK cascade test: org -> service -> preview -> env -> domain -> rule -> mount -> schedule -> metric
+	// Plus job & audit (MUST survive org delete with NULLed FKs!).
 	keyID, _ := crypto.NewID()
 	tok, _ := crypto.NewToken()
 	_ = db.CreateKey(ctx, &core.Key{ID: keyID, Name: "root", Hash: crypto.HashToken(tok), Scope: "admin"})
 
-	projID, _ := crypto.NewID()
-	_ = db.CreateProject(ctx, &core.Project{ID: projID, Name: "p1", Network: "lightr_net_" + projID})
+	orgID, _ := crypto.NewID()
+	_ = db.CreateOrg(ctx, &core.Org{ID: orgID, Name: "o1", Slug: "o1-" + orgID[:6]})
 
 	svcID, _ := crypto.NewID()
-	_ = db.CreateService(ctx, &core.Service{ID: svcID, ProjectID: projID, Kind: "app", Engine: "auto", Name: "web", SpecJSON: "{}"})
+	_ = db.CreateService(ctx, &core.Service{ID: svcID, OrgID: orgID, Kind: "app", Engine: "auto", Name: "web", SpecJSON: "{}"})
 
 	pvID, _ := crypto.NewID()
-	_ = db.CreateService(ctx, &core.Service{ID: pvID, ProjectID: projID, ParentID: svcID, Kind: "preview", Engine: "auto", Name: "pr1", SpecJSON: `{"pr_number":1,"branch":"feat","hostname":"pr1.example.com"}`})
+	_ = db.CreateService(ctx, &core.Service{ID: pvID, OrgID: orgID, ParentID: svcID, Kind: "preview", Engine: "auto", Name: "pr1", SpecJSON: `{"pr_number":1,"branch":"feat","hostname":"pr1.example.com"}`})
 
 	envID, _ := crypto.NewID()
 	_ = db.CreateEnv(ctx, &core.Env{ID: envID, ServiceID: svcID, Key: "A", ValuePlain: "1", Encrypted: false})
 
 	sharedEnvID, _ := crypto.NewID()
-	if err := db.CreateEnv(ctx, &core.Env{ID: sharedEnvID, ProjectID: projID, Environment: "prod", Key: "SHARED_KEY", ValuePlain: "sv", Encrypted: false}); err != nil {
+	if err := db.CreateEnv(ctx, &core.Env{ID: sharedEnvID, OrgID: orgID, Environment: "prod", Key: "SHARED_KEY", ValuePlain: "sv", Encrypted: false}); err != nil {
 		t.Fatalf("CreateEnv shared: %v", err)
 	}
 
@@ -156,9 +156,9 @@ func TestExact13TablesAndRealFKCascade(t *testing.T) {
 	audID, _ := crypto.NewID()
 	_ = db.CreateAudit(ctx, &core.Audit{ID: audID, KeyID: keyID, Method: "POST", Path: "/v1/services", Status: 201})
 
-	// Delete project!
-	if err := db.DeleteProject(ctx, projID); err != nil {
-		t.Fatalf("DeleteProject: %v", err)
+	// Delete org!
+	if err := db.DeleteOrg(ctx, orgID); err != nil {
+		t.Fatalf("DeleteOrg: %v", err)
 	}
 
 	// All children MUST be cascade-deleted.
@@ -493,17 +493,17 @@ func TestS3BackupCronNotifySandboxAndStreaming(t *testing.T) {
 		t.Fatalf("healthz %d", rec.Code)
 	}
 	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/projects", nil))
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/services", nil))
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401, got %d", rec.Code)
 	}
-	req := httptest.NewRequest(http.MethodPost, "/v1/projects", bytes.NewBufferString(`{"name":"demo"}`))
+	req := httptest.NewRequest(http.MethodPost, "/v1/orgs", bytes.NewBufferString(`{"name":"demo"}`))
 	req.Header.Set("Authorization", "Bearer "+tok)
 	req.Header.Set("Origin", "https://ops.example.com")
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusCreated || rec.Header().Get("Access-Control-Allow-Origin") != "https://ops.example.com" {
-		t.Fatalf("create project unexpected: %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("create org unexpected: %d %s", rec.Code, rec.Body.String())
 	}
 	auds, _ := db.ListAudits(ctx, core.AuditFilter{Method: "POST"})
 	if len(auds) != 1 || auds[0].KeyID != keyID {
@@ -555,10 +555,10 @@ func TestParityPassCapabilities(t *testing.T) {
 	q := jobs.NewQueue(runner)
 
 	// 1. Deployment queue serialization & auto-cancellation of superseded queued deploy.
-	projID, _ := crypto.NewID()
-	_ = db.CreateProject(ctx, &core.Project{ID: projID, Name: "qp", Network: "lightr_net_" + projID})
+	orgID, _ := crypto.NewID()
+	_ = db.CreateOrg(ctx, &core.Org{ID: orgID, Name: "qp", Slug: "qp-" + orgID[:6]})
 	svcID, _ := crypto.NewID()
-	_ = db.CreateService(ctx, &core.Service{ID: svcID, ProjectID: projID, Kind: "app", Engine: "auto", Name: "api", SpecJSON: "{}"})
+	_ = db.CreateService(ctx, &core.Service{ID: svcID, OrgID: orgID, Kind: "app", Engine: "auto", Name: "api", SpecJSON: "{}"})
 
 	gate := make(chan struct{})
 	var mu sync.Mutex
@@ -851,11 +851,11 @@ func TestCICDWebhookUploadAndWorkflow(t *testing.T) {
 	keyID, _ := crypto.NewID()
 	apiTok, _ := crypto.NewToken()
 	_ = db.CreateKey(ctx, &core.Key{ID: keyID, Name: "root", Hash: crypto.HashToken(apiTok), Scope: "admin"})
-	projID, _ := crypto.NewID()
-	_ = db.CreateProject(ctx, &core.Project{ID: projID, Name: "ci", Network: "lightr_net_" + projID})
+	orgID, _ := crypto.NewID()
+	_ = db.CreateOrg(ctx, &core.Org{ID: orgID, Name: "ci", Slug: "ci-" + orgID[:6]})
 	svcID, _ := crypto.NewID()
 	_ = db.CreateService(ctx, &core.Service{
-		ID: svcID, ProjectID: projID, Kind: "app", Engine: "image", Name: "web",
+		ID: svcID, OrgID: orgID, Kind: "app", Engine: "image", Name: "web",
 		Image: "ghcr.io/acme/web:v1", SpecJSON: "{}",
 	})
 
@@ -1120,20 +1120,20 @@ func TestProductionHardeningPass(t *testing.T) {
 	}
 
 	// 4. Atomic master key rotation (lightr rekey) across all encrypted tables.
-	projID, _ := crypto.NewID()
-	_ = db.CreateProject(ctx, &core.Project{ID: projID, Name: "rk", Network: "lightr_net_" + projID})
+	orgID, _ := crypto.NewID()
+	_ = db.CreateOrg(ctx, &core.Org{ID: orgID, Name: "rk", Slug: "rk-" + orgID[:6]})
 	provID, _ := crypto.NewID()
 	pc, _ := oldCipher.Encrypt(`{"secret":"p"}`, crypto.AAD("providers", "config_enc", provID))
 	_ = db.CreateProvider(ctx, &core.Provider{ID: provID, Kind: "dns", Driver: "cloudflare", Name: "cf", ConfigEnc: pc, Encrypted: true, Enabled: true})
 	dbSvcID, _ := crypto.NewID()
 	dbPwEnc, _ := oldCipher.Encrypt("dbsecret", crypto.AAD("services", "spec_json", dbSvcID))
 	dbSpec, _ := json.Marshal(core.DBSpec{Username: "u", PasswordEnc: dbPwEnc, Encrypted: true})
-	_ = db.CreateService(ctx, &core.Service{ID: dbSvcID, ProjectID: projID, Kind: "database", Engine: "postgres", Name: "pg", SpecJSON: string(dbSpec)})
+	_ = db.CreateService(ctx, &core.Service{ID: dbSvcID, OrgID: orgID, Kind: "database", Engine: "postgres", Name: "pg", SpecJSON: string(dbSpec)})
 	appSvcID, _ := crypto.NewID()
-	_ = db.CreateService(ctx, &core.Service{ID: appSvcID, ProjectID: projID, Kind: "app", Engine: "auto", Name: "web", SpecJSON: "{}"})
+	_ = db.CreateService(ctx, &core.Service{ID: appSvcID, OrgID: orgID, Kind: "app", Engine: "auto", Name: "web", SpecJSON: "{}"})
 	envID, _ := crypto.NewID()
 	evEnc, _ := oldCipher.Encrypt("envsecret", crypto.AAD("envs", "value_enc", envID))
-	_ = db.CreateEnv(ctx, &core.Env{ID: envID, ProjectID: projID, ServiceID: appSvcID, Environment: "prod", Key: "K", ValueEnc: evEnc, Encrypted: true})
+	_ = db.CreateEnv(ctx, &core.Env{ID: envID, OrgID: orgID, ServiceID: appSvcID, Environment: "prod", Key: "K", ValueEnc: evEnc, Encrypted: true})
 	domID, _ := crypto.NewID()
 	certPEM, keyPEM := makeSelfSignedPEM(t)
 	ce, _ := oldCipher.Encrypt(certPEM, crypto.AAD("domains", "cert_enc", domID))
@@ -1258,12 +1258,12 @@ func TestProductionHardeningPass(t *testing.T) {
 	if len(doc.Checks) < 5 {
 		t.Fatalf("expected structured doctor checks, got %+v", doc)
 	}
-	impRaw := `{"version":1,"projects":[{"id":"pppppppppppppppp","name":"imp","network":"lightr_net_imp"}],"services":[{"id":"ssssssssssssssss","project_id":"pppppppppppppppp","kind":"app","engine":"auto","name":"svc","spec_json":"{}"}],"domains":[{"id":"dddddddddddddddd","service_id":"ssssssssssssssss","hostname":"imp.example.com","port":8080,"https":true}]}`
+	impRaw := `{"version":1,"orgs":[{"id":"oooooooooooooooo","name":"imp","slug":"imp"}],"services":[{"id":"ssssssssssssssss","org_id":"oooooooooooooooo","kind":"app","engine":"auto","name":"svc","spec_json":"{}"}],"domains":[{"id":"dddddddddddddddd","service_id":"ssssssssssssssss","hostname":"imp.example.com","port":8080,"https":true}]}`
 	dry, err := system.Import(ctx, db, newCipher, []byte(impRaw), true)
-	if err != nil || !dry.DryRun || dry.Applied || dry.Create["projects"] != 1 {
+	if err != nil || !dry.DryRun || dry.Applied || dry.Create["orgs"] != 1 {
 		t.Fatalf("unexpected dry-run import: %+v err=%v", dry, err)
 	}
-	if _, err := db.GetProject(ctx, "pppppppppppppppp"); !errors.Is(err, core.ErrNotFound) {
+	if _, err := db.GetOrg(ctx, "oooooooooooooooo"); !errors.Is(err, core.ErrNotFound) {
 		t.Fatal("dry-run must not write to DB")
 	}
 	real, err := system.Import(ctx, db, newCipher, []byte(impRaw), false)
@@ -1513,12 +1513,12 @@ func TestOpenSourceReadinessPass(t *testing.T) {
 	var wNode core.Node
 	_ = json.Unmarshal(nRec.Body.Bytes(), &wNode)
 
-	projID, _ := crypto.NewID()
-	_ = db.CreateProject(ctx, &core.Project{ID: projID, Name: "cl", Network: "lightr_net_" + projID})
+	orgs, _ := db.ListOrgs(ctx)
+	orgID := orgs[0].ID
 	rSvcID, _ := crypto.NewID()
-	_ = db.CreateService(ctx, &core.Service{ID: rSvcID, ProjectID: projID, NodeID: wNode.ID, Kind: "app", Engine: "auto", Name: "remote", SpecJSON: `{"public_status":true}`, State: "running", ContainerID: "secret-cid", ContainerIP: "172.18.0.55", Port: 8080})
+	_ = db.CreateService(ctx, &core.Service{ID: rSvcID, OrgID: orgID, NodeID: wNode.ID, Kind: "app", Engine: "auto", Name: "remote", SpecJSON: `{"public_status":true}`, State: "running", ContainerID: "secret-cid", ContainerIP: "172.18.0.55", Port: 8080})
 	privSvcID, _ := crypto.NewID()
-	_ = db.CreateService(ctx, &core.Service{ID: privSvcID, ProjectID: projID, Kind: "app", Engine: "auto", Name: "hidden", SpecJSON: `{"public_status":false}`, State: "running"})
+	_ = db.CreateService(ctx, &core.Service{ID: privSvcID, OrgID: orgID, Kind: "app", Engine: "auto", Name: "hidden", SpecJSON: `{"public_status":false}`, State: "running"})
 
 	// Node deletion blocked while service exists (409 Conflict).
 	dnReq := httptest.NewRequest(http.MethodDelete, "/v1/nodes/"+wNode.ID, nil)
@@ -1594,10 +1594,10 @@ func TestZeroIPCodesAndProtectedPreviews(t *testing.T) {
 	h := apiSrv.Handler()
 
 	// 1. Internal service code format (<sanitized_name>-<6_alnum>), uniqueness, immutability across updates.
-	projID, _ := crypto.NewID()
-	_ = db.CreateProject(ctx, &core.Project{ID: projID, Name: "zeroip", Network: "lightr_net_" + projID})
+	orgID, _ := crypto.NewID()
+	_ = db.CreateOrg(ctx, &core.Org{ID: orgID, Name: "zeroip", Slug: "zeroip-" + orgID[:6]})
 	dbID, _ := crypto.NewID()
-	dbSvc := &core.Service{ID: dbID, ProjectID: projID, Kind: "database", Engine: "postgres", Name: "Install DB!!", SpecJSON: "{}", Port: 5432, ContainerIP: "172.18.0.99"}
+	dbSvc := &core.Service{ID: dbID, OrgID: orgID, Kind: "database", Engine: "postgres", Name: "Install DB!!", SpecJSON: "{}", Port: 5432, ContainerIP: "172.18.0.99"}
 	if err := db.CreateService(ctx, dbSvc); err != nil {
 		t.Fatalf("CreateService db: %v", err)
 	}
@@ -1631,12 +1631,15 @@ func TestZeroIPCodesAndProtectedPreviews(t *testing.T) {
 	// 3. Create owner session + app service.
 	setupRec := httptest.NewRecorder()
 	h.ServeHTTP(setupRec, httptest.NewRequest(http.MethodPost, "/v1/auth/setup", strings.NewReader(`{"email":"owner@example.com","name":"Owner","password":"strongpassword123"}`)))
-	var setupResp struct{ Token string `json:"token"` }
+	var setupResp struct {
+		Org   core.Org `json:"org"`
+		Token string   `json:"token"`
+	}
 	_ = json.Unmarshal(setupRec.Body.Bytes(), &setupResp)
 	ownerTok := setupResp.Token
 
 	appID, _ := crypto.NewID()
-	appSvc := &core.Service{ID: appID, ProjectID: projID, Kind: "app", Engine: "auto", Name: "web", SpecJSON: "{}", Port: 8080}
+	appSvc := &core.Service{ID: appID, OrgID: setupResp.Org.ID, Kind: "app", Engine: "auto", Name: "web", SpecJSON: "{}", Port: 8080}
 	_ = db.CreateService(ctx, appSvc)
 
 	// Preview MUST fail cleanly when no verified wildcard preview domain is configured.
@@ -1812,28 +1815,26 @@ func TestMultiOrgTeamsAndMoves(t *testing.T) {
 	apiSrv := api.NewServer(api.Deps{Version: "1.0.0", Config: cfg, DB: db, Cipher: cipher, Runner: runner, HookRPM: 100})
 	h := apiSrv.Handler()
 
-	// 1. Atomic first-time onboarding creates owner + org + owner membership + mandatory project.
+	// 1. Atomic first-time onboarding creates owner + org + owner membership.
 	sRec := httptest.NewRecorder()
 	h.ServeHTTP(sRec, httptest.NewRequest(http.MethodPost, "/v1/auth/setup", strings.NewReader(`{
 		"name":"Alice Owner","username":"alice","email":"alice@example.com",
-		"password":"strongpassword123","org_name":"Acme Org","org_slug":"acme","project_name":"core"
+		"password":"strongpassword123","org_name":"Acme Org","org_slug":"acme"
 	}`)))
 	if sRec.Code != http.StatusCreated {
 		t.Fatalf("setup failed: %d %s", sRec.Code, sRec.Body.String())
 	}
 	var setupResp struct {
-		User    core.User    `json:"user"`
-		Org     core.Org     `json:"org"`
-		Project core.Project `json:"project"`
-		Token   string       `json:"token"`
+		User  core.User `json:"user"`
+		Org   core.Org  `json:"org"`
+		Token string    `json:"token"`
 	}
 	_ = json.Unmarshal(sRec.Body.Bytes(), &setupResp)
-	if setupResp.User.Username != "alice" || setupResp.Org.Slug != "acme" || setupResp.Project.OrgID != setupResp.Org.ID {
+	if setupResp.User.Username != "alice" || setupResp.Org.Slug != "acme" {
 		t.Fatalf("unexpected setup response: %+v", setupResp)
 	}
 	aliceTok := setupResp.Token
 	orgA := setupResp.Org
-	projA := setupResp.Project
 
 	// Permanent 403 signup lock afterward.
 	lockRec := httptest.NewRecorder()
@@ -1851,7 +1852,7 @@ func TestMultiOrgTeamsAndMoves(t *testing.T) {
 		}
 	}
 
-	// Create Organization B + project B + private provider in Org A + service in Org A.
+	// Create Organization B + private provider in Org A + service in Org A.
 	oBReq := httptest.NewRequest(http.MethodPost, "/v1/orgs", strings.NewReader(`{"name":"Beta Org","slug":"beta"}`))
 	oBReq.Header.Set("Authorization", "Bearer "+aliceTok)
 	oBRec := httptest.NewRecorder()
@@ -1859,24 +1860,17 @@ func TestMultiOrgTeamsAndMoves(t *testing.T) {
 	var orgB core.Org
 	_ = json.Unmarshal(oBRec.Body.Bytes(), &orgB)
 
-	pBReq := httptest.NewRequest(http.MethodPost, "/v1/projects", strings.NewReader(`{"org_id":"`+orgB.ID+`","name":"beta-proj"}`))
-	pBReq.Header.Set("Authorization", "Bearer "+aliceTok)
-	pBRec := httptest.NewRecorder()
-	h.ServeHTTP(pBRec, pBReq)
-	var projB core.Project
-	_ = json.Unmarshal(pBRec.Body.Bytes(), &projB)
-
 	provID, _ := crypto.NewID()
 	_ = db.CreateProvider(ctx, &core.Provider{ID: provID, OrgID: orgA.ID, Kind: "git", Driver: "github_pat", Name: "acme-git", ConfigPlain: "{}", Encrypted: false, Enabled: true})
 
 	oldDBID, _ := crypto.NewID()
-	_ = db.CreateService(ctx, &core.Service{ID: oldDBID, ProjectID: projA.ID, Kind: "database", Engine: "postgres", Name: "old-db", SpecJSON: `{"db_name":"app","username":"u"}`, Port: 5432, State: "running"})
+	_ = db.CreateService(ctx, &core.Service{ID: oldDBID, OrgID: orgA.ID, Kind: "database", Engine: "postgres", Name: "old-db", SpecJSON: `{"db_name":"app","username":"u"}`, Port: 5432, State: "running"})
 	svcID, _ := crypto.NewID()
-	svc := &core.Service{ID: svcID, ProjectID: projA.ID, ProviderID: provID, Kind: "app", Engine: "auto", Name: "billing", SpecJSON: `{"depends_on":["` + oldDBID + `"]}`, Port: 8080, State: "running"}
+	svc := &core.Service{ID: svcID, OrgID: orgA.ID, ProviderID: provID, Kind: "app", Engine: "auto", Name: "billing", SpecJSON: `{"depends_on":["` + oldDBID + `"]}`, Port: 8080, State: "running"}
 	_ = db.CreateService(ctx, svc)
 	origCode := svc.Code
 	envID, _ := crypto.NewID()
-	_ = db.CreateEnv(ctx, &core.Env{ID: envID, OrgID: orgA.ID, ProjectID: projA.ID, ServiceID: svcID, Key: "DB_URL", ValuePlain: "{{service.old-db.URL}}", Encrypted: false})
+	_ = db.CreateEnv(ctx, &core.Env{ID: envID, OrgID: orgA.ID, ServiceID: svcID, Key: "DB_URL", ValuePlain: "{{service.old-db.URL}}", Encrypted: false})
 	domID, _ := crypto.NewID()
 	_ = db.CreateDomain(ctx, &core.Domain{ID: domID, ServiceID: svcID, Hostname: "pv-org-a.preview.example.com", Kind: "preview", Port: 8080, HTTPS: true})
 
@@ -1931,7 +1925,7 @@ func TestMultiOrgTeamsAndMoves(t *testing.T) {
 
 	// Bob CANNOT move service across orgs (dual-org admin required).
 	bobMove := httptest.NewRecorder()
-	bobMoveReq := httptest.NewRequest(http.MethodPost, "/v1/services/"+svcID+"/move", strings.NewReader(`{"target_project_id":"`+projB.ID+`","dry_run":true}`))
+	bobMoveReq := httptest.NewRequest(http.MethodPost, "/v1/services/"+svcID+"/move", strings.NewReader(`{"target_org_id":"`+orgB.ID+`","dry_run":true}`))
 	bobMoveReq.Header.Set("Authorization", "Bearer "+bobTok)
 	h.ServeHTTP(bobMove, bobMoveReq)
 	if bobMove.Code != http.StatusForbidden {
@@ -1979,7 +1973,7 @@ func TestMultiOrgTeamsAndMoves(t *testing.T) {
 	}
 
 	// 3. Cross-org service move dry-run detects broken deps, env refs, and cross-org provider leak.
-	dryReq := httptest.NewRequest(http.MethodPost, "/v1/services/"+svcID+"/move", strings.NewReader(`{"target_project_id":"`+projB.ID+`","dry_run":true}`))
+	dryReq := httptest.NewRequest(http.MethodPost, "/v1/services/"+svcID+"/move", strings.NewReader(`{"target_org_id":"`+orgB.ID+`","dry_run":true}`))
 	dryReq.Header.Set("Authorization", "Bearer "+aliceTok)
 	dryRec := httptest.NewRecorder()
 	h.ServeHTTP(dryRec, dryReq)
@@ -1996,7 +1990,7 @@ func TestMultiOrgTeamsAndMoves(t *testing.T) {
 
 	// Move without detach_providers fails closed (409).
 	blockMove := httptest.NewRecorder()
-	bmReq := httptest.NewRequest(http.MethodPost, "/v1/services/"+svcID+"/move", strings.NewReader(`{"target_project_id":"`+projB.ID+`","detach_providers":false}`))
+	bmReq := httptest.NewRequest(http.MethodPost, "/v1/services/"+svcID+"/move", strings.NewReader(`{"target_org_id":"`+orgB.ID+`","detach_providers":false}`))
 	bmReq.Header.Set("Authorization", "Bearer "+aliceTok)
 	h.ServeHTTP(blockMove, bmReq)
 	if blockMove.Code != http.StatusConflict {
@@ -2004,7 +1998,7 @@ func TestMultiOrgTeamsAndMoves(t *testing.T) {
 	}
 
 	// Real cross-org move with detach_providers=true preserves internal code & detaches Org A creds + writes dual-org audits.
-	mvReq := httptest.NewRequest(http.MethodPost, "/v1/services/"+svcID+"/move", strings.NewReader(`{"target_project_id":"`+projB.ID+`","detach_providers":true}`))
+	mvReq := httptest.NewRequest(http.MethodPost, "/v1/services/"+svcID+"/move", strings.NewReader(`{"target_org_id":"`+orgB.ID+`","detach_providers":true}`))
 	mvReq.Header.Set("Authorization", "Bearer "+aliceTok)
 	mvRec := httptest.NewRecorder()
 	h.ServeHTTP(mvRec, mvReq)
@@ -2012,7 +2006,7 @@ func TestMultiOrgTeamsAndMoves(t *testing.T) {
 		t.Fatalf("cross-org move failed: %d %s", mvRec.Code, mvRec.Body.String())
 	}
 	movedSvc, _ := db.GetService(ctx, svcID)
-	if movedSvc.ProjectID != projB.ID || movedSvc.Code != origCode || movedSvc.ProviderID != "" {
+	if movedSvc.OrgID != orgB.ID || movedSvc.Code != origCode || movedSvc.ProviderID != "" {
 		t.Fatalf("unexpected moved service state: %+v", movedSvc)
 	}
 	audA, _ := db.ListAudits(ctx, core.AuditFilter{OrgID: orgA.ID, Resource: "services"})
@@ -2033,19 +2027,6 @@ func TestMultiOrgTeamsAndMoves(t *testing.T) {
 	h.ServeHTTP(pvDeny, pvDenyReq)
 	if pvDeny.Code != http.StatusForbidden {
 		t.Fatalf("removed member MUST be denied preview access immediately, got %d", pvDeny.Code)
-	}
-
-	// Cross-org project move.
-	pmReq := httptest.NewRequest(http.MethodPost, "/v1/projects/"+projB.ID+"/move", strings.NewReader(`{"target_org_id":"`+orgA.ID+`","detach_providers":true}`))
-	pmReq.Header.Set("Authorization", "Bearer "+aliceTok)
-	pmRec := httptest.NewRecorder()
-	h.ServeHTTP(pmRec, pmReq)
-	if pmRec.Code != http.StatusOK {
-		t.Fatalf("project move failed: %d %s", pmRec.Code, pmRec.Body.String())
-	}
-	movedProj, _ := db.GetProject(ctx, projB.ID)
-	if movedProj.OrgID != orgA.ID {
-		t.Fatalf("expected project moved to orgA, got %+v", movedProj)
 	}
 }
 
@@ -2677,7 +2658,6 @@ func TestBatch1SecurityRemediations(t *testing.T) {
 	var setupResp struct {
 		User    core.User    `json:"user"`
 		Org     core.Org     `json:"org"`
-		Project core.Project `json:"project"`
 		Token   string       `json:"token"`
 	}
 	_ = json.Unmarshal(setupRec.Body.Bytes(), &setupResp)
@@ -2771,7 +2751,7 @@ func TestBatch1SecurityRemediations(t *testing.T) {
 	vkRec := doReq(http.MethodPost, "/v1/keys", ownerTok, `{"name":"readonly","scope":"viewer"}`)
 	var vk struct{ Token string `json:"token"` }
 	_ = json.Unmarshal(vkRec.Body.Bytes(), &vk)
-	if r := doReq(http.MethodPost, "/v1/projects", vk.Token, `{"org_id":"`+setupResp.Org.ID+`","name":"blocked"}`); r.Code != http.StatusForbidden {
+	if r := doReq(http.MethodPost, "/v1/services", vk.Token, `{"org_id":"`+setupResp.Org.ID+`","kind":"app","engine":"auto","name":"blocked"}`); r.Code != http.StatusForbidden {
 		t.Fatalf("user-bound viewer key must not exceed scope, got %d %s", r.Code, r.Body.String())
 	}
 
@@ -2798,17 +2778,17 @@ func TestBatch1SecurityRemediations(t *testing.T) {
 		}
 	}
 
-	// 5. Cross-org IDOR, deleteProject force fix, include_key owner+confirm guard, audit hook redaction.
-	svRec := doReq(http.MethodPost, "/v1/services", ownerTok, `{"project_id":"`+setupResp.Project.ID+`","kind":"app","engine":"auto","name":"app1"}`)
+	// 5. Cross-org IDOR, deleteOrg force fix, include_key owner+confirm guard, audit hook redaction.
+	svRec := doReq(http.MethodPost, "/v1/services", ownerTok, `{"org_id":"`+setupResp.Org.ID+`","kind":"app","engine":"auto","name":"app1"}`)
 	if svRec.Code != http.StatusCreated {
 		t.Fatalf("create service failed: %d %s", svRec.Code, svRec.Body.String())
 	}
 	var sv core.Service
 	_ = json.Unmarshal(svRec.Body.Bytes(), &sv)
 
-	// Project with active service must NOT delete without force=true.
-	if r := doReq(http.MethodDelete, "/v1/projects/"+setupResp.Project.ID, ownerTok, ""); r.Code != http.StatusConflict {
-		t.Fatalf("expected 409 deleting non-empty project without force=true, got %d", r.Code)
+	// Org with active service must NOT delete without force=true.
+	if r := doReq(http.MethodDelete, "/v1/orgs/"+setupResp.Org.ID, ownerTok, ""); r.Code != http.StatusConflict {
+		t.Fatalf("expected 409 deleting non-empty org without force=true, got %d", r.Code)
 	}
 	// Viewer cannot reveal secrets, mutate service, exec, console, backup with include_key, or delete.
 	envRec := doReq(http.MethodPost, "/v1/envs", ownerTok, `{"service_id":"`+sv.ID+`","key":"API_TOKEN","value":"supersecret","encrypted":true}`)
@@ -2940,8 +2920,7 @@ func TestBatch1SecurityRemediations(t *testing.T) {
 	rkCipher, _ := crypto.GenerateKeyFile(rkKey)
 	rkCT, _ := rkCipher.Encrypt("secret-val", crypto.AAD("envs", "value_enc", "e1"))
 	_, _ = rkDB.SQL().ExecContext(ctx, `INSERT INTO orgs (id, name, slug, created_at, updated_at) VALUES ('o1','O','o','t','t')`)
-	_, _ = rkDB.SQL().ExecContext(ctx, `INSERT INTO projects (id, org_id, name, network, created_at, updated_at) VALUES ('p1','o1','P','n1','t','t')`)
-	_, _ = rkDB.SQL().ExecContext(ctx, `INSERT INTO envs (id, project_id, environment, key, value_enc, encrypted, build_arg, created_at, updated_at) VALUES ('e1','p1','prod','K',?,1,0,'t','t')`, rkCT)
+	_, _ = rkDB.SQL().ExecContext(ctx, `INSERT INTO envs (id, org_id, environment, key, value_enc, encrypted, build_arg, created_at, updated_at) VALUES ('e1','o1','prod','K',?,1,0,'t','t')`, rkCT)
 	if _, err := crypto.Rekey(ctx, rkDB.SQL(), rkKey); err != nil {
 		t.Fatalf("Rekey failed: %v", err)
 	}
@@ -3129,13 +3108,12 @@ func TestBatch2SecurityAndNormalization(t *testing.T) {
 	var sr struct {
 		User    core.User    `json:"user"`
 		Org     core.Org     `json:"org"`
-		Project core.Project `json:"project"`
 		Token   string       `json:"token"`
 	}
 	_ = json.Unmarshal(sRec.Body.Bytes(), &sr)
 
 	// DB service DTO must NOT leak password_plain/password_enc/spec_json.
-	dbRec := do(http.MethodPost, "/v1/services", sr.Token, `{"project_id":"`+sr.Project.ID+`","kind":"database","engine":"postgres","name":"pg1","spec_json":"{\"db_name\":\"app\",\"username\":\"u\",\"password_plain\":\"ULTRA_SECRET_PW\",\"encrypted\":false}"}`)
+	dbRec := do(http.MethodPost, "/v1/services", sr.Token, `{"org_id":"`+sr.Org.ID+`","kind":"database","engine":"postgres","name":"pg1","spec_json":"{\"db_name\":\"app\",\"username\":\"u\",\"password_plain\":\"ULTRA_SECRET_PW\",\"encrypted\":false}"}`)
 	if dbRec.Code != http.StatusCreated {
 		t.Fatalf("create db failed: %d %s", dbRec.Code, dbRec.Body.String())
 	}
@@ -3417,14 +3395,14 @@ func TestBatch3HardeningSuite(t *testing.T) {
 	}
 	var sr struct{ Token string `json:"token"` }
 	_ = json.Unmarshal(sRec.Body.Bytes(), &sr)
-	csrfBad := httptest.NewRequest(http.MethodPost, "/v1/projects", strings.NewReader(`{"name":"x"}`))
+	csrfBad := httptest.NewRequest(http.MethodPost, "/v1/orgs", strings.NewReader(`{"name":"x"}`))
 	csrfBad.AddCookie(&http.Cookie{Name: "lightr_session", Value: sr.Token})
 	csrfBadRec := httptest.NewRecorder()
 	h.ServeHTTP(csrfBadRec, csrfBad)
 	if csrfBadRec.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 CSRF rejection without Origin, got %d", csrfBadRec.Code)
 	}
-	csrfOK := httptest.NewRequest(http.MethodPost, "/v1/projects", strings.NewReader(`{"name":"x"}`))
+	csrfOK := httptest.NewRequest(http.MethodPost, "/v1/orgs", strings.NewReader(`{"name":"x"}`))
 	csrfOK.AddCookie(&http.Cookie{Name: "lightr_session", Value: sr.Token})
 	csrfOK.Header.Set("Origin", "https://ops.example.com")
 	csrfOKRec := httptest.NewRecorder()
@@ -3455,13 +3433,13 @@ func TestBatch3HardeningSuite(t *testing.T) {
 	}
 	wg.Wait()
 
-	// Confirm strictly 41 application tables remain after Batch 3.
+	// Confirm strictly 40 application tables remain after org-scoped refactor.
 	var tblCnt int
 	if err := db.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != 'goose_db_version'`).Scan(&tblCnt); err != nil {
 		t.Fatalf("table count: %v", err)
 	}
-	if tblCnt != 41 {
-		t.Fatalf("expected strictly 41 application tables, got %d", tblCnt)
+	if tblCnt != 40 {
+		t.Fatalf("expected strictly 40 application tables, got %d", tblCnt)
 	}
 }
 
@@ -3536,14 +3514,13 @@ func TestEventBusStreamsOpenAPIAndPagination(t *testing.T) {
 	var sr struct {
 		Token   string       `json:"token"`
 		Org     core.Org     `json:"org"`
-		Project core.Project `json:"project"`
 	}
 	_ = json.Unmarshal(setup.Body.Bytes(), &sr)
 
 	// Create 3 services & verify uniform pagination metadata + sort + query filtering.
 	var svcID string
 	for _, nm := range []string{"alpha", "beta", "gamma"} {
-		r := do(http.MethodPost, "/v1/services", sr.Token, `{"project_id":"`+sr.Project.ID+`","name":"`+nm+`","kind":"app","engine":"dockerfile"}`)
+		r := do(http.MethodPost, "/v1/services", sr.Token, `{"org_id":"`+sr.Org.ID+`","name":"`+nm+`","kind":"app","engine":"dockerfile"}`)
 		if r.Code != http.StatusCreated {
 			t.Fatalf("create service %s: %d %s", nm, r.Code, r.Body.String())
 		}
@@ -3556,10 +3533,7 @@ func TestEventBusStreamsOpenAPIAndPagination(t *testing.T) {
 		t.Fatalf("pagination metadata missing/invalid: %s", listRec.Body.String())
 	}
 
-	// PATCH CRUD gap checks: project rename & service update.
-	if r := do(http.MethodPatch, "/v1/projects/"+sr.Project.ID, sr.Token, `{"name":"proj-renamed"}`); r.Code != http.StatusOK || !strings.Contains(r.Body.String(), "proj-renamed") {
-		t.Fatalf("PATCH project failed: %d %s", r.Code, r.Body.String())
-	}
+	// PATCH CRUD gap checks: service update.
 	if r := do(http.MethodPatch, "/v1/services/"+svcID, sr.Token, `{"environment":"staging"}`); r.Code != http.StatusOK || !strings.Contains(r.Body.String(), "staging") {
 		t.Fatalf("PATCH service failed: %d %s", r.Code, r.Body.String())
 	}
@@ -3620,7 +3594,6 @@ func TestEventBusStreamsOpenAPIAndPagination(t *testing.T) {
 		"/v1/services/{id}/exec",
 		"/v1/services/{id}/console",
 		"/v1/system/logs",
-		"/v1/projects/{id}",
 		"/v1/services/{id}",
 		"/v1/providers/{id}",
 		"/v1/schedules/{id}",
@@ -3672,7 +3645,7 @@ func TestEventBusStreamsOpenAPIAndPagination(t *testing.T) {
 	cpx.SetTransport(wSrv.Client().Transport)
 	srv2 := api.NewServer(api.Deps{Version: "1.10.0", Config: cfg, DB: db, Cipher: cipher, Runner: runner, Queue: jobs.NewQueue(runner), Cluster: cpx})
 	rSvcID, _ := crypto.NewID()
-	_ = db.CreateService(ctx, &core.Service{ID: rSvcID, ProjectID: sr.Project.ID, NodeID: nodeID, Kind: "database", Engine: "postgres", Name: "remotedb", SpecJSON: "{}"})
+	_ = db.CreateService(ctx, &core.Service{ID: rSvcID, OrgID: sr.Org.ID, NodeID: nodeID, Kind: "database", Engine: "postgres", Name: "remotedb", SpecJSON: "{}"})
 	for _, ep := range []string{"/v1/services/" + rSvcID + "/stats", "/v1/services/" + rSvcID + "/logs", "/v1/services/" + rSvcID + "/console"} {
 		req := httptest.NewRequest(http.MethodGet, ep, nil)
 		req.Header.Set("Authorization", "Bearer "+sr.Token)
@@ -3683,13 +3656,13 @@ func TestEventBusStreamsOpenAPIAndPagination(t *testing.T) {
 		}
 	}
 
-	// Confirm strictly 41 application tables remain.
+	// Confirm strictly 40 application tables remain.
 	var tblCnt int
 	if err := db.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != 'goose_db_version'`).Scan(&tblCnt); err != nil {
 		t.Fatalf("table count: %v", err)
 	}
-	if tblCnt != 41 {
-		t.Fatalf("expected strictly 41 application tables, got %d", tblCnt)
+	if tblCnt != 40 {
+		t.Fatalf("expected strictly 40 application tables, got %d", tblCnt)
 	}
 }
 
@@ -3870,7 +3843,6 @@ func TestUpgradeCleanupAndAISecurity(t *testing.T) {
 	var sr struct {
 		Token   string       `json:"token"`
 		Org     core.Org     `json:"org"`
-		Project core.Project `json:"project"`
 	}
 	_ = json.Unmarshal(setup.Body.Bytes(), &sr)
 
@@ -3908,7 +3880,7 @@ func TestUpgradeCleanupAndAISecurity(t *testing.T) {
 	// Create vulnerable DB (old Postgres 13 + plaintext password) and plaintext leaked sk- env var.
 	plainDBPass := "SUPER_PLAIN_DB_PASSWORD_XYZ"
 	leakedSK := "sk-proj-LEAKEDSECRETKEYVALUE12345678"
-	dbRec := do(http.MethodPost, "/v1/services", sr.Token, `{"project_id":"`+sr.Project.ID+`","name":"oldpg","kind":"database","engine":"postgres","spec_json":"{\"version\":\"13\",\"db_name\":\"app\",\"username\":\"pg\",\"password_plain\":\"`+plainDBPass+`\",\"encrypted\":false}"}`)
+	dbRec := do(http.MethodPost, "/v1/services", sr.Token, `{"org_id":"`+sr.Org.ID+`","name":"oldpg","kind":"database","engine":"postgres","spec_json":"{\"version\":\"13\",\"db_name\":\"app\",\"username\":\"pg\",\"password_plain\":\"`+plainDBPass+`\",\"encrypted\":false}"}`)
 	var dbDTO api.ServiceDTO
 	_ = json.Unmarshal(dbRec.Body.Bytes(), &dbDTO)
 	_ = do(http.MethodPost, "/v1/envs", sr.Token, `{"service_id":"`+dbDTO.ID+`","key":"OPENAI_KEY","value":"`+leakedSK+`","encrypted":false}`)
@@ -4022,7 +3994,6 @@ func TestReleaseGateManualUpdateAndBuildRetention(t *testing.T) {
 	var sr struct {
 		Token   string       `json:"token"`
 		Org     core.Org     `json:"org"`
-		Project core.Project `json:"project"`
 	}
 	_ = json.Unmarshal(setup.Body.Bytes(), &sr)
 
@@ -4037,17 +4008,17 @@ func TestReleaseGateManualUpdateAndBuildRetention(t *testing.T) {
 	}
 
 	// Normal data endpoint is blocked with HTTP 426 when frontend release is disallowed.
-	blk := do(http.MethodPost, "/v1/projects", sr.Token, "2.0.0", `{"name":"should-not-exist"}`)
+	blk := do(http.MethodPost, "/v1/orgs", sr.Token, "2.0.0", `{"name":"should-not-exist"}`)
 	if blk.Code != http.StatusUpgradeRequired {
 		t.Fatalf("expected 426 lock state on unpermitted frontend mutation, got %d %s", blk.Code, blk.Body.String())
 	}
-	projs, _ := db.ListProjects(ctx)
-	if len(projs) != 1 {
-		t.Fatalf("expected zero partial mutations when release gate blocks request, got %d projects", len(projs))
+	orgs, _ := db.ListOrgs(ctx)
+	if len(orgs) != 1 {
+		t.Fatalf("expected zero partial mutations when release gate blocks request, got %d orgs", len(orgs))
 	}
 
 	// Deploy hook blocks unpermitted frontend releases cleanly with 426 before queuing.
-	svcRec := do(http.MethodPost, "/v1/services", sr.Token, "", `{"project_id":"`+sr.Project.ID+`","name":"webapp","kind":"app","engine":"image","image":"ghcr.io/org/webapp:1.0.0"}`)
+	svcRec := do(http.MethodPost, "/v1/services", sr.Token, "", `{"org_id":"`+sr.Org.ID+`","name":"webapp","kind":"app","engine":"image","image":"ghcr.io/org/webapp:1.0.0"}`)
 	var svc api.ServiceDTO
 	_ = json.Unmarshal(svcRec.Body.Bytes(), &svc)
 	rotRec := do(http.MethodPost, "/v1/services/"+svc.ID+"/hook", sr.Token, "", "")
@@ -4065,13 +4036,13 @@ func TestReleaseGateManualUpdateAndBuildRetention(t *testing.T) {
 	if r := do(http.MethodGet, "/v1/release/handshake?frontend_version=1.12.0", sr.Token, "", ""); !strings.Contains(r.Body.String(), `"allowed":true`) {
 		t.Fatalf("expected approved release allowed: %s", r.Body.String())
 	}
-	if r := do(http.MethodGet, "/v1/projects", sr.Token, "1.12.0", ""); r.Code != http.StatusOK {
+	if r := do(http.MethodGet, "/v1/services", sr.Token, "1.12.0", ""); r.Code != http.StatusOK {
 		t.Fatalf("expected approved frontend allowed on data endpoint, got %d", r.Code)
 	}
 	if r := do(http.MethodDelete, "/v1/release/approve/1.12.0", sr.Token, "", ""); r.Code != http.StatusOK {
 		t.Fatalf("revoke failed: %d", r.Code)
 	}
-	if r := do(http.MethodGet, "/v1/projects", sr.Token, "1.12.0", ""); r.Code != http.StatusUpgradeRequired {
+	if r := do(http.MethodGet, "/v1/services", sr.Token, "1.12.0", ""); r.Code != http.StatusUpgradeRequired {
 		t.Fatalf("expected 426 after release revocation, got %d", r.Code)
 	}
 
@@ -4148,7 +4119,6 @@ func TestMigrationBackupsAndShield(t *testing.T) {
 	var sr struct {
 		Token   string       `json:"token"`
 		Org     core.Org     `json:"org"`
-		Project core.Project `json:"project"`
 	}
 	_ = json.Unmarshal(setupRec.Body.Bytes(), &sr)
 
@@ -4177,7 +4147,7 @@ func TestMigrationBackupsAndShield(t *testing.T) {
 
 	// Seed a service & domain then export, serve over pinned TLS, pull, and restore to a fresh destination.
 	svcID, _ := crypto.NewID()
-	_ = srcDB.CreateService(ctx, &core.Service{ID: svcID, ProjectID: sr.Project.ID, Kind: "app", Engine: "auto", Name: "web", State: "running", Port: 8080})
+	_ = srcDB.CreateService(ctx, &core.Service{ID: svcID, OrgID: sr.Org.ID, Kind: "app", Engine: "auto", Name: "web", State: "running", Port: 8080})
 	domID, _ := crypto.NewID()
 	_ = srcDB.CreateDomain(ctx, &core.Domain{ID: domID, ServiceID: svcID, Hostname: "web.example.com", Kind: "production", Port: 8080, HTTPS: true})
 
@@ -4625,7 +4595,7 @@ func TestRepeatedAttemptProtection(t *testing.T) {
 
 	// 8. API key & migration key repeated-guess blocking.
 	for i := range 4 {
-		req := httptest.NewRequest(http.MethodGet, "/v1/projects", nil)
+		req := httptest.NewRequest(http.MethodGet, "/v1/services", nil)
 		req.RemoteAddr = "203.0.113.30:1234"
 		req.Header.Set("Authorization", "Bearer badkey"+strings.Repeat("0", 58))
 		rec := httptest.NewRecorder()
@@ -4745,11 +4715,10 @@ func TestFullSystemBackupAndRecovery(t *testing.T) {
 	var sr struct {
 		Token   string       `json:"token"`
 		Org     core.Org     `json:"org"`
-		Project core.Project `json:"project"`
 	}
 	_ = json.Unmarshal(setupRec.Body.Bytes(), &sr)
 	svcID, _ := crypto.NewID()
-	_ = db.CreateService(ctx, &core.Service{ID: svcID, ProjectID: sr.Project.ID, Kind: "app", Engine: "auto", Name: "api", State: "running", Port: 8080})
+	_ = db.CreateService(ctx, &core.Service{ID: svcID, OrgID: sr.Org.ID, Kind: "app", Engine: "auto", Name: "api", State: "running", Port: 8080})
 	domID, _ := crypto.NewID()
 	_ = db.CreateDomain(ctx, &core.Domain{ID: domID, ServiceID: svcID, Hostname: "api.acme.example.com", Kind: "production", Port: 8080, HTTPS: true})
 	_, _ = db.SetSetting(ctx, "custom_marker", "v1-original")
@@ -4977,14 +4946,14 @@ func TestSchemaModelAndWorkflowGate(t *testing.T) {
 	}
 	defer db.Close()
 
-	// 1. Canonical baseline schema verification: 41 tables, WAL, FK=1, integrity ok.
+	// 1. Canonical baseline schema verification: 40 tables, WAL, FK=1, integrity ok.
 	var tblCount, fkOn, migVer int
 	var jMode, integ string
 	if err := db.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != 'goose_db_version'`).Scan(&tblCount); err != nil {
 		t.Fatal(err)
 	}
-	if tblCount != 41 {
-		t.Fatalf("expected exactly 41 normalized application tables, got %d", tblCount)
+	if tblCount != 40 {
+		t.Fatalf("expected exactly 40 normalized application tables, got %d", tblCount)
 	}
 	_ = db.SQL().QueryRowContext(ctx, `PRAGMA journal_mode;`).Scan(&jMode)
 	_ = db.SQL().QueryRowContext(ctx, `PRAGMA foreign_keys;`).Scan(&fkOn)
@@ -5022,7 +4991,6 @@ func TestSchemaModelAndWorkflowGate(t *testing.T) {
 	var sr struct {
 		Token   string       `json:"token"`
 		Org     core.Org     `json:"org"`
-		Project core.Project `json:"project"`
 	}
 	_ = json.Unmarshal(setupRec.Body.Bytes(), &sr)
 
@@ -5070,7 +5038,7 @@ func TestSchemaModelAndWorkflowGate(t *testing.T) {
 
 	// 4. Verify FK RESTRICT on node deletion when a service exists, and CASCADE on org delete.
 	svcID, _ := crypto.NewID()
-	_ = db.CreateService(ctx, &core.Service{ID: svcID, ProjectID: sr.Project.ID, Kind: "app", Engine: "auto", Name: "gate-app", State: "stopped", Port: 8080})
+	_ = db.CreateService(ctx, &core.Service{ID: svcID, OrgID: sr.Org.ID, Kind: "app", Engine: "auto", Name: "gate-app", State: "stopped", Port: 8080})
 	if err := db.DeleteNode(ctx, core.LocalNodeID); err == nil {
 		t.Fatal("expected FK RESTRICT to block deleting node hosting a service")
 	}
@@ -5611,7 +5579,7 @@ func TestOpenCoreEnterpriseLicensing(t *testing.T) {
 	}
 
 	// 1. Community mode (no key): core works 100% unrestricted; capabilities & handshake report community flags.
-	if r := do(http.MethodGet, "/v1/projects", sr.Token, ""); r.Code != http.StatusOK {
+	if r := do(http.MethodGet, "/v1/services", sr.Token, ""); r.Code != http.StatusOK {
 		t.Fatalf("core endpoint must work unrestricted in community mode: %d", r.Code)
 	}
 	if r := do(http.MethodGet, "/v1/auth/capabilities", "", ""); r.Code != http.StatusOK || !strings.Contains(r.Body.String(), `"edition":"community"`) || !strings.Contains(r.Body.String(), `"cluster":false`) {
@@ -5717,7 +5685,7 @@ func TestOpenCoreEnterpriseLicensing(t *testing.T) {
 	if r := do(http.MethodGet, "/v1/enterprise/compliance/export", sr.Token, ""); r.Code != http.StatusPaymentRequired {
 		t.Fatalf("expected enterprise endpoint locked after grace expiry, got %d", r.Code)
 	}
-	if r := do(http.MethodGet, "/v1/projects", sr.Token, ""); r.Code != http.StatusOK {
+	if r := do(http.MethodGet, "/v1/services", sr.Token, ""); r.Code != http.StatusOK {
 		t.Fatalf("expected core endpoints 100%% live after license expiry, got %d", r.Code)
 	}
 

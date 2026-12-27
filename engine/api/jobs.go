@@ -40,13 +40,9 @@ func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
 	}
 	if svcID == "" && orgID != "" {
 		allowedSvc := map[string]bool{}
-		if projs, err := s.d.DB.ListOrgProjects(r.Context(), orgID); err == nil {
-			for _, pr := range projs {
-				if svcs, err := s.d.DB.ListServices(r.Context(), pr.ID, ""); err == nil {
-					for _, sv := range svcs {
-						allowedSvc[sv.ID] = true
-					}
-				}
+		if svcs, err := s.d.DB.ListServices(r.Context(), orgID, ""); err == nil {
+			for _, sv := range svcs {
+				allowedSvc[sv.ID] = true
 			}
 		}
 		f := make([]core.Job, 0, len(list))

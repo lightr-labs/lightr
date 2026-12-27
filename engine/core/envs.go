@@ -10,8 +10,7 @@ import (
 type Env struct {
 	ID          string `json:"id"`
 	OrgID       string `json:"org_id,omitempty"`
-	ProjectID   string `json:"project_id,omitempty"`
-	ServiceID   string `json:"service_id,omitempty"` // empty = project-level shared env
+	ServiceID   string `json:"service_id,omitempty"` // empty = org-level shared env
 	Environment string `json:"environment,omitempty"`
 	Key         string `json:"key"`
 	ValueEnc    string `json:"-"`
@@ -22,17 +21,16 @@ type Env struct {
 	UpdatedAt   string `json:"updated_at"`
 }
 
-const envCols = `id, org_id, project_id, service_id, environment, key, value_enc, value_plain, encrypted, build_arg, created_at, updated_at`
+const envCols = `id, org_id, service_id, environment, key, value_enc, value_plain, encrypted, build_arg, created_at, updated_at`
 
 func scanEnv(sc interface{ Scan(...any) error }) (*Env, error) {
 	var e Env
-	var orgID, projID, svcID, vEnc, vPlain sql.NullString
+	var orgID, svcID, vEnc, vPlain sql.NullString
 	var enc, barg int
-	if err := sc.Scan(&e.ID, &orgID, &projID, &svcID, &e.Environment, &e.Key, &vEnc, &vPlain, &enc, &barg, &e.CreatedAt, &e.UpdatedAt); err != nil {
+	if err := sc.Scan(&e.ID, &orgID, &svcID, &e.Environment, &e.Key, &vEnc, &vPlain, &enc, &barg, &e.CreatedAt, &e.UpdatedAt); err != nil {
 		return nil, err
 	}
 	e.OrgID = orgID.String
-	e.ProjectID = projID.String
 	e.ServiceID = svcID.String
 	e.ValueEnc = vEnc.String
 	e.ValuePlain = vPlain.String
@@ -49,24 +47,21 @@ func (d *DB) CreateEnv(ctx context.Context, e *Env) error {
 	if e.UpdatedAt == "" {
 		e.UpdatedAt = now
 	}
-	if e.ServiceID != "" && e.ProjectID == "" {
+	if e.ServiceID != "" {
 		if svc, err := d.GetService(ctx, e.ServiceID); err == nil {
-			e.ProjectID = svc.ProjectID
+			if e.OrgID == "" {
+				e.OrgID = svc.OrgID
+			}
 			if e.Environment == "" {
 				e.Environment = svc.Environment
 			}
 		}
 	}
-	if e.OrgID == "" && e.ProjectID != "" {
-		if p, err := d.GetProject(ctx, e.ProjectID); err == nil {
-			e.OrgID = p.OrgID
-		}
-	}
 	if e.Environment == "" {
 		e.Environment = "prod"
 	}
-	_, err := d.sql.ExecContext(ctx, `INSERT INTO envs (`+envCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		e.ID, nullString(e.OrgID), nullString(e.ProjectID), nullString(e.ServiceID), e.Environment, e.Key,
+	_, err := d.sql.ExecContext(ctx, `INSERT INTO envs (`+envCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		e.ID, nullString(e.OrgID), nullString(e.ServiceID), e.Environment, e.Key,
 		nullString(e.ValueEnc), nullString(e.ValuePlain),
 		boolToInt(e.Encrypted), boolToInt(e.BuildArg), e.CreatedAt, e.UpdatedAt,
 	)
@@ -94,11 +89,11 @@ func (d *DB) GetEnvByKey(ctx context.Context, serviceID, key string) (*Env, erro
 	return e, err
 }
 
-func (d *DB) GetProjectEnvByKey(ctx context.Context, projectID, environment, key string) (*Env, error) {
+func (d *DB) GetOrgEnvByKey(ctx context.Context, orgID, environment, key string) (*Env, error) {
 	if environment == "" {
 		environment = "prod"
 	}
-	row := d.sql.QueryRowContext(ctx, `SELECT `+envCols+` FROM envs WHERE project_id = ? AND service_id IS NULL AND environment = ? AND key = ?`, projectID, environment, key)
+	row := d.sql.QueryRowContext(ctx, `SELECT `+envCols+` FROM envs WHERE org_id = ? AND service_id IS NULL AND environment = ? AND key = ?`, orgID, environment, key)
 	e, err := scanEnv(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -123,9 +118,9 @@ func (d *DB) ListEnvs(ctx context.Context, serviceID string) ([]Env, error) {
 	return out, rows.Err()
 }
 
-func (d *DB) ListProjectEnvs(ctx context.Context, projectID, environment string) ([]Env, error) {
-	q := `SELECT ` + envCols + ` FROM envs WHERE project_id = ? AND service_id IS NULL`
-	args := []any{projectID}
+func (d *DB) ListOrgEnvs(ctx context.Context, orgID, environment string) ([]Env, error) {
+	q := `SELECT ` + envCols + ` FROM envs WHERE org_id = ? AND service_id IS NULL`
+	args := []any{orgID}
 	if environment != "" {
 		q += ` AND environment = ?`
 		args = append(args, environment)

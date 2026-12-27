@@ -98,14 +98,10 @@ func (s *Server) systemStream(w http.ResponseWriter, r *http.Request) {
 		allowedSvc := map[string]bool{}
 		svcList := []ServiceDTO{}
 		for oid := range allowedOrgs {
-			if projs, err := s.d.DB.ListOrgProjects(r.Context(), oid); err == nil {
-				for _, pr := range projs {
-					if svcs, err := s.d.DB.ListServices(r.Context(), pr.ID, ""); err == nil {
-						for _, sv := range svcs {
-							allowedSvc[sv.ID] = true
-							svcList = append(svcList, toServiceDTO(sv))
-						}
-					}
+			if svcs, err := s.d.DB.ListServices(r.Context(), oid, ""); err == nil {
+				for _, sv := range svcs {
+					allowedSvc[sv.ID] = true
+					svcList = append(svcList, toServiceDTO(sv))
 				}
 			}
 		}

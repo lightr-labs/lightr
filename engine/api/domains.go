@@ -279,3 +279,50 @@ func (s *Server) updateDomainTLS(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, dom)
 }
+
+func (s *Server) retryDomainTLS(w http.ResponseWriter, r *http.Request) {
+	dom, ok := s.requireDomainAccess(w, r, r.PathValue("id"), "developer")
+	if !ok {
+		return
+	}
+	var caddyErr string
+	if s.d.Caddy == nil {
+		caddyErr = "caddy manager is unavailable"
+	} else if err := s.d.Caddy.Sync(r.Context()); err != nil {
+		caddyErr = err.Error()
+	}
+	var res dns.Result
+	if s.d.DNS != nil {
+		if v, err := s.d.DNS.VerifyDomain(r.Context(), dom.ID); err == nil {
+			res = s.enrichDNSResult(v)
+		}
+	}
+	tlsState := "pending"
+	switch strings.ToLower(strings.TrimSpace(res.SSLStatus)) {
+	case "valid", "active", "issued", "ok":
+		tlsState = "active"
+	case "error", "failed", "expired":
+		tlsState = "failed"
+	default:
+		if res.Status == "verified" || res.Status == "cloudflare_proxied" {
+			tlsState = "issuing"
+		}
+	}
+	lastErr := res.Error
+	if caddyErr != "" {
+		tlsState = "failed"
+		if lastErr != "" {
+			lastErr = caddyErr + "; " + lastErr
+		} else {
+			lastErr = caddyErr
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"domain_id":  dom.ID,
+		"hostname":   dom.Hostname,
+		"dns_status": res.Status,
+		"ssl_status": res.SSLStatus,
+		"tls_state":  tlsState,
+		"last_error": lastErr,
+	})
+}

@@ -1,13 +1,17 @@
 "use client";
 
 import {
+  Activity01Icon,
   ArrowLeft01Icon,
   ArrowUp02Icon,
-  CloudUploadIcon,
+  CommandLineIcon,
   Copy01Icon,
   Globe02Icon,
+  Home03Icon,
   PlayIcon,
   RefreshIcon,
+  ScrollIcon,
+  Settings02Icon,
   StopIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -19,18 +23,22 @@ import { toast } from "sonner";
 import { AttachDomains } from "@/components/domains/attach";
 import { UpgradeDialog } from "@/components/databases/upgrade";
 import { LogsPanel } from "@/components/live/logs";
+import { QueryWorkbench } from "@/components/live/query";
 import { TerminalPanel } from "@/components/live/terminal";
 import { FadeIn } from "@/components/motion/motion";
+import { ResourceBackups } from "@/components/shared/backups";
 import { StateBadge } from "@/components/shared/badge";
 import { ConfirmDialog } from "@/components/shared/confirm";
 import { EnvEditor } from "@/components/shared/envs";
 import { DatabaseMark } from "@/components/shared/marks";
+import { ResourceMetrics } from "@/components/shared/metrics";
 import { MountsEditor } from "@/components/shared/mounts";
 import { useOrgContext } from "@/components/shell/context";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Segment } from "@/components/ui/segment";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   Table,
@@ -42,11 +50,17 @@ import {
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { errorMessage } from "@/lib/api/errors";
-import { useServiceConnection, useUpdateServiceLimits } from "@/lib/api/platform";
+import {
+  useMounts,
+  useServiceConnection,
+  useUpdateServiceLimits,
+  type ServiceConnectionDTO,
+} from "@/lib/api/platform";
 import {
   useDeleteService,
   useDeployService,
   useDomainsWithTarget,
+  useEnvs,
   useService,
   useServiceAction,
   useServiceJobs,
@@ -59,16 +73,17 @@ export function DatabasePage({ id }: { id: string }) {
   const { data: conn } = useServiceConnection(id);
   const { data: domainMeta } = useDomainsWithTarget(id);
   const { data: jobs = [] } = useServiceJobs(id);
+  const { data: envs = [] } = useEnvs(id);
+  const { data: mounts = [] } = useMounts(id);
   const action = useServiceAction();
   const deploy = useDeployService();
   const update = useUpdateServiceLimits();
   const del = useDeleteService();
 
   const [tab, setTab] = useState("overview");
-  const [consoleMode, setConsoleMode] = useState<"console" | "exec">("console");
+  const [consoleMode, setConsoleMode] = useState<"query" | "console" | "exec">("query");
   const [upgradeOpen, setUpgradeOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
-  const [backupBusy, setBackupBusy] = useState(false);
   const [showPass, setShowPass] = useState(false);
   const [draftName, setDraftName] = useState("");
   const [draftEnv, setDraftEnv] = useState("");
@@ -79,6 +94,7 @@ export function DatabasePage({ id }: { id: string }) {
     return (
       <div className="flex flex-col gap-4">
         <Skeleton className="h-10 w-64" />
+        <Skeleton className="h-9 w-full" />
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           <Skeleton className="h-56 w-full rounded-lg" />
           <Skeleton className="h-56 w-full rounded-lg" />
@@ -117,16 +133,28 @@ export function DatabasePage({ id }: { id: string }) {
     cpu_limit?: number;
     db_version?: string;
     volume_path?: string;
+    connection?: ServiceConnectionDTO;
   };
+  const dbConn: ServiceConnectionDTO | null | undefined = conn ?? svcMeta.connection;
+  const dbNameVal = dbConn?.database || dbConn?.db_name || "";
+  const dbUserVal = dbConn?.username || "";
+  const dbPassVal = dbConn?.password || "";
+  const internalURI = dbConn?.internal_uri || dbConn?.internal_url || dbConn?.connection_url || "";
+  const internalHTTPURI = dbConn?.internal_http_uri || dbConn?.internal_http_url || "";
+  const externalURI = dbConn?.external_uri || dbConn?.external_url || dbConn?.external_domain_url || "";
+  const externalIPURI = dbConn?.external_ip_uri || dbConn?.external_ip_url || "";
+  const externalHTTPURI = dbConn?.external_http_uri || dbConn?.external_http_url || "";
+  const maskURI = (uri: string) =>
+    uri.replace(/:\/\/([^:@/]*):([^@/]+)@/, (_, u: string) => `://${u}:••••••@`);
   const versionLabel =
     service.image ||
-    `${service.engine}${conn?.version || svcMeta.db_version ? `:${conn?.version || svcMeta.db_version}` : ""}`;
+    `${service.engine}:${dbConn?.version || svcMeta.db_version || "latest"}`;
   const effectiveName = draftName || displayName;
   const effectiveEnv = draftEnv || service.environment;
   const effectiveMem = draftMem || String(svcMeta.memory_mb || 512);
   const effectiveCpu = draftCpu || String(svcMeta.cpu_limit || 1);
   const latestBackup = jobs.find((j) => j.kind === "backup");
-  const latestJob = jobs[0];
+  const extActive = Boolean((dbConn?.external_enabled ?? dbConn?.expose_external) && dbConn?.external_port);
 
   const onStart = () => {
     void action
@@ -146,50 +174,10 @@ export function DatabasePage({ id }: { id: string }) {
       });
   };
 
-  const onRestart = () => {
-    void action
-      .mutateAsync({ id: service.id, action: "restart" })
-      .then(() => toast.success("Restarted."))
-      .catch((err) => toast.error(errorMessage(err)));
-  };
-
-  const onStop = () => {
-    void action
-      .mutateAsync({ id: service.id, action: "stop" })
-      .then(() => toast.success("Stopped."))
-      .catch((err) => toast.error(errorMessage(err)));
-  };
-
-  const runBackup = async () => {
-    setBackupBusy(true);
-    try {
-      const res = await fetch(
-        `/api/engine/v1/services/${encodeURIComponent(service.id)}/backup`,
-        { method: "POST", credentials: "same-origin" },
-      );
-      if (!res.ok) {
-        const text = await res.text();
-        let errMsg = `HTTP ${res.status}`;
-        try {
-          const body = JSON.parse(text) as { error?: string } | null;
-          if (body?.error) errMsg = body.error;
-        } catch {
-          if (text.trim()) errMsg = text.trim();
-        }
-        throw new Error(errMsg);
-      }
-      toast.success("Backup queued.");
-    } catch (err) {
-      toast.error(errorMessage(err));
-    } finally {
-      setBackupBusy(false);
-    }
-  };
-
   return (
     <FadeIn className="flex w-full flex-col gap-5 pb-10">
       {/* Cohesive full-width resource header */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex min-w-0 items-center gap-3">
           <DatabaseMark engine={service.engine} size="md" />
           <div className="min-w-0">
@@ -221,7 +209,12 @@ export function DatabasePage({ id }: { id: string }) {
                 variant="outline"
                 size="sm"
                 disabled={action.isPending}
-                onClick={onRestart}
+                onClick={() => {
+                  void action
+                    .mutateAsync({ id: service.id, action: "restart" })
+                    .then(() => toast.success("Restarted."))
+                    .catch((err) => toast.error(errorMessage(err)));
+                }}
               >
                 <HugeiconsIcon icon={RefreshIcon} data-icon="inline-start" strokeWidth={1.75} />
                 Restart
@@ -230,22 +223,18 @@ export function DatabasePage({ id }: { id: string }) {
                 variant="outline"
                 size="sm"
                 disabled={action.isPending}
-                onClick={onStop}
+                onClick={() => {
+                  void action
+                    .mutateAsync({ id: service.id, action: "stop" })
+                    .then(() => toast.success("Stopped."))
+                    .catch((err) => toast.error(errorMessage(err)));
+                }}
               >
                 <HugeiconsIcon icon={StopIcon} data-icon="inline-start" strokeWidth={1.75} />
                 Stop
               </Button>
             </>
           )}
-          <Button
-            variant="outline"
-            size="sm"
-            loading={backupBusy}
-            onClick={() => void runBackup()}
-          >
-            <HugeiconsIcon icon={CloudUploadIcon} data-icon="inline-start" strokeWidth={1.75} />
-            Backup
-          </Button>
           <Button variant="outline" size="sm" onClick={() => setUpgradeOpen(true)}>
             <HugeiconsIcon icon={ArrowUp02Icon} data-icon="inline-start" strokeWidth={1.75} />
             Upgrade
@@ -253,18 +242,36 @@ export function DatabasePage({ id }: { id: string }) {
         </div>
       </div>
 
-      {/* 5 cohesive tabs */}
-      <Tabs value={tab} onValueChange={setTab} className="w-full">
-        <div className="overflow-x-auto pb-0.5">
-          <TabsList>
-            <TabsTrigger value="overview">Overview</TabsTrigger>
-            <TabsTrigger value="domains">Domains</TabsTrigger>
-            <TabsTrigger value="console">Console</TabsTrigger>
-            <TabsTrigger value="logs">Logs</TabsTrigger>
-            <TabsTrigger value="settings">Settings</TabsTrigger>
-          </TabsList>
-        </div>
+      {/* Exact 6-tab full-width workspace strip */}
+      <Tabs value={tab} onValueChange={setTab}>
+        <TabsList>
+          <TabsTrigger value="overview">
+            <HugeiconsIcon icon={Home03Icon} className="size-3.5" strokeWidth={1.75} />
+            Overview
+          </TabsTrigger>
+          <TabsTrigger value="domains">
+            <HugeiconsIcon icon={Globe02Icon} className="size-3.5" strokeWidth={1.75} />
+            Domains
+          </TabsTrigger>
+          <TabsTrigger value="logs">
+            <HugeiconsIcon icon={ScrollIcon} className="size-3.5" strokeWidth={1.75} />
+            Logs
+          </TabsTrigger>
+          <TabsTrigger value="console">
+            <HugeiconsIcon icon={CommandLineIcon} className="size-3.5" strokeWidth={1.75} />
+            Console
+          </TabsTrigger>
+          <TabsTrigger value="monitor">
+            <HugeiconsIcon icon={Activity01Icon} className="size-3.5" strokeWidth={1.75} />
+            Monitor
+          </TabsTrigger>
+          <TabsTrigger value="settings">
+            <HugeiconsIcon icon={Settings02Icon} className="size-3.5" strokeWidth={1.75} />
+            Settings
+          </TabsTrigger>
+        </TabsList>
 
+        {/* 1. Config-First Overview */}
         <TabsContent value="overview" className="pt-4">
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             <Card className="gap-0 py-0">
@@ -272,6 +279,10 @@ export function DatabasePage({ id }: { id: string }) {
                 <CardTitle>Connection and credentials</CardTitle>
               </CardHeader>
               <CardContent className="flex flex-col gap-3 py-4 text-xs">
+                <div className="flex min-w-0 items-center justify-between gap-4">
+                  <span className="shrink-0 text-muted-foreground">Installed engine</span>
+                  <span className="truncate font-mono text-foreground">{versionLabel}</span>
+                </div>
                 <div className="flex min-w-0 items-center justify-between gap-4">
                   <span className="shrink-0 text-muted-foreground">Internal endpoint</span>
                   <button
@@ -286,58 +297,56 @@ export function DatabasePage({ id }: { id: string }) {
                     <HugeiconsIcon icon={Copy01Icon} className="size-3 shrink-0 text-muted-foreground" strokeWidth={1.75} />
                   </button>
                 </div>
-
                 <div className="flex min-w-0 items-center justify-between gap-4">
-                  <span className="shrink-0 text-muted-foreground">Public access</span>
-                  {domains.length > 0 ? (
+                  <span className="shrink-0 text-muted-foreground">External TCP access</span>
+                  <button
+                    type="button"
+                    onClick={() => setTab("domains")}
+                    className="font-mono text-foreground hover:underline"
+                  >
+                    {extActive
+                      ? `TCP :${dbConn?.external_port}${dbConn?.tls_enabled ? " (TLS)" : ""}`
+                      : "Internal only"}
+                  </button>
+                </div>
+                {dbNameVal && (
+                  <div className="flex min-w-0 items-center justify-between gap-4">
+                    <span className="shrink-0 text-muted-foreground">Database name</span>
                     <button
                       type="button"
-                      onClick={() => setTab("domains")}
+                      onClick={() => {
+                        void navigator.clipboard.writeText(dbNameVal);
+                        toast.success("Database name copied.");
+                      }}
                       className="inline-flex min-w-0 items-center gap-1.5 font-mono text-foreground hover:underline"
                     >
-                      <HugeiconsIcon icon={Globe02Icon} className="size-3 shrink-0 text-status-connected" strokeWidth={1.75} />
-                      <span className="truncate">{domains[0]?.hostname}</span>
+                      <span className="truncate">{dbNameVal}</span>
+                      <HugeiconsIcon icon={Copy01Icon} className="size-3 shrink-0 text-muted-foreground" strokeWidth={1.75} />
                     </button>
-                  ) : conn?.expose_external && conn?.external_port ? (
+                  </div>
+                )}
+                {dbUserVal && (
+                  <div className="flex min-w-0 items-center justify-between gap-4">
+                    <span className="shrink-0 text-muted-foreground">Username</span>
                     <button
                       type="button"
-                      onClick={() => setTab("domains")}
-                      className="font-mono text-foreground hover:underline"
+                      onClick={() => {
+                        void navigator.clipboard.writeText(dbUserVal);
+                        toast.success("Username copied.");
+                      }}
+                      className="inline-flex min-w-0 items-center gap-1.5 font-mono text-foreground hover:underline"
                     >
-                      TCP :{conn.external_port}
+                      <span className="truncate">{dbUserVal}</span>
+                      <HugeiconsIcon icon={Copy01Icon} className="size-3 shrink-0 text-muted-foreground" strokeWidth={1.75} />
                     </button>
-                  ) : (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className="h-6 px-2 text-[11px]"
-                      onClick={() => setTab("domains")}
-                    >
-                      Add domain
-                    </Button>
-                  )}
-                </div>
-
-                {conn?.db_name && (
-                  <div className="flex items-center justify-between gap-4">
-                    <span className="text-muted-foreground">Database name</span>
-                    <span className="font-mono text-foreground">{conn.db_name}</span>
                   </div>
                 )}
-
-                {conn?.username && (
-                  <div className="flex items-center justify-between gap-4">
-                    <span className="text-muted-foreground">Username</span>
-                    <span className="font-mono text-foreground">{conn.username}</span>
-                  </div>
-                )}
-
-                {conn?.password && (
+                {dbPassVal && (
                   <div className="flex items-center justify-between gap-4">
                     <span className="text-muted-foreground">Password</span>
                     <div className="flex items-center gap-2">
                       <span className="font-mono text-foreground">
-                        {showPass ? conn.password : "••••••••••••"}
+                        {showPass ? dbPassVal : "••••••••••••"}
                       </span>
                       <button
                         type="button"
@@ -350,7 +359,7 @@ export function DatabasePage({ id }: { id: string }) {
                         type="button"
                         aria-label="Copy password"
                         onClick={() => {
-                          void navigator.clipboard.writeText(conn.password ?? "");
+                          void navigator.clipboard.writeText(dbPassVal);
                           toast.success("Password copied.");
                         }}
                       >
@@ -359,45 +368,169 @@ export function DatabasePage({ id }: { id: string }) {
                     </div>
                   </div>
                 )}
-
-                {conn?.connection_url ? (
+                {internalURI && (
                   <div className="flex flex-col gap-1.5 border-t pt-3">
                     <div className="flex items-center justify-between">
-                      <span className="text-muted-foreground">Connection string</span>
-                      <button
-                        type="button"
-                        className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground"
-                        onClick={() => {
-                          void navigator.clipboard.writeText(conn.connection_url ?? "");
-                          toast.success("Connection string copied.");
-                        }}
-                      >
-                        <HugeiconsIcon icon={Copy01Icon} className="size-3" strokeWidth={1.75} />
-                        Copy
-                      </button>
+                      <span className="font-medium text-foreground">Internal (Private Network)</span>
+                      <div className="flex items-center gap-2">
+                        {dbPassVal && (
+                          <button
+                            type="button"
+                            className="text-[11px] text-muted-foreground hover:text-foreground"
+                            onClick={() => setShowPass((v) => !v)}
+                          >
+                            {showPass ? "Hide" : "Show"}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground"
+                          onClick={() => {
+                            void navigator.clipboard.writeText(internalURI);
+                            toast.success("Internal URI copied.");
+                          }}
+                        >
+                          <HugeiconsIcon icon={Copy01Icon} className="size-3" strokeWidth={1.75} />
+                          Copy
+                        </button>
+                      </div>
                     </div>
                     <code className="block truncate rounded border bg-muted/40 px-2.5 py-1.5 font-mono text-[11px]">
-                      {showPass
-                        ? conn.connection_url
-                        : conn.connection_url.replace(/:([^:@/]+)@/, ":••••••@")}
+                      {showPass ? internalURI : maskURI(internalURI)}
                     </code>
+                    {internalHTTPURI && (
+                      <div className="flex flex-col gap-1 pt-1">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[11px] text-muted-foreground">HTTP endpoint (8123)</span>
+                          <button
+                            type="button"
+                            className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground"
+                            onClick={() => {
+                              void navigator.clipboard.writeText(internalHTTPURI);
+                              toast.success("HTTP URI copied.");
+                            }}
+                          >
+                            <HugeiconsIcon icon={Copy01Icon} className="size-3" strokeWidth={1.75} />
+                            Copy
+                          </button>
+                        </div>
+                        <code className="block truncate rounded border bg-muted/40 px-2.5 py-1.5 font-mono text-[11px]">
+                          {showPass ? internalHTTPURI : maskURI(internalHTTPURI)}
+                        </code>
+                      </div>
+                    )}
                   </div>
-                ) : conn === null ? (
-                  <div className="rounded-md border border-dashed px-3 py-2 text-[11px] text-muted-foreground">
-                    Update the remote engine binary to expose live credentials and full connection strings.
+                )}
+
+                <div className="flex flex-col gap-1.5 border-t pt-3">
+                  <div className="flex items-center justify-between">
+                    <span className="font-medium text-foreground">External (Public Access)</span>
+                    {!extActive && (
+                      <button
+                        type="button"
+                        className="text-[11px] text-muted-foreground hover:text-foreground hover:underline"
+                        onClick={() => setTab("domains")}
+                      >
+                        Enable in Domains
+                      </button>
+                    )}
                   </div>
-                ) : null}
+                  {!extActive ? (
+                    <div className="rounded border border-dashed px-2.5 py-2 text-[11px] text-muted-foreground">
+                      External access is disabled. Database is reachable only inside its private organization network.
+                    </div>
+                  ) : (
+                    <div className="flex flex-col gap-2">
+                      {externalURI && (
+                        <div className="flex flex-col gap-1">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[11px] text-muted-foreground">
+                              {dbConn?.external_domain
+                                ? `Domain (${dbConn.external_domain}:${dbConn.external_port})`
+                                : `Public IP (${dbConn?.external_host}:${dbConn?.external_port})`}
+                            </span>
+                            <button
+                              type="button"
+                              className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground"
+                              onClick={() => {
+                                void navigator.clipboard.writeText(externalURI);
+                                toast.success("External URI copied.");
+                              }}
+                            >
+                              <HugeiconsIcon icon={Copy01Icon} className="size-3" strokeWidth={1.75} />
+                              Copy
+                            </button>
+                          </div>
+                          <code className="block truncate rounded border bg-muted/40 px-2.5 py-1.5 font-mono text-[11px]">
+                            {showPass ? externalURI : maskURI(externalURI)}
+                          </code>
+                        </div>
+                      )}
+                      {externalIPURI && externalIPURI !== externalURI && (
+                        <div className="flex flex-col gap-1">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[11px] text-muted-foreground">
+                              Public IP ({dbConn?.external_ip}:{dbConn?.external_port})
+                            </span>
+                            <button
+                              type="button"
+                              className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground"
+                              onClick={() => {
+                                void navigator.clipboard.writeText(externalIPURI);
+                                toast.success("External IP URI copied.");
+                              }}
+                            >
+                              <HugeiconsIcon icon={Copy01Icon} className="size-3" strokeWidth={1.75} />
+                              Copy
+                            </button>
+                          </div>
+                          <code className="block truncate rounded border bg-muted/40 px-2.5 py-1.5 font-mono text-[11px]">
+                            {showPass ? externalIPURI : maskURI(externalIPURI)}
+                          </code>
+                        </div>
+                      )}
+                      {externalHTTPURI && (
+                        <div className="flex flex-col gap-1">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[11px] text-muted-foreground">
+                              HTTP endpoint ({dbConn?.external_host}:{dbConn?.external_port})
+                            </span>
+                            <button
+                              type="button"
+                              className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground"
+                              onClick={() => {
+                                void navigator.clipboard.writeText(externalHTTPURI);
+                                toast.success("External HTTP URI copied.");
+                              }}
+                            >
+                              <HugeiconsIcon icon={Copy01Icon} className="size-3" strokeWidth={1.75} />
+                              Copy
+                            </button>
+                          </div>
+                          <code className="block truncate rounded border bg-muted/40 px-2.5 py-1.5 font-mono text-[11px]">
+                            {showPass ? externalHTTPURI : maskURI(externalHTTPURI)}
+                          </code>
+                        </div>
+                      )}
+                      {!externalURI && !externalIPURI && (
+                        <div className="rounded border border-dashed px-2.5 py-2 text-[11px] text-muted-foreground">
+                          Port :{dbConn?.external_port} enabled. Attach a custom domain or configure host public IP detection.
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
               </CardContent>
             </Card>
 
             <Card className="gap-0 py-0">
               <CardHeader className="border-b py-3.5">
-                <CardTitle>Runtime and operations</CardTitle>
+                <CardTitle>Active configuration</CardTitle>
               </CardHeader>
               <CardContent className="flex flex-col gap-3 py-4 text-xs">
                 <div className="flex items-center justify-between gap-4">
-                  <span className="text-muted-foreground">Engine version</span>
-                  <span className="font-mono text-foreground">{versionLabel}</span>
+                  <span className="text-muted-foreground">Container status</span>
+                  <StateBadge state={service.state} />
                 </div>
                 <div className="flex items-center justify-between gap-4">
                   <span className="text-muted-foreground">Environment</span>
@@ -407,33 +540,30 @@ export function DatabasePage({ id }: { id: string }) {
                   <span className="text-muted-foreground">Restart policy</span>
                   <span className="font-mono text-foreground">{svcMeta.restart_policy || "unless-stopped"}</span>
                 </div>
-                {conn?.network && (
-                  <div className="flex items-center justify-between gap-4">
-                    <span className="text-muted-foreground">Isolated network</span>
-                    <span className="font-mono text-foreground">{conn.network}</span>
-                  </div>
-                )}
+                <div className="flex items-center justify-between gap-4">
+                  <span className="text-muted-foreground">Resources</span>
+                  <span className="font-mono tabular-nums text-foreground">
+                    {effectiveMem} MiB · {effectiveCpu} CPU
+                  </span>
+                </div>
                 {(conn?.volume_path || svcMeta.volume_path) && (
                   <div className="flex items-center justify-between gap-4">
-                    <span className="text-muted-foreground">Volume path</span>
+                    <span className="text-muted-foreground">Volume mount</span>
                     <span className="font-mono text-foreground">{conn?.volume_path || svcMeta.volume_path}</span>
                   </div>
                 )}
                 <div className="flex items-center justify-between gap-4">
+                  <span className="text-muted-foreground">Mounted volumes</span>
+                  <span className="font-mono tabular-nums text-foreground">{mounts.length}</span>
+                </div>
+                <div className="flex items-center justify-between gap-4">
+                  <span className="text-muted-foreground">Environment variables</span>
+                  <span className="font-mono tabular-nums text-foreground">{envs.length}</span>
+                </div>
+                <div className="flex items-center justify-between gap-4">
                   <span className="text-muted-foreground">Latest backup</span>
                   {latestBackup ? (
                     <StateBadge state={latestBackup.status} />
-                  ) : (
-                    <span className="text-muted-foreground">None</span>
-                  )}
-                </div>
-                <div className="flex items-center justify-between gap-4">
-                  <span className="text-muted-foreground">Recent job</span>
-                  {latestJob ? (
-                    <span className="inline-flex items-center gap-2">
-                      <span className="font-mono text-muted-foreground">{latestJob.kind}</span>
-                      <StateBadge state={latestJob.status} />
-                    </span>
                   ) : (
                     <span className="text-muted-foreground">None</span>
                   )}
@@ -446,14 +576,15 @@ export function DatabasePage({ id }: { id: string }) {
                 <Button variant="outline" size="sm" onClick={() => setTab("logs")}>
                   View logs
                 </Button>
-                <Button variant="outline" size="sm" onClick={() => setTab("domains")}>
-                  Manage domains
+                <Button variant="outline" size="sm" onClick={() => setTab("settings")}>
+                  Backups and settings
                 </Button>
               </CardFooter>
             </Card>
           </div>
         </TabsContent>
 
+        {/* 2. Domains & External TCP Access */}
         <TabsContent value="domains" className="pt-4">
           <AttachDomains
             serviceId={service.id}
@@ -467,38 +598,44 @@ export function DatabasePage({ id }: { id: string }) {
           />
         </TabsContent>
 
-        <TabsContent value="console" className="flex flex-col gap-3 pt-4">
-          <div className="inline-flex w-fit items-center gap-1 rounded-md border bg-muted/40 p-1">
-            <Button
-              size="sm"
-              variant={consoleMode === "console" ? "secondary" : "ghost"}
-              className="h-7 px-3 text-xs"
-              onClick={() => setConsoleMode("console")}
-            >
-              DB Console
-            </Button>
-            <Button
-              size="sm"
-              variant={consoleMode === "exec" ? "secondary" : "ghost"}
-              className="h-7 px-3 text-xs"
-              onClick={() => setConsoleMode("exec")}
-            >
-              Shell Terminal
-            </Button>
-          </div>
-          <TerminalPanel
-            key={consoleMode}
-            mode={consoleMode}
-            initialServiceId={service.id}
-            hidePicker
-          />
-        </TabsContent>
-
+        {/* 3. Logs */}
         <TabsContent value="logs" className="pt-4">
           <LogsPanel initialServiceId={service.id} />
         </TabsContent>
 
+        {/* 4. Console (SQL Query Workbench + DB CLI + Shell Terminal) */}
+        <TabsContent value="console" className="flex flex-col gap-3 pt-4">
+          <Segment
+            ariaLabel="Console mode"
+            value={consoleMode}
+            onValueChange={(v) => setConsoleMode(v as "query" | "console" | "exec")}
+            options={[
+              { value: "query", label: "SQL Query" },
+              { value: "console", label: "DB CLI" },
+              { value: "exec", label: "Shell Terminal" },
+            ]}
+          />
+          {consoleMode === "query" ? (
+            <QueryWorkbench serviceId={service.id} engine={service.engine} />
+          ) : (
+            <TerminalPanel
+              key={consoleMode}
+              mode={consoleMode}
+              initialServiceId={service.id}
+              hidePicker
+            />
+          )}
+        </TabsContent>
+
+        {/* 5. Monitor */}
+        <TabsContent value="monitor" className="pt-4">
+          <ResourceMetrics serviceId={service.id} />
+        </TabsContent>
+
+        {/* 6. Settings (Backups, Credentials/Env, Mounts, Limits, Jobs, Upgrade, Delete) */}
         <TabsContent value="settings" className="flex flex-col gap-4 pt-4">
+          <ResourceBackups serviceId={service.id} />
+
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             <Card className="gap-0 py-0">
               <CardHeader className="border-b py-3.5">
@@ -567,7 +704,7 @@ export function DatabasePage({ id }: { id: string }) {
 
             <Card className="gap-0 py-0">
               <CardHeader className="border-b py-3.5">
-                <CardTitle>Maintenance and upgrade</CardTitle>
+                <CardTitle>Maintenance and danger zone</CardTitle>
               </CardHeader>
               <CardContent className="flex flex-col gap-3 py-4 text-xs">
                 <div className="flex items-center justify-between gap-3 rounded-md border p-3">
@@ -577,17 +714,6 @@ export function DatabasePage({ id }: { id: string }) {
                   </div>
                   <Button variant="outline" size="sm" onClick={() => setUpgradeOpen(true)}>
                     Upgrade
-                  </Button>
-                </div>
-                <div className="flex items-center justify-between gap-3 rounded-md border p-3">
-                  <div>
-                    <div className="font-medium text-foreground">Snapshot backup</div>
-                    <div className="text-[11px] text-muted-foreground">
-                      {latestBackup ? `Last status: ${latestBackup.status}` : "No backups yet"}
-                    </div>
-                  </div>
-                  <Button variant="outline" size="sm" loading={backupBusy} onClick={() => void runBackup()}>
-                    Run backup
                   </Button>
                 </div>
                 <div className="flex items-center justify-between gap-3 rounded-md border border-destructive/30 p-3">
@@ -608,7 +734,7 @@ export function DatabasePage({ id }: { id: string }) {
 
           <Card className="gap-0 py-0">
             <CardHeader className="border-b py-3.5">
-              <CardTitle>Jobs and backup history</CardTitle>
+              <CardTitle>Jobs history</CardTitle>
             </CardHeader>
             <CardContent className="p-0">
               {jobs.length === 0 ? (

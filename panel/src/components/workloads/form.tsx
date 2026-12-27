@@ -41,7 +41,7 @@ import {
   useProviderRepos,
   useProviders,
 } from "@/lib/api/platform";
-import { useCreateService, useProjects } from "@/lib/api/workloads";
+import { useCreateService } from "@/lib/api/workloads";
 import { BUILD_ENGINES } from "@/lib/learning";
 import { cn } from "@/lib/utils";
 
@@ -58,12 +58,10 @@ const BUILDER_LABELS: Record<string, string> = {
 export function WorkloadForm() {
   const router = useRouter();
   const { activeOrg, href } = useOrgContext();
-  const { data: projects = [] } = useProjects();
   const { data: gitProviders = [] } = useProviders("git", activeOrg?.id);
   const { data: registryProviders = [] } = useProviders("registry", activeOrg?.id);
   const create = useCreateService();
 
-  const [projectId, setProjectId] = useState("");
   const [name, setName] = useState("");
   const [environment, setEnvironment] = useState("prod");
   const [engine, setEngine] = useState<string>("auto");
@@ -92,7 +90,6 @@ export function WorkloadForm() {
   const [buildCmd, setBuildCmd] = useState("");
   const [startCmd, setStartCmd] = useState("");
 
-  const effectiveProject = projectId || projects[0]?.id || "";
   const activeProviderId = providerId === "none" ? "" : providerId;
 
   const {
@@ -131,7 +128,7 @@ export function WorkloadForm() {
     : manualRepoUrl.trim();
 
   const onSubmit = async () => {
-    if (!effectiveProject || name.trim().length < 2) return;
+    if (name.trim().length < 2) return;
     if (engine === "image" && !image.trim()) {
       toast.error("Enter a container image reference.");
       return;
@@ -161,7 +158,7 @@ export function WorkloadForm() {
 
     try {
       const res = await create.mutateAsync({
-        project_id: effectiveProject,
+        org_id: activeOrg?.id,
         kind: "app",
         engine,
         name: name.trim(),
@@ -176,8 +173,8 @@ export function WorkloadForm() {
         spec_json: Object.keys(spec).length > 0 ? JSON.stringify(spec) : undefined,
       });
       const createdId = "service" in res ? res.service.id : res.id;
-      toast.success("Workload created.");
-      router.push(href(`/workloads/${createdId}`));
+      toast.success("Project created.");
+      router.push(href(`/projects/${createdId}`));
     } catch (err) {
       toast.error(errorMessage(err));
     }
@@ -187,13 +184,13 @@ export function WorkloadForm() {
     <FadeIn className="flex w-full flex-col gap-5 pb-10">
       <div className="flex flex-col gap-1">
         <Link
-          href={href("/workloads")}
+          href={href("/projects")}
           className="w-fit text-xs text-muted-foreground transition-colors hover:text-foreground"
         >
-          Workloads
+          Projects
         </Link>
         <h1 className="text-xl font-semibold tracking-tight text-foreground">
-          New workload
+          New project
         </h1>
       </div>
 
@@ -201,24 +198,7 @@ export function WorkloadForm() {
         <CardHeader className="border-b py-3.5">
           <CardTitle className="text-sm">Basics</CardTitle>
         </CardHeader>
-        <CardContent className="grid grid-cols-1 gap-4 py-4 sm:grid-cols-3">
-          <div className="flex flex-col gap-1.5">
-            <Label className="text-xs">Project</Label>
-            <Select value={effectiveProject} onValueChange={setProjectId}>
-              <SelectTrigger size="sm" className="w-full text-xs">
-                <SelectValue placeholder="Select project" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectGroup>
-                  {projects.map((p) => (
-                    <SelectItem key={p.id} value={p.id} className="text-xs">
-                      {p.name}
-                    </SelectItem>
-                  ))}
-                </SelectGroup>
-              </SelectContent>
-            </Select>
-          </div>
+        <CardContent className="grid grid-cols-1 gap-4 py-4 sm:grid-cols-2">
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="wl-name" className="text-xs">Name</Label>
             <Input
@@ -656,16 +636,16 @@ export function WorkloadForm() {
         </CardContent>
         <CardFooter className="justify-between border-t py-3.5">
           <Button variant="ghost" size="sm" asChild>
-            <Link href={href("/workloads")}>Cancel</Link>
+            <Link href={href("/projects")}>Cancel</Link>
           </Button>
           <Button
             size="sm"
-            disabled={!effectiveProject || name.trim().length < 2}
+            disabled={name.trim().length < 2}
             loading={create.isPending}
             onClick={() => void onSubmit()}
           >
             <HugeiconsIcon icon={Rocket01Icon} data-icon="inline-start" strokeWidth={1.75} />
-            Create workload
+            Create project
           </Button>
         </CardFooter>
       </Card>

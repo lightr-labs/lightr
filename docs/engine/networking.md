@@ -2,11 +2,15 @@
 
 ## Docker Isolation & Zero-IP Service Codes (`engine/docker/`, `engine/core/code.go`)
 
-- Each project uses a dedicated bridge network named `lightr_net_<project-id>` (`network.go`).
+- Each organization uses a dedicated bridge network named `lightr_net_<org_id>` (`docker.OrgNetwork(orgID)` in `network.go`), isolating containers in one organization from another with zero intermediate project-folder layer.
+- Only HTTP-routed projects/apps (`kind="app"`) attach to the shared reverse-proxy network `lightr-edge` (`ServiceExtraNetworks`). Databases (`kind="database"`) are **never** attached to `lightr-edge` and never publish host ports by default.
+- Multiple projects/apps may run on the same internal port (e.g. `3000` or `8080`) with zero host port bindings, routed by Caddy hostname matching; multiple databases may run on the same standard internal port (e.g. `5432`, `3306`, `6379`) inside their isolated organization networks with zero conflict.
+- Optional Database External TCP Access is disabled by default (`expose_external: false`). When enabled without a custom port (`external_port: 0`), `AllocateExternalDBPort` assigns a guaranteed-unique host port from the managed pool **`20000-29999`**, verified free in both SQLite and live OS TCP bind (`net.Listen("tcp", ...)`). Custom port overrides validate strictly against all allocated DB ports, reserved system ports (`22`, `80`, `443`, `2019`, `9090`), and active OS listeners, returning `409 Conflict` on collision.
+- Wildcard DNS-01 ACME policy compiles automatically when `dns.providers.cloudflare` is available and provider tokens exist; missing modules or credentials emit explicit actionable errors. `POST /v1/domains/{id}/tls/retry` forces Caddy sync and live TLS re-verification, reporting `pending`, `issuing`, `active`, or `failed` with exact error detail.
 - Every service receives an immutable, collision-checked internal DNS code formatted as `<sanitized_name>-<6_alnum>` (`services.code`), preserved across restarts, redeployments, and reboots.
 - Internal-only services and databases never publish public host ports (`ValidateInternalSpec`). Sibling interpolation and `DBConnURL` resolve strictly to permanent internal service codes rather than raw container IPs.
 - Zero-downtime rollouts boot and healthcheck the replacement container without the live internal alias first, then atomically cut over the alias via `SwapAlias`.
-- Services launched with `auto_port=true` do not expose host ports; Caddy routes directly to `<container-ip>:<port>` on the project bridge network (`container.go`, `caddy/sync.go`).
+- Services launched with `auto_port=true` do not expose host ports; Caddy routes directly to `<container-ip>:<port>` on the organization bridge network (`container.go`, `caddy/sync.go`).
 - Default env injection sets `PORT=8080` and `HOST=0.0.0.0` during deployment when omitted by the service's env vars (`api/services.go`).
 - Optional `extra_networks` from `AppSpec` connect the container after creation.
 
