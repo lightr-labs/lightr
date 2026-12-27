@@ -20,9 +20,9 @@ import {
   type ReactNode,
 } from "react";
 
-import { BrandMark } from "@/components/shell/brand-mark";
-import { NAV_ITEMS } from "@/components/shell/nav-items";
-import { StatusDot, getStatusLabel } from "@/components/shell/status-dot";
+import { BrandMark } from "@/components/shell/brand";
+import { NAV_ITEMS } from "@/components/shell/nav";
+import { StatusDot, getStatusLabel } from "@/components/shell/dot";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -50,7 +50,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { BRAND_NAME } from "@/lib/brand";
-import type { EngineStatus } from "@/lib/engine-status";
+import type { EngineStatus } from "@/lib/status";
 import { cn } from "@/lib/utils";
 
 interface AppShellProps {

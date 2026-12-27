@@ -154,7 +154,9 @@ jobs:
             --prerelease=false \
             --latest \
             --generate-notes
-          # Clean up the matching promoted dev pre-release and tag after stable light release is published.
-          if gh release view "$DEV_TAG" --repo lightrlabs/lightr >/dev/null 2>&1; then
-            gh release delete "$DEV_TAG" --repo lightrlabs/lightr --yes --cleanup-tag || true
-          fi
+          # Clean up matching promoted dev pre-release and any legacy dev-latest tag after stable light release is published.
+          for CLEAN_TAG in "$DEV_TAG" "dev-latest"; do
+            if gh release view "$CLEAN_TAG" --repo lightrlabs/lightr >/dev/null 2>&1; then
+              gh release delete "$CLEAN_TAG" --repo lightrlabs/lightr --yes --cleanup-tag || true
+            fi
+          done

@@ -1,8 +1,8 @@
 import { PlugSocketIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 
-import { FadeIn } from "@/components/motion/primitives";
-import { StatusDot, getStatusLabel } from "@/components/shell/status-dot";
+import { FadeIn } from "@/components/motion/motion";
+import { StatusDot, getStatusLabel } from "@/components/shell/dot";
 import { Badge } from "@/components/ui/badge";
 import {
   Card,
@@ -12,7 +12,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
-import { getEngineStatus } from "@/lib/engine-status";
+import { getEngineStatus } from "@/lib/status";
 import { getPanelVersion } from "@/lib/version";
 
 export const dynamic = "force-dynamic";

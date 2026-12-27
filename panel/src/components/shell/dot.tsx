@@ -1,4 +1,4 @@
-import type { EngineConnectionState } from "@/lib/engine-status";
+import type { EngineConnectionState } from "@/lib/status";
 import { cn } from "@/lib/utils";
 
 const STATE_STYLES: Record<EngineConnectionState, { dot: string; label: string }> = {

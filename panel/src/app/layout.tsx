@@ -3,9 +3,9 @@ import { Geist, Geist_Mono } from "next/font/google";
 import type { ReactNode } from "react";
 
 import { Providers } from "@/components/providers";
-import { AppShell } from "@/components/shell/app-shell";
+import { AppShell } from "@/components/shell/shell";
 import { BRAND_ASSETS, BRAND_NAME } from "@/lib/brand";
-import { getEngineStatus } from "@/lib/engine-status";
+import { getEngineStatus } from "@/lib/status";
 import { getPanelVersion } from "@/lib/version";
 
 import "./globals.css";

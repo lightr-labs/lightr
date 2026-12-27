@@ -138,9 +138,9 @@ jobs:
           cp dist/dev/manifest-amd64.json dist/dev/manifest.json
           (cd dist/dev && sha256sum * > checksums.txt)
 
-          # Remove superseded *-dev pre-releases/tags so only the active dev pre-release remains.
+          # Remove legacy dev-latest and superseded *-dev pre-releases/tags so only the active dev pre-release remains.
           OLD_DEV_TAGS="$(gh release list --repo lightrlabs/lightr --limit 100 --json tagName,isPrerelease \
-            -q '.[] | select(.isPrerelease == true and (.tagName | test("^v[0-9]+\\.[0-9]+\\.[0-9]+-dev$"))) | .tagName')"
+            -q '.[] | select(.isPrerelease == true and (.tagName == "dev-latest" or (.tagName | test("^v[0-9]+\\.[0-9]+\\.[0-9]+-dev")))) | .tagName')"
           for OLD_TAG in $OLD_DEV_TAGS; do
             if [[ "$OLD_TAG" != "$DEV_TAG" ]]; then
               gh release delete "$OLD_TAG" --repo lightrlabs/lightr --yes --cleanup-tag || true

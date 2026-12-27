@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 
-import { getEngineStatus } from "@/lib/engine-status";
+import { getEngineStatus } from "@/lib/status";
 
 export const dynamic = "force-dynamic";
 
