@@ -5,6 +5,17 @@ setup/
 *.db
 *.db-wal
 *.db-shm
+.env
+.env.local
+.env.*.local
+!.env.example
+Dockerfile
+Dockerfile.*
+.dockerignore
+docker-compose*.yml
+docker-compose*.yaml
+compose*.yml
+compose*.yaml
 Dockerfile
 Dockerfile.*
 .dockerignore
