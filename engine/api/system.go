@@ -177,6 +177,7 @@ func (s *Server) systemPrune(w http.ResponseWriter, r *http.Request) {
 func (s *Server) systemUpdate(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		URL       string `json:"url"`
+		Channel   string `json:"channel"`
 		Version   string `json:"version"`
 		SHA256    string `json:"sha256"`
 		Signature string `json:"signature"`
@@ -196,6 +197,7 @@ func (s *Server) systemUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := system.UpdateWithOptions(r.Context(), system.UpdateOptions{
 		URL:            req.URL,
+		Channel:        req.Channel,
 		Version:        req.Version,
 		CurrentVersion: s.d.Version,
 		ExpectedSHA:    req.SHA256,

@@ -547,7 +547,9 @@ func (s *Server) checkPairedRelease(w http.ResponseWriter, r *http.Request) {
 	_, _ = s.d.DB.SetSetting(r.Context(), settingSyncState, st)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"verified":          true,
+		"channel":           m.Channel,
 		"backend_version":   m.BackendVersion,
+		"commit":            m.Commit,
 		"frontend_release":  m.FrontendRelease,
 		"protocol_revision": m.ProtocolRevision,
 		"published_at":      m.PublishedAt,
@@ -638,6 +640,7 @@ func (s *Server) runLockstepUpdate(w http.ResponseWriter, r *http.Request) {
 		emit("stdout", "[stage:upgrade] applying signed backend upgrade")
 		if err := system.UpdateWithOptions(jCtx, system.UpdateOptions{
 			URL:            req.Manifest.ArtifactURL,
+			Channel:        req.Manifest.Channel,
 			Version:        req.Manifest.BackendVersion,
 			CurrentVersion: s.d.Version,
 			ExpectedSHA:    req.Manifest.ArtifactSHA256,

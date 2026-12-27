@@ -5199,6 +5199,8 @@ func TestLockstepReleaseOrchestration(t *testing.T) {
 
 	// 2. Signed manifest verification rejects unsigned & tampered manifests.
 	m := system.PairedManifest{
+		Channel:           system.ChannelLight,
+		Version:           "1.17.0",
 		BackendVersion:    "1.17.0",
 		ProtocolRevision:  "1",
 		FrontendRelease:   "fe-1.17.0",
@@ -5334,6 +5336,8 @@ func TestReleaseNotesManifestAndInspection(t *testing.T) {
 	dummyBin := []byte("signed-binary-payload")
 	sum := sha256.Sum256(dummyBin)
 	m := system.PairedManifest{
+		Channel:           system.ChannelLight,
+		Version:           "1.19.0",
 		BackendVersion:    "1.19.0",
 		ProtocolRevision:  "1",
 		FrontendRelease:   "fe-1.19.0",
@@ -5412,6 +5416,136 @@ func TestReleaseNotesManifestAndInspection(t *testing.T) {
 		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"notes"`) || !strings.Contains(rec.Body.String(), `"improvements"`) || !strings.Contains(rec.Body.String(), `"security"`) {
 			t.Fatalf("%s missing structured notes DTO: %d %s", ep, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+func TestTripleLockProductionReleaseEnforcement(t *testing.T) {
+	// Lock 1: ResolveLatestProductionTag enforces /releases/latest only, prerelease: false, and strict vMAJOR.MINOR.PATCH.
+	mux := http.NewServeMux()
+	mux.HandleFunc("/releases", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`[{"tag_name":"v1.2.0","prerelease":false}]`))
+	})
+	mux.HandleFunc("/ok/releases/latest", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"tag_name":"v1.2.0","prerelease":false}`))
+	})
+	mux.HandleFunc("/devtag/releases/latest", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"tag_name":"v1.2.0-dev","prerelease":false}`))
+	})
+	mux.HandleFunc("/prerelease/releases/latest", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"tag_name":"v1.2.0","prerelease":true}`))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	ctx := context.Background()
+	if _, err := system.ResolveLatestProductionTag(ctx, srv.URL+"/releases", http.DefaultTransport, true); err == nil {
+		t.Fatal("expected non-/releases/latest endpoint to be rejected")
+	}
+	if _, err := system.ResolveLatestProductionTag(ctx, srv.URL+"/devtag/releases/latest", http.DefaultTransport, true); err == nil {
+		t.Fatal("expected -dev tag from /releases/latest to be rejected")
+	}
+	if _, err := system.ResolveLatestProductionTag(ctx, srv.URL+"/prerelease/releases/latest", http.DefaultTransport, true); err == nil {
+		t.Fatal("expected prerelease=true payload to be rejected")
+	}
+	tag, err := system.ResolveLatestProductionTag(ctx, srv.URL+"/ok/releases/latest", http.DefaultTransport, true)
+	if err != nil || tag != "v1.2.0" {
+		t.Fatalf("expected valid stable tag v1.2.0, got tag=%q err=%v", tag, err)
+	}
+
+	// Lock 2: Strict stable tag and version validation rejects any pre-release or metadata suffix.
+	if err := system.ValidateProductionTag("v1.2.0"); err != nil {
+		t.Fatalf("valid tag rejected: %v", err)
+	}
+	for _, bad := range []string{"", "1.2.0", "v1.2.0-dev", "v1.2.0-rc.1", "v1.2.0+meta", "dev-latest", "v1.2"} {
+		if err := system.ValidateProductionTag(bad); err == nil {
+			t.Fatalf("expected tag %q to be rejected", bad)
+		}
+	}
+	for _, bad := range []string{"", "1.2.0-dev", "v1.2.0-alpha.1", "0.0.0-dev", "1.2.0+build.1"} {
+		if err := system.ValidateProductionVersion(bad); err == nil {
+			t.Fatalf("expected version %q to be rejected", bad)
+		}
+	}
+
+	// Lock 3: Signed manifest and UpdateWithOptions require channel "light" and stable version.
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := []byte("signed-payload")
+	sum := sha256.Sum256(bin)
+	sigHex := hex.EncodeToString(ed25519.Sign(priv, bin))
+
+	cases := []struct {
+		name string
+		mod  func(*system.PairedManifest)
+	}{
+		{"dev channel", func(m *system.PairedManifest) { m.Channel = system.ChannelDev }},
+		{"empty channel", func(m *system.PairedManifest) { m.Channel = "" }},
+		{"dev backend_version", func(m *system.PairedManifest) { m.BackendVersion = "1.2.0-dev" }},
+		{"dev version", func(m *system.PairedManifest) { m.Version = "1.2.0-dev" }},
+		{"mismatched version", func(m *system.PairedManifest) { m.Version = "1.2.1" }},
+	}
+	for _, tc := range cases {
+		m := system.PairedManifest{
+			Channel:           system.ChannelLight,
+			Version:           "1.2.0",
+			BackendVersion:    "1.2.0",
+			ProtocolRevision:  "1",
+			FrontendRelease:   "1.2.0",
+			ArtifactURL:       "https://example.invalid/bin",
+			ArtifactSHA256:    hex.EncodeToString(sum[:]),
+			ArtifactSignature: sigHex,
+			PublishedAt:       "2026-12-27T00:00:00Z",
+		}
+		tc.mod(&m)
+		if err := system.SignManifest(priv, &m); err != nil {
+			t.Fatal(err)
+		}
+		if err := system.VerifyManifest(pub, m); err == nil {
+			t.Fatalf("expected VerifyManifest to reject %s", tc.name)
+		}
+	}
+
+	good := system.PairedManifest{
+		Channel:           system.ChannelLight,
+		Version:           "1.2.0",
+		BackendVersion:    "1.2.0",
+		Commit:            "abc1234",
+		ProtocolRevision:  "1",
+		FrontendRelease:   "1.2.0",
+		ArtifactURL:       "https://example.invalid/bin",
+		ArtifactSHA256:    hex.EncodeToString(sum[:]),
+		ArtifactSignature: sigHex,
+		PublishedAt:       "2026-12-27T00:00:00Z",
+	}
+	if err := system.SignManifest(priv, &good); err != nil {
+		t.Fatal(err)
+	}
+	if err := system.VerifyManifest(pub, good); err != nil {
+		t.Fatalf("expected valid light manifest to pass: %v", err)
+	}
+	tampered := good
+	tampered.Channel = system.ChannelDev
+	if err := system.VerifyManifest(pub, tampered); err == nil {
+		t.Fatal("expected tampered channel to fail verification")
+	}
+
+	if err := system.UpdateWithOptions(ctx, system.UpdateOptions{
+		URL: srv.URL + "/bin", Channel: system.ChannelDev, Version: "1.2.0",
+		ExpectedSHA: hex.EncodeToString(sum[:]), Signature: sigHex,
+		PublicKey: pub, AllowedOrigins: []string{srv.URL}, TargetPath: filepath.Join(t.TempDir(), "lightr"),
+		AllowLoopback: true, Transport: http.DefaultTransport,
+	}); err == nil {
+		t.Fatal("expected UpdateWithOptions to reject dev channel")
+	}
+	if err := system.UpdateWithOptions(ctx, system.UpdateOptions{
+		URL: srv.URL + "/bin", Channel: system.ChannelLight, Version: "1.2.0-dev",
+		ExpectedSHA: hex.EncodeToString(sum[:]), Signature: sigHex,
+		PublicKey: pub, AllowedOrigins: []string{srv.URL}, TargetPath: filepath.Join(t.TempDir(), "lightr"),
+		AllowLoopback: true, Transport: http.DefaultTransport,
+	}); err == nil {
+		t.Fatal("expected UpdateWithOptions to reject dev version suffix")
 	}
 }
 

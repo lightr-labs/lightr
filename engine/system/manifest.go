@@ -14,11 +14,17 @@ const (
 	SyncUpdateAvailable = "update_available"
 	SyncSyncing         = "syncing"
 	SyncMismatched      = "mismatched"
+
+	ChannelLight = "light"
+	ChannelDev   = "dev"
 )
 
 // PairedManifest cryptographically binds one backend release and its exact paired frontend release.
 type PairedManifest struct {
+	Channel           string        `json:"channel"`
+	Version           string        `json:"version,omitempty"`
 	BackendVersion    string        `json:"backend_version"`
+	Commit            string        `json:"commit,omitempty"`
 	ProtocolRevision  string        `json:"protocol_revision"`
 	FrontendRelease   string        `json:"frontend_release"`
 	ArtifactURL       string        `json:"artifact_url"`
@@ -30,7 +36,10 @@ type PairedManifest struct {
 }
 
 type canonicalPayload struct {
+	Channel           string        `json:"channel"`
+	Version           string        `json:"version,omitempty"`
 	BackendVersion    string        `json:"backend_version"`
+	Commit            string        `json:"commit,omitempty"`
 	ProtocolRevision  string        `json:"protocol_revision"`
 	FrontendRelease   string        `json:"frontend_release"`
 	ArtifactURL       string        `json:"artifact_url"`
@@ -43,7 +52,10 @@ type canonicalPayload struct {
 // CanonicalBytes returns the deterministic payload covered by the manifest signature.
 func (m PairedManifest) CanonicalBytes() ([]byte, error) {
 	return json.Marshal(canonicalPayload{
+		Channel:           strings.ToLower(strings.TrimSpace(m.Channel)),
+		Version:           strings.TrimSpace(m.Version),
 		BackendVersion:    strings.TrimSpace(m.BackendVersion),
+		Commit:            strings.TrimSpace(m.Commit),
 		ProtocolRevision:  strings.TrimSpace(m.ProtocolRevision),
 		FrontendRelease:   strings.TrimSpace(m.FrontendRelease),
 		ArtifactURL:       strings.TrimSpace(m.ArtifactURL),
@@ -85,13 +97,27 @@ func decodeManifestSig(raw string) ([]byte, error) {
 	return b, nil
 }
 
-// VerifyManifest validates signature authenticity, required pair fields, and digest syntax.
+// VerifyManifest validates production channel, strict stable SemVer, signature authenticity, required pair fields, and digest syntax.
 func VerifyManifest(pub ed25519.PublicKey, m PairedManifest) error {
 	if len(pub) != ed25519.PublicKeySize {
 		return errors.New("release verification key not configured")
 	}
+	if strings.ToLower(strings.TrimSpace(m.Channel)) != ChannelLight {
+		return errors.New("manifest channel must be light for production installs and upgrades")
+	}
 	if strings.TrimSpace(m.BackendVersion) == "" || strings.TrimSpace(m.FrontendRelease) == "" {
 		return errors.New("both backend and frontend release identifiers are required")
+	}
+	if err := ValidateProductionVersion(m.BackendVersion); err != nil {
+		return err
+	}
+	if strings.TrimSpace(m.Version) != "" {
+		if err := ValidateProductionVersion(m.Version); err != nil {
+			return err
+		}
+		if strings.TrimPrefix(strings.TrimSpace(m.Version), "v") != strings.TrimPrefix(strings.TrimSpace(m.BackendVersion), "v") {
+			return errors.New("manifest version does not match backend_version")
+		}
 	}
 	if strings.TrimSpace(m.ProtocolRevision) == "" {
 		return errors.New("protocol revision is required")

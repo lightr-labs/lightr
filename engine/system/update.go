@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -26,11 +28,96 @@ import (
 	"engine/crypto"
 )
 
-const MaxUpdateBytes = 200 << 20 // 200 MiB
+const (
+	MaxUpdateBytes         = 200 << 20 // 200 MiB
+	LatestProductionURL    = "https://github.com/lightrlabs/lightr/releases/latest"
+	LatestProductionAPIURL = "https://api.github.com/repos/lightrlabs/lightr/releases/latest"
+)
+
+var (
+	stableTagRe = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)
+	stableVerRe = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+$`)
+)
+
+// ValidateProductionTag ensures a resolved release tag strictly matches vMAJOR.MINOR.PATCH with no pre-release suffix.
+func ValidateProductionTag(tag string) error {
+	t := strings.TrimSpace(tag)
+	if !stableTagRe.MatchString(t) {
+		return fmt.Errorf("non-production release tag rejected: %q", t)
+	}
+	return nil
+}
+
+// ValidateProductionVersion ensures a release version strictly matches MAJOR.MINOR.PATCH (optional leading v) with no pre-release suffix.
+func ValidateProductionVersion(ver string) error {
+	v := strings.TrimSpace(ver)
+	if !stableVerRe.MatchString(v) {
+		return fmt.Errorf("non-production release version rejected: %q", v)
+	}
+	return nil
+}
+
+// ResolveLatestProductionTag queries strictly a /releases/latest endpoint and verifies the returned tag is a stable light release.
+func ResolveLatestProductionTag(ctx context.Context, apiURL string, rt http.RoundTripper, allowLoopback bool) (string, error) {
+	if strings.TrimSpace(apiURL) == "" {
+		apiURL = LatestProductionAPIURL
+	}
+	u, err := url.Parse(strings.TrimSpace(apiURL))
+	if err != nil || u.Host == "" {
+		return "", errors.New("invalid latest release endpoint")
+	}
+	if !strings.EqualFold(u.Scheme, "https") && !(allowLoopback && strings.EqualFold(u.Scheme, "http")) {
+		return "", errors.New("latest release endpoint must use https://")
+	}
+	if !strings.HasSuffix(strings.TrimRight(u.Path, "/"), "/releases/latest") {
+		return "", errors.New("production release resolution must query /releases/latest only")
+	}
+	if err := crypto.CheckURL(ctx, apiURL, allowLoopback); err != nil {
+		return "", fmt.Errorf("latest release endpoint blocked: %w", err)
+	}
+	if rt == nil {
+		rt = crypto.SafeTransport(allowLoopback)
+	}
+	cli := &http.Client{
+		Transport: rt,
+		Timeout:   20 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	resp, err := cli.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		return "", fmt.Errorf("latest release lookup HTTP %d", resp.StatusCode)
+	}
+	var payload struct {
+		TagName    string `json:"tag_name"`
+		Prerelease bool   `json:"prerelease"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&payload); err != nil {
+		return "", errors.New("invalid latest release payload")
+	}
+	if payload.Prerelease {
+		return "", errors.New("pre-release payload rejected for production install")
+	}
+	if err := ValidateProductionTag(payload.TagName); err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(payload.TagName), nil
+}
 
 // UpdateOptions configures hardened signed binary self-update verification.
 type UpdateOptions struct {
 	URL            string
+	Channel        string
 	Version        string
 	CurrentVersion string
 	ExpectedSHA    string
@@ -283,6 +370,14 @@ func UpdateWithOptions(ctx context.Context, opts UpdateOptions) error {
 	exp := strings.ToLower(strings.TrimSpace(opts.ExpectedSHA))
 	if len(exp) != 64 {
 		return errors.New("sha256 must be 64-char hex")
+	}
+	if opts.Channel != "" && strings.ToLower(strings.TrimSpace(opts.Channel)) != ChannelLight {
+		return fmt.Errorf("non-production release channel rejected: %q", opts.Channel)
+	}
+	if opts.Version != "" {
+		if err := ValidateProductionVersion(opts.Version); err != nil {
+			return err
+		}
 	}
 	if opts.CurrentVersion != "" && opts.Version != "" && isDowngrade(opts.CurrentVersion, opts.Version) {
 		return fmt.Errorf("version downgrade rejected: %s -> %s", opts.CurrentVersion, opts.Version)

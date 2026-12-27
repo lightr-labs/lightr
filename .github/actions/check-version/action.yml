@@ -1,0 +1,44 @@
+name: Check Version Parity and Policy
+description: Verifies exact SemVer parity across VERSION, engine/VERSION, and panel/VERSION and enforces bump scope on PRs targeting light.
+
+inputs:
+  mode:
+    description: Check mode ('parity' or 'pr-light').
+    required: false
+    default: "parity"
+
+outputs:
+  version:
+    description: Confirmed SemVer without leading v.
+    value: ${{ steps.chk.outputs.version }}
+  tag:
+    description: Production tag (vX.Y.Z).
+    value: ${{ steps.chk.outputs.tag }}
+  dev_version:
+    description: Dev pre-release version (X.Y.Z-dev).
+    value: ${{ steps.chk.outputs.dev_version }}
+  dev_tag:
+    description: Dev pre-release tag (vX.Y.Z-dev).
+    value: ${{ steps.chk.outputs.dev_tag }}
+  base_version:
+    description: Latest stable release SemVer without leading v (empty if none).
+    value: ${{ steps.chk.outputs.base_version }}
+  base_tag:
+    description: Latest stable Git tag (empty if none).
+    value: ${{ steps.chk.outputs.base_tag }}
+  short_sha:
+    description: Seven-character HEAD commit SHA.
+    value: ${{ steps.chk.outputs.short_sha }}
+  summary:
+    description: Human-readable check summary.
+    value: ${{ steps.chk.outputs.summary }}
+
+runs:
+  using: composite
+  steps:
+    - id: chk
+      shell: bash
+      env:
+        CHECK_MODE: ${{ inputs.mode }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: bash "${ACTION_PATH}/check.sh" "${CHECK_MODE}"

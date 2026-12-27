@@ -42,7 +42,11 @@ import (
 	"engine/system"
 )
 
-var Version = "1.0.0"
+var (
+	Version = "0.0.0-dev"
+	Commit  = "unknown"
+	Channel = "dev"
+)
 
 type CLI struct {
 	Init       InitCmd       `cmd:"" help:"Initialize lightr config, master key, state.db, and root API key."`
@@ -116,7 +120,9 @@ type ShieldCmd struct {
 
 type ReleaseSignCmd struct {
 	PrivKeyEnv       string `name:"priv-key-env" default:"LIGHTR_RELEASE_SIGNING_KEY"`
+	Channel          string `name:"channel" default:"light" enum:"light,dev"`
 	BackendVersion   string `name:"backend-version" required:""`
+	Commit           string `name:"commit" optional:""`
 	ProtocolRevision string `name:"protocol-revision" default:"1"`
 	FrontendRelease  string `name:"frontend-release" required:""`
 	Artifact         string `name:"artifact" required:""`
@@ -389,7 +395,10 @@ func (c *ReleaseSignCmd) Run() error {
 		return err
 	}
 	m := system.PairedManifest{
+		Channel:           strings.ToLower(strings.TrimSpace(c.Channel)),
+		Version:           strings.TrimSpace(c.BackendVersion),
 		BackendVersion:    strings.TrimSpace(c.BackendVersion),
+		Commit:            strings.TrimSpace(c.Commit),
 		ProtocolRevision:  strings.TrimSpace(c.ProtocolRevision),
 		FrontendRelease:   strings.TrimSpace(c.FrontendRelease),
 		ArtifactURL:       strings.TrimSpace(c.ArtifactURL),

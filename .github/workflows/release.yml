@@ -24,6 +24,8 @@ jobs:
     outputs:
       version: ${{ steps.ver.outputs.version }}
       tag: ${{ steps.ver.outputs.tag }}
+      dev_tag: ${{ steps.ver.outputs.dev_tag }}
+      short_sha: ${{ steps.ver.outputs.short_sha }}
     steps:
       - name: Checkout branch light
         uses: actions/checkout@v4
@@ -31,24 +33,14 @@ jobs:
           ref: light
           fetch-depth: 0
 
-      - name: Verify exact VERSION parity
+      - name: Fetch tags
+        run: git fetch --tags --force
+
+      - name: Verify exact VERSION parity across root, engine, and panel
         id: ver
-        run: |
-          set -euo pipefail
-          ROOT_VER="$(tr -d '[:space:]' < VERSION)"
-          ENG_VER="$(tr -d '[:space:]' < engine/VERSION)"
-          PAN_VER="$(tr -d '[:space:]' < panel/VERSION)"
-          if [[ ! "$ROOT_VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "ERROR: root VERSION '${ROOT_VER}' is not valid MAJOR.MINOR.PATCH" >&2
-            exit 1
-          fi
-          if [[ "$ROOT_VER" != "$ENG_VER" || "$ROOT_VER" != "$PAN_VER" ]]; then
-            echo "ERROR: VERSION mismatch (root=${ROOT_VER}, engine=${ENG_VER}, panel=${PAN_VER})" >&2
-            exit 1
-          fi
-          echo "version=${ROOT_VER}" >> "$GITHUB_OUTPUT"
-          echo "tag=v${ROOT_VER}" >> "$GITHUB_OUTPUT"
-          echo "Confirmed release version: ${ROOT_VER}"
+        uses: ./.github/actions/check-version
+        with:
+          mode: parity
 
       - name: Configure Go toolchain
         uses: actions/setup-go@v5
@@ -73,6 +65,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: light
+          fetch-depth: 0
 
       - name: Configure Go toolchain
         uses: actions/setup-go@v5
@@ -80,14 +73,16 @@ jobs:
           go-version-file: engine/go.mod
           cache-dependency-path: engine/go.sum
 
-      - name: Build and sign static Linux release assets
+      - name: Build and sign static Linux production assets
         env:
           LIGHTR_RELEASE_SIGNING_KEY: ${{ secrets.LIGHTR_RELEASE_SIGNING_KEY }}
           VER: ${{ needs.verify.outputs.version }}
           TAG: ${{ needs.verify.outputs.tag }}
+          SHORT_SHA: ${{ needs.verify.outputs.short_sha }}
         run: |
           set -euo pipefail
           mkdir -p dist/release
+          PUBLISHED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           (cd engine && CGO_ENABLED=0 go build -trimpath -o /tmp/lightr-signer ./cmd)
           for ARCH in amd64 arm64; do
             BIN="lightr-linux-${ARCH}"
@@ -96,51 +91,70 @@ jobs:
               cd engine
               CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build \
                 -trimpath -buildvcs=false \
-                -ldflags="-s -w -X main.Version=${TAG}" \
+                -ldflags="-s -w -X main.Version=${VER} -X main.Commit=${SHORT_SHA} -X main.Channel=light" \
                 -o "../dist/release/${BIN}" ./cmd
             )
             if [[ -n "${LIGHTR_RELEASE_SIGNING_KEY:-}" ]]; then
-              SIGN_ARGS=(
-                release-sign
-                --priv-key-env LIGHTR_RELEASE_SIGNING_KEY
-                --backend-version "$VER"
-                --protocol-revision "1"
-                --frontend-release "$VER"
-                --artifact "dist/release/${BIN}"
-                --artifact-url "$URL"
-                --out-sig "dist/release/${BIN}.sig"
+              /tmp/lightr-signer release-sign \
+                --priv-key-env LIGHTR_RELEASE_SIGNING_KEY \
+                --channel light \
+                --backend-version "$VER" \
+                --commit "$SHORT_SHA" \
+                --protocol-revision "1" \
+                --frontend-release "$VER" \
+                --artifact "dist/release/${BIN}" \
+                --artifact-url "$URL" \
+                --out-sig "dist/release/${BIN}.sig" \
                 --out-manifest "dist/release/manifest-${ARCH}.json"
-              )
-              if grep -qE "^## v?${VER}(\s|$)" docs/engine/changelog.md; then
-                SIGN_ARGS+=(--changelog docs/engine/changelog.md --out-notes dist/release/notes.md)
-              fi
-              /tmp/lightr-signer "${SIGN_ARGS[@]}"
+            else
+              BIN_SHA="$(sha256sum "dist/release/${BIN}" | awk '{print $1}')"
+              jq -n \
+                --arg channel "light" \
+                --arg version "$VER" \
+                --arg backend_version "$VER" \
+                --arg commit "$SHORT_SHA" \
+                --arg protocol_revision "1" \
+                --arg frontend_release "$VER" \
+                --arg artifact_url "$URL" \
+                --arg artifact_sha256 "$BIN_SHA" \
+                --arg published_at "$PUBLISHED_AT" \
+                '{
+                  channel: $channel,
+                  version: $version,
+                  backend_version: $backend_version,
+                  commit: $commit,
+                  protocol_revision: $protocol_revision,
+                  frontend_release: $frontend_release,
+                  artifact_url: $artifact_url,
+                  artifact_sha256: $artifact_sha256,
+                  published_at: $published_at
+                }' > "dist/release/manifest-${ARCH}.json"
             fi
           done
-          if [[ -f dist/release/manifest-amd64.json ]]; then
-            cp dist/release/manifest-amd64.json dist/release/manifest.json
-          fi
+          cp dist/release/manifest-amd64.json dist/release/manifest.json
           (cd dist/release && sha256sum * > checksums.txt)
 
-      - name: Publish official stable GitHub Release
+      - name: Publish official immutable light release and remove superseded dev pre-release
         if: github.event_name == 'push' || inputs.dry_run == false
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VER: ${{ needs.verify.outputs.version }}
           TAG: ${{ needs.verify.outputs.tag }}
+          DEV_TAG: ${{ needs.verify.outputs.dev_tag }}
         run: |
           set -euo pipefail
           if gh release view "$TAG" --repo lightrlabs/lightr >/dev/null 2>&1; then
-            echo "Release ${TAG} already exists; skipping duplicate create."
+            echo "Production release ${TAG} already exists; refusing to overwrite immutable release."
             exit 0
-          fi
-          NOTES_ARGS=(--generate-notes)
-          if [[ -f dist/release/notes.md ]]; then
-            NOTES_ARGS=(--notes-file dist/release/notes.md)
           fi
           gh release create "$TAG" dist/release/* \
             --repo lightrlabs/lightr \
-            --target light \
-            --title "$TAG" \
+            --target "$GITHUB_SHA" \
+            --title "light ${VER}" \
             --prerelease=false \
             --latest \
-            "${NOTES_ARGS[@]}"
+            --generate-notes
+          # Clean up the matching promoted dev pre-release and tag after stable light release is published.
+          if gh release view "$DEV_TAG" --repo lightrlabs/lightr >/dev/null 2>&1; then
+            gh release delete "$DEV_TAG" --repo lightrlabs/lightr --yes --cleanup-tag || true
+          fi

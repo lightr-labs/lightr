@@ -19,56 +19,34 @@ jobs:
     permissions:
       contents: read
     outputs:
-      base_version: ${{ steps.ver.outputs.base }}
+      version: ${{ steps.ver.outputs.version }}
+      tag: ${{ steps.ver.outputs.tag }}
+      dev_version: ${{ steps.ver.outputs.dev_version }}
+      dev_tag: ${{ steps.ver.outputs.dev_tag }}
+      base_tag: ${{ steps.ver.outputs.base_tag }}
+      short_sha: ${{ steps.ver.outputs.short_sha }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Check exact VERSION parity
-        id: ver
-        run: |
-          set -euo pipefail
-          ROOT_VER="$(tr -d '[:space:]' < VERSION)"
-          ENG_VER="$(tr -d '[:space:]' < engine/VERSION)"
-          PAN_VER="$(tr -d '[:space:]' < panel/VERSION)"
-          if [[ ! "$ROOT_VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "ERROR: root VERSION '${ROOT_VER}' is not valid MAJOR.MINOR.PATCH" >&2
-            exit 1
-          fi
-          if [[ "$ROOT_VER" != "$ENG_VER" || "$ROOT_VER" != "$PAN_VER" ]]; then
-            echo "ERROR: VERSION mismatch (root=${ROOT_VER}, engine=${ENG_VER}, panel=${PAN_VER})" >&2
-            exit 1
-          fi
-          echo "base=${ROOT_VER}" >> "$GITHUB_OUTPUT"
-          echo "VERSION parity OK: ${ROOT_VER}"
+      - name: Fetch tags
+        run: git fetch --tags --force
 
-      - name: Release-readiness gate for PRs targeting light
+      - name: Verify VERSION parity and light PR bump scope
+        id: ver
+        uses: ./.github/actions/check-version
+        with:
+          mode: ${{ github.event_name == 'pull_request' && github.base_ref == 'light' && 'pr-light' || 'parity' }}
+
+      - name: Publish PR release summary
         if: github.event_name == 'pull_request' && github.base_ref == 'light'
         env:
-          BASE_REF: ${{ github.base_ref }}
+          SUMMARY: ${{ steps.ver.outputs.summary }}
         run: |
-          set -euo pipefail
-          git fetch --no-tags origin "$BASE_REF"
-          CHANGED="$(git diff --name-only "origin/${BASE_REF}...HEAD" | grep -E '^(engine|panel)/' | grep -vE '(VERSION|\.md)$' || true)"
-          if [[ -z "$CHANGED" ]]; then
-            echo "No significant engine/panel code changes; release gate passed."
-            exit 0
-          fi
-          HEAD_VER="$(tr -d '[:space:]' < VERSION)"
-          if git show "origin/${BASE_REF}:VERSION" >/dev/null 2>&1; then
-            BASE_VER="$(git show "origin/${BASE_REF}:VERSION" | tr -d '[:space:]')"
-            if [[ "$HEAD_VER" == "$BASE_VER" ]]; then
-              echo "ERROR: significant changes under engine/panel require bumping VERSION (currently ${BASE_VER})." >&2
-              exit 1
-            fi
-          fi
-          if ! grep -qE "^## v?${HEAD_VER}(\s|$)" docs/engine/changelog.md; then
-            echo "ERROR: missing documented release entry '## ${HEAD_VER}' in docs/engine/changelog.md." >&2
-            exit 1
-          fi
-          echo "Release-readiness gate OK for ${HEAD_VER}."
+          echo "### Release Preview" >> "$GITHUB_STEP_SUMMARY"
+          echo "$SUMMARY" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Configure Go toolchain
         uses: actions/setup-go@v5
@@ -76,11 +54,20 @@ jobs:
           go-version-file: engine/go.mod
           cache-dependency-path: engine/go.sum
 
-      - name: Run vet and race test suite
+      - name: Run vet, race tests, and static build checks
         working-directory: engine
+        env:
+          BUILD_VER: ${{ steps.ver.outputs.dev_version }}
+          BUILD_SHA: ${{ steps.ver.outputs.short_sha }}
         run: |
           go vet ./...
           go test -race -timeout 150s ./tests/...
+          for ARCH in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build \
+              -trimpath -buildvcs=false \
+              -ldflags="-s -w -X main.Version=${BUILD_VER} -X main.Commit=${BUILD_SHA} -X main.Channel=dev" \
+              -o "/tmp/lightr-check-${ARCH}" ./cmd
+          done
 
   prerelease:
     needs: verify
@@ -91,6 +78,11 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Fetch tags
+        run: git fetch --tags --force
 
       - name: Configure Go toolchain
         uses: actions/setup-go@v5
@@ -98,40 +90,83 @@ jobs:
           go-version-file: engine/go.mod
           cache-dependency-path: engine/go.sum
 
-      - name: Build and publish rolling dev pre-release
+      - name: Build and publish single active dev pre-release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          BASE_VER: ${{ needs.verify.outputs.base_version }}
+          BASE_TAG: ${{ needs.verify.outputs.base_tag }}
+          VER: ${{ needs.verify.outputs.version }}
+          DEV_VER: ${{ needs.verify.outputs.dev_version }}
+          DEV_TAG: ${{ needs.verify.outputs.dev_tag }}
+          SHORT_SHA: ${{ needs.verify.outputs.short_sha }}
         run: |
           set -euo pipefail
-          SHORT_SHA="$(printf '%s' "${GITHUB_SHA}" | cut -c1-7)"
-          DEV_VER="${BASE_VER}-dev.${GITHUB_RUN_NUMBER}.${SHORT_SHA}"
           mkdir -p dist/dev
+          PUBLISHED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           for ARCH in amd64 arm64; do
+            BIN="lightr-linux-${ARCH}"
             (
               cd engine
               CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build \
                 -trimpath -buildvcs=false \
-                -ldflags="-s -w -X main.Version=${DEV_VER}" \
-                -o "../dist/dev/lightr-linux-${ARCH}" ./cmd
+                -ldflags="-s -w -X main.Version=${DEV_VER} -X main.Commit=${SHORT_SHA} -X main.Channel=dev" \
+                -o "../dist/dev/${BIN}" ./cmd
             )
+            BIN_SHA="$(sha256sum "dist/dev/${BIN}" | awk '{print $1}')"
+            BIN_URL="https://github.com/lightrlabs/lightr/releases/download/${DEV_TAG}/${BIN}"
+            jq -n \
+              --arg channel "dev" \
+              --arg version "$DEV_VER" \
+              --arg backend_version "$DEV_VER" \
+              --arg commit "$SHORT_SHA" \
+              --arg protocol_revision "1" \
+              --arg frontend_release "$DEV_VER" \
+              --arg artifact_url "$BIN_URL" \
+              --arg artifact_sha256 "$BIN_SHA" \
+              --arg published_at "$PUBLISHED_AT" \
+              '{
+                channel: $channel,
+                version: $version,
+                backend_version: $backend_version,
+                commit: $commit,
+                protocol_revision: $protocol_revision,
+                frontend_release: $frontend_release,
+                artifact_url: $artifact_url,
+                artifact_sha256: $artifact_sha256,
+                published_at: $published_at
+              }' > "dist/dev/manifest-${ARCH}.json"
           done
-          (cd dist/dev && sha256sum lightr-linux-* > checksums.txt)
+          cp dist/dev/manifest-amd64.json dist/dev/manifest.json
+          (cd dist/dev && sha256sum * > checksums.txt)
 
-          TAG="dev-latest"
-          NOTES="Rolling pre-release built from \`dev\` at \`${SHORT_SHA}\` (version \`${DEV_VER}\`). Production installs must track stable releases from \`light\`."
-          if gh release view "$TAG" --repo lightrlabs/lightr >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/dev/* --repo lightrlabs/lightr --clobber
-            gh release edit "$TAG" --repo lightrlabs/lightr \
-              --title "dev ${DEV_VER}" \
+          # Remove superseded *-dev pre-releases/tags so only the active dev pre-release remains.
+          OLD_DEV_TAGS="$(gh release list --repo lightrlabs/lightr --limit 100 --json tagName,isPrerelease \
+            -q '.[] | select(.isPrerelease == true and (.tagName | test("^v[0-9]+\\.[0-9]+\\.[0-9]+-dev$"))) | .tagName')"
+          for OLD_TAG in $OLD_DEV_TAGS; do
+            if [[ "$OLD_TAG" != "$DEV_TAG" ]]; then
+              gh release delete "$OLD_TAG" --repo lightrlabs/lightr --yes --cleanup-tag || true
+            fi
+          done
+
+          if [[ -n "$BASE_TAG" ]]; then
+            COMMIT_LOG="$(git log --no-merges --pretty='- %s (%h)' "${BASE_TAG}..HEAD" || true)"
+          else
+            COMMIT_LOG="$(git log --no-merges -n 50 --pretty='- %s (%h)' HEAD || true)"
+          fi
+          NOTES="$(printf 'Rolling development pre-release built from `dev` at `%s` (version `%s`, channel `dev`). Production installs track only stable `light` releases.\n\n### Commits\n%s\n' "$SHORT_SHA" "$DEV_VER" "${COMMIT_LOG:-No commit summary available.}")"
+
+          if gh release view "$DEV_TAG" --repo lightrlabs/lightr >/dev/null 2>&1; then
+            gh release upload "$DEV_TAG" dist/dev/* --repo lightrlabs/lightr --clobber
+            gh release edit "$DEV_TAG" --repo lightrlabs/lightr \
+              --target "$GITHUB_SHA" \
+              --title "dev ${VER}" \
               --notes "$NOTES" \
               --prerelease \
               --latest=false
           else
-            gh release create "$TAG" dist/dev/* \
+            gh release create "$DEV_TAG" dist/dev/* \
               --repo lightrlabs/lightr \
-              --target dev \
-              --title "dev ${DEV_VER}" \
+              --target "$GITHUB_SHA" \
+              --title "dev ${VER}" \
               --notes "$NOTES" \
               --prerelease \
               --latest=false
