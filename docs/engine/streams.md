@@ -1,0 +1,39 @@
+# Streams
+
+All unidirectional live streams send non-buffering headers (`Cache-Control: no-cache`, `Connection: keep-alive`, `X-Accel-Buffering: no`), flush every frame immediately via `http.NewResponseController(w).Flush()`, scrub active secrets via `crypto.Redactor`, emit `15s` keepalive heartbeats, and close cleanly on context cancellation.
+
+## 1. Live Deployment & Job Stream (`GET /v1/jobs/{id}/stream`)
+
+- Implemented in `install/jobs/`. Replays persisted NDJSON lines from `seq: 1`, deduplicates live pushes by `seq`, parses `[stage:<name>]` markers with automatic per-stage `duration_ms` timing, redacts active secrets before persisting or streaming, supports mid-stream cancellation (`POST /v1/jobs/{id}/cancel`), and forwards transparently to remote worker nodes.
+- Ends cleanly with `{"event":"done","status":"...","exit_code":...}`.
+
+## 2. Live Container Runtime Logs Stream (`GET /v1/services/{id}/logs`)
+
+- Implemented in `install/docker/logs.go` (`StreamServiceLogs`). Demuxes non-TTY Docker streams with `stdcopy.StdCopy`, compiles `search` regex once per stream, guards writes with a mutex, redacts service secrets, and performs seamless zero-downtime handoff when a deployment replaces the active container (emitting `{"event":"container_switched","old_id":"...","new_id":"...","ts":"..."}` without disconnecting the client).
+- Query parameters: `tail` (default `200`), `follow` (default `true`), `since`, `stream` (`all`/`stdout`/`stderr`), `search`. Forwards transparently for remote worker services.
+
+## 3. Live Domain Access Logs Stream (`GET /v1/domains/{id}/logs`)
+
+- Implemented in `install/system/logs.go` (`StreamAccessLogs`). Tails `<data-dir>/logs/caddy-access.log` incrementally from a bounded tail window, detects file rotation/truncation, scrubs sensitive tokens, filters strictly to the authorized domain `hostname`, and forwards transparently for remote worker services.
+
+## 4. Live Telemetry & Monitoring Stream (`GET /v1/system/stream`)
+
+- Implemented in `install/system/metrics.go` and `install/api/system.go`. Pushes `2s` NDJSON snapshots including CPU, memory, disk, network bytes and throughput rates (`rx_rate`, `tx_rate`), active jobs, container states, probes, and alerts.
+- Platform `admin`/`owner` callers receive host-wide snapshots; org-scoped callers receive strictly filtered telemetry containing only their authorized organizations' services and active jobs.
+
+## 5. Live Workspace State Bus Stream (`GET /v1/events/stream`)
+
+- Implemented in `install/api/events.go`. Organization-isolated in-memory pub/sub (`EventBus`) with bounded per-subscriber buffers (dropping slow consumers cleanly without blocking publishers) and guaranteed cleanup on disconnect.
+- Publishes typed events (`service.state`, `job.started`, `job.finished`, `container.event`, `domain.dns`, `backup.finished`, `schedule.finished`, `node.status`).
+
+## 6. Interactive Container Terminal WebSocket (`GET /v1/services/{id}/exec`)
+
+- Implemented in `install/docker/exec.go`. Full-duplex PTY shell with strict frontend `Origin` matching (`WSOriginPatterns`), JSON terminal resize control messages (`{"type":"resize","cols":N,"rows":M}`), idle timeout (`ExecIdleTimeout`), guaranteed process cleanup on disconnect, and transparent remote worker proxying.
+
+## 7. Interactive Database Console WebSocket (`GET /v1/services/{id}/console`)
+
+- Launches the engine's native CLI client inside running database containers with decrypted credentials passed strictly via environment variables (never command arguments or logs), strict `Origin` matching, resize, idle timeout, and transparent remote worker proxying.
+
+## 8. Host System & Reverse Proxy Logs Stream (`GET /v1/system/logs`)
+
+- Platform-owner-only read-only text stream (`lightr` or `caddy` unit allowlist only) with `15s` keepalive heartbeats, write-mutex safety, and secret redaction.

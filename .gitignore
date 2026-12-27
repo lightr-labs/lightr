@@ -1,0 +1,7 @@
+deploy.py
+setup/
+.DS_Store
+*.key
+*.db
+*.db-wal
+*.db-shm

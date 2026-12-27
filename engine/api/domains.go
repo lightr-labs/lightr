@@ -1,0 +1,224 @@
+package api
+
+import (
+	"crypto/tls"
+	"net/http"
+	"strings"
+
+	"engine/core"
+	"engine/crypto"
+	"engine/system"
+)
+
+func (s *Server) listDomains(w http.ResponseWriter, r *http.Request) {
+	svcID := r.URL.Query().Get("service_id")
+	if svcID != "" {
+		if _, ok := s.requireServiceAccess(w, r, svcID, "viewer"); !ok {
+			return
+		}
+	} else {
+		p, _ := currentPrincipal(r.Context())
+		if !s.isPlatformOwner(p) {
+			writeErr(w, http.StatusForbidden, "service_id is required")
+			return
+		}
+	}
+	list, err := s.d.DB.ListDomains(r.Context(), svcID)
+	if err != nil {
+		safeErr(w, http.StatusInternalServerError, "failed to list domains", err)
+		return
+	}
+	pp := ParsePage(r, 50, map[string]bool{"hostname": true, "created_at": true, "dns_status": true}, "hostname")
+	if pp.Query != "" || pp.Status != "" {
+		f := make([]core.Domain, 0, len(list))
+		for _, d := range list {
+			if pp.Query != "" && !strings.Contains(strings.ToLower(d.Hostname), pp.Query) {
+				continue
+			}
+			if pp.Status != "" && strings.ToLower(d.DNSStatus) != pp.Status {
+				continue
+			}
+			f = append(f, d)
+		}
+		list = f
+	}
+	sortSlice(list, pp.Order, func(a, b core.Domain) bool {
+		switch pp.Sort {
+		case "created_at":
+			return a.CreatedAt < b.CreatedAt
+		case "dns_status":
+			return a.DNSStatus < b.DNSStatus
+		default:
+			return a.Hostname < b.Hostname
+		}
+	})
+	win, meta := SlicePage(list, pp)
+	writeJSON(w, http.StatusOK, map[string]any{"domains": win, "pagination": meta})
+}
+
+func (s *Server) getDomain(w http.ResponseWriter, r *http.Request) {
+	dom, ok := s.requireDomainAccess(w, r, r.PathValue("id"), "viewer")
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, dom)
+}
+
+func (s *Server) createDomain(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		core.Domain
+		CaddyJSON string `json:"caddy_json"`
+	}
+	if err := readJSON(w, r, &req); err != nil || req.ServiceID == "" || strings.TrimSpace(req.Hostname) == "" {
+		writeErr(w, http.StatusBadRequest, "service_id and hostname are required")
+		return
+	}
+	d := req.Domain
+	d.CaddyJSON = req.CaddyJSON
+	if _, ok := s.requireServiceAccess(w, r, d.ServiceID, "developer"); !ok {
+		return
+	}
+	if strings.TrimSpace(d.CaddyJSON) != "" {
+		p, _ := currentPrincipal(r.Context())
+		if !s.isPlatformOwner(p) {
+			writeErr(w, http.StatusForbidden, "owner role required for custom caddy_json")
+			return
+		}
+	}
+	id, _ := crypto.NewID()
+	d.ID = id
+	d.Hostname = strings.ToLower(strings.TrimSpace(d.Hostname))
+	if err := s.d.DB.CreateDomain(r.Context(), &d); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if s.d.Caddy != nil {
+		_ = s.d.Caddy.Sync(r.Context())
+	}
+	writeJSON(w, http.StatusCreated, d)
+}
+
+func (s *Server) deleteDomain(w http.ResponseWriter, r *http.Request) {
+	dom, ok := s.requireDomainAccess(w, r, r.PathValue("id"), "admin")
+	if !ok {
+		return
+	}
+	err := s.d.DB.DeleteDomain(r.Context(), dom.ID)
+	if err == nil && s.d.Caddy != nil {
+		_ = s.d.Caddy.Sync(r.Context())
+	}
+	delResp(w, err)
+}
+
+func (s *Server) verifyDomain(w http.ResponseWriter, r *http.Request) {
+	dom, ok := s.requireDomainAccess(w, r, r.PathValue("id"), "developer")
+	if !ok {
+		return
+	}
+	res, err := s.d.DNS.VerifyDomain(r.Context(), dom.ID)
+	if err != nil {
+		delResp(w, err)
+		return
+	}
+	if orgID := s.orgIDForService(r.Context(), dom.ServiceID); orgID != "" && s.bus != nil {
+		s.bus.Publish(BusEvent{
+			OrgID: orgID, Type: "domain.dns", Resource: "domains", ResourceID: dom.ID,
+			Status: res.Status, Message: dom.Hostname + " dns=" + res.Status + " ssl=" + res.SSLStatus,
+			Meta: map[string]any{"service_id": dom.ServiceID, "hostname": dom.Hostname, "ssl_status": res.SSLStatus},
+		})
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) dnsCheck(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Hostname string `json:"hostname"`
+	}
+	if err := readJSON(w, r, &req); err != nil || req.Hostname == "" {
+		writeErr(w, http.StatusBadRequest, "hostname is required")
+		return
+	}
+	writeJSON(w, http.StatusOK, s.d.DNS.Check(r.Context(), req.Hostname))
+}
+
+func (s *Server) domainLogs(w http.ResponseWriter, r *http.Request) {
+	dom, ok := s.requireDomainAccess(w, r, r.PathValue("id"), "viewer")
+	if !ok {
+		return
+	}
+	if s.d.Caddy == nil {
+		writeErr(w, http.StatusServiceUnavailable, "caddy unavailable")
+		return
+	}
+	if sv, err := s.d.DB.GetService(r.Context(), dom.ServiceID); err == nil {
+		if s.forwardIfRemote(w, r, sv) {
+			return
+		}
+	}
+	_ = system.StreamAccessLogs(r.Context(), s.d.Caddy.AccessLogPath(), dom.Hostname, r.URL.Query().Get("follow") != "false", w)
+}
+
+func (s *Server) updateDomainTLS(w http.ResponseWriter, r *http.Request) {
+	dom, ok := s.requireDomainAccess(w, r, r.PathValue("id"), "admin")
+	if !ok {
+		return
+	}
+	var req struct {
+		TLSMode       string `json:"tls_mode"` // auto | custom | dns01
+		CertPEM       string `json:"cert_pem"`
+		KeyPEM        string `json:"key_pem"`
+		DNSProviderID string `json:"dns_provider_id"`
+	}
+	if err := readJSON(w, r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	mode := strings.ToLower(strings.TrimSpace(req.TLSMode))
+	switch mode {
+	case "auto":
+		if err := s.d.DB.ClearDomainTLS(r.Context(), dom.ID, "auto", ""); err != nil {
+			safeErr(w, http.StatusInternalServerError, "failed to update domain tls", err)
+			return
+		}
+		dom.TLSMode, dom.CertEnc, dom.KeyEnc, dom.DNSProviderID, dom.HasTLSCert = "auto", "", "", "", false
+	case "custom":
+		if _, err := tls.X509KeyPair([]byte(req.CertPEM), []byte(req.KeyPEM)); err != nil {
+			writeErr(w, http.StatusBadRequest, "invalid PEM certificate/key pair: "+err.Error())
+			return
+		}
+		ce, err := s.d.Cipher.Encrypt(req.CertPEM, crypto.AAD("domains", "cert_enc", dom.ID))
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		ke, err := s.d.Cipher.Encrypt(req.KeyPEM, crypto.AAD("domains", "key_enc", dom.ID))
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		dom.TLSMode, dom.CertEnc, dom.KeyEnc, dom.DNSProviderID = "custom", ce, ke, ""
+	case "dns01":
+		if req.DNSProviderID == "" {
+			writeErr(w, http.StatusBadRequest, "dns_provider_id is required for dns01")
+			return
+		}
+		if _, ok := s.requireProviderAccess(w, r, req.DNSProviderID, "admin"); !ok {
+			return
+		}
+		dom.TLSMode, dom.DNSProviderID = "dns01", req.DNSProviderID
+	default:
+		writeErr(w, http.StatusBadRequest, "tls_mode must be auto, custom, or dns01")
+		return
+	}
+	if err := s.d.DB.UpdateDomain(r.Context(), dom); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if s.d.Caddy != nil {
+		if err := s.d.Caddy.Sync(r.Context()); err != nil {
+			writeErr(w, http.StatusBadGateway, err.Error())
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, dom)
+}

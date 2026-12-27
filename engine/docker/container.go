@@ -1,0 +1,368 @@
+package docker
+
+import (
+	"bufio"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/moby/moby/api/pkg/stdcopy"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
+	"github.com/moby/moby/client"
+
+	"engine/jobs"
+)
+
+// Spec describes a hardened container launched by lightr.
+type Spec struct {
+	Name          string
+	Image         string
+	Network       string
+	ExtraNetworks []string
+	Alias         string
+	Env           []string
+	Cmd           []string
+	Binds         []string
+	Labels        map[string]string
+	InternalPort  int
+	HostPort      int
+	BindPublic    bool
+	AutoRemove    bool
+	MemoryMB      int
+	CPULimit      float64
+	PIDsLimit     int
+	ShmSizeMB     int
+	RestartPolicy string
+	Healthcheck   []string
+}
+
+// ValidateInternalSpec enforces the zero public host port policy for internal-only services.
+func ValidateInternalSpec(spec Spec, allowPublic bool) error {
+	if !allowPublic && (spec.BindPublic || spec.HostPort > 0) {
+		return fmt.Errorf("security violation: internal-only service cannot publish host port %d (public=%v)", spec.HostPort, spec.BindPublic)
+	}
+	return nil
+}
+
+// BindRoots holds the canonical host directories permitted for container bind mounts.
+var BindRoots = []string{"/var/lib/lightr/mounts", "/var/lib/lightr/volumes"}
+
+// ValidateBinds enforces a strict canonical allowlist permitting only managed mount/volume roots
+// after absolute and symlink resolution. Rejects relative paths, colons, and sensitive host paths.
+func ValidateBinds(binds []string) error {
+	return ValidateBindsWithRoots(binds, BindRoots)
+}
+
+func ValidateBindsWithRoots(binds, roots []string) error {
+	resolvedRoots := make([]string, 0, len(roots))
+	for _, r := range roots {
+		abs, err := filepath.Abs(strings.TrimSpace(r))
+		if err != nil {
+			continue
+		}
+		if real, err := filepath.EvalSymlinks(abs); err == nil {
+			resolvedRoots = append(resolvedRoots, real)
+		} else {
+			resolvedRoots = append(resolvedRoots, filepath.Clean(abs))
+		}
+	}
+	for _, b := range binds {
+		src := strings.SplitN(b, ":", 2)[0]
+		if src == "" || strings.ContainsRune(src, '\x00') || !filepath.IsAbs(src) {
+			return fmt.Errorf("security violation: bind source %q must be an absolute path under managed roots", src)
+		}
+		clean := filepath.Clean(src)
+		probe := clean
+		var tail []string
+		var resolved string
+		for {
+			if r, err := filepath.EvalSymlinks(probe); err == nil {
+				resolved = r
+				for i := len(tail) - 1; i >= 0; i-- {
+					resolved = filepath.Join(resolved, tail[i])
+				}
+				break
+			}
+			parent := filepath.Dir(probe)
+			if parent == probe {
+				return fmt.Errorf("security violation: bind source %q cannot be resolved safely", src)
+			}
+			tail = append(tail, filepath.Base(probe))
+			probe = parent
+		}
+		if strings.HasSuffix(resolved, "/docker.sock") || strings.HasSuffix(resolved, "/containerd.sock") || strings.HasSuffix(resolved, "/podman.sock") {
+			return fmt.Errorf("security violation: mounting %q is forbidden", src)
+		}
+		allowed := false
+		for _, rr := range resolvedRoots {
+			if resolved == rr || strings.HasPrefix(resolved, rr+string(os.PathSeparator)) {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return fmt.Errorf("security violation: bind mount %q escapes allowed managed roots", src)
+		}
+	}
+	return nil
+}
+
+func (c *Client) CreateAndStart(ctx context.Context, spec Spec) (string, error) {
+	if err := ValidateInternalSpec(spec, spec.BindPublic); err != nil {
+		return "", err
+	}
+	roots := BindRoots
+	c.mu.Lock()
+	if len(c.bindRoots) > 0 {
+		roots = append([]string(nil), c.bindRoots...)
+	}
+	c.mu.Unlock()
+	if err := ValidateBindsWithRoots(spec.Binds, roots); err != nil {
+		return "", err
+	}
+	if spec.Network != "" {
+		if err := c.EnsureNetwork(ctx, spec.Network); err != nil {
+			return "", err
+		}
+	}
+	exposed := network.PortSet{}
+	bindings := network.PortMap{}
+	if spec.InternalPort > 0 {
+		p, err := network.ParsePort(fmt.Sprintf("%d/tcp", spec.InternalPort))
+		if err != nil {
+			return "", err
+		}
+		exposed[p] = struct{}{}
+		if spec.HostPort > 0 {
+			addr := netip.MustParseAddr("127.0.0.1")
+			if spec.BindPublic {
+				addr = netip.MustParseAddr("0.0.0.0")
+			}
+			bindings[p] = []network.PortBinding{{HostIP: addr, HostPort: strconv.Itoa(spec.HostPort)}}
+		}
+	}
+	memBytes := int64(spec.MemoryMB) * 1024 * 1024
+	if memBytes <= 0 {
+		memBytes = 512 * 1024 * 1024
+	}
+	nanoCPUs := int64(spec.CPULimit * 1e9)
+	if nanoCPUs <= 0 {
+		nanoCPUs = 1e9
+	}
+	pids := int64(spec.PIDsLimit)
+	if pids <= 0 {
+		pids = 256
+	}
+	rp := container.RestartPolicyUnlessStopped
+	switch spec.RestartPolicy {
+	case "always":
+		rp = container.RestartPolicyAlways
+	case "on-failure":
+		rp = container.RestartPolicyOnFailure
+	case "no":
+		rp = container.RestartPolicyDisabled
+	}
+	if spec.AutoRemove {
+		rp = container.RestartPolicyDisabled
+	}
+	labels := map[string]string{"lightr.managed": "true"}
+	for k, v := range spec.Labels {
+		labels[k] = v
+	}
+	cfg := &container.Config{Image: spec.Image, Env: spec.Env, Cmd: spec.Cmd, Labels: labels, ExposedPorts: exposed}
+	if len(spec.Healthcheck) > 0 {
+		cfg.Healthcheck = &container.HealthConfig{Test: spec.Healthcheck, Interval: 10 * time.Second, Timeout: 5 * time.Second, Retries: 5}
+	}
+	hostCfg := &container.HostConfig{
+		Binds: spec.Binds, PortBindings: bindings, AutoRemove: spec.AutoRemove,
+		ShmSize:       int64(spec.ShmSizeMB) * 1024 * 1024,
+		CapDrop:       []string{"ALL"},
+		SecurityOpt:   []string{"no-new-privileges:true"},
+		LogConfig:     container.LogConfig{Type: "json-file", Config: map[string]string{"max-size": "10m", "max-file": "3"}},
+		RestartPolicy: container.RestartPolicy{Name: rp},
+		Resources:     container.Resources{Memory: memBytes, NanoCPUs: nanoCPUs, PidsLimit: &pids},
+	}
+	var netCfg *network.NetworkingConfig
+	if spec.Network != "" {
+		ep := &network.EndpointSettings{}
+		if spec.Alias != "" {
+			ep.Aliases = []string{spec.Alias}
+		}
+		netCfg = &network.NetworkingConfig{EndpointsConfig: map[string]*network.EndpointSettings{spec.Network: ep}}
+	}
+	created, err := c.cli.ContainerCreate(ctx, client.ContainerCreateOptions{Name: spec.Name, Config: cfg, HostConfig: hostCfg, NetworkingConfig: netCfg})
+	if err != nil {
+		return "", fmt.Errorf("create container %q: %w", spec.Name, err)
+	}
+	if _, err := c.cli.ContainerStart(ctx, created.ID, client.ContainerStartOptions{}); err != nil {
+		_, _ = c.cli.ContainerRemove(ctx, created.ID, client.ContainerRemoveOptions{Force: true})
+		return "", fmt.Errorf("start container %q: %w", spec.Name, err)
+	}
+	for _, extra := range spec.ExtraNetworks {
+		if extra != "" && extra != spec.Network {
+			_, _ = c.cli.NetworkConnect(ctx, extra, client.NetworkConnectOptions{Container: created.ID})
+		}
+	}
+	return created.ID, nil
+}
+
+func (c *Client) Start(ctx context.Context, id string) error {
+	_, err := c.cli.ContainerStart(ctx, id, client.ContainerStartOptions{})
+	return err
+}
+
+func (c *Client) Stop(ctx context.Context, id string, timeoutSec int) error {
+	c.MarkIntentional(id)
+	t := timeoutSec
+	_, err := c.cli.ContainerStop(ctx, id, client.ContainerStopOptions{Timeout: &t})
+	return err
+}
+
+func (c *Client) Restart(ctx context.Context, id string, timeoutSec int) error {
+	c.MarkIntentional(id)
+	t := timeoutSec
+	_, err := c.cli.ContainerRestart(ctx, id, client.ContainerRestartOptions{Timeout: &t})
+	return err
+}
+
+func (c *Client) Remove(ctx context.Context, id string) error {
+	c.MarkIntentional(id)
+	_, err := c.cli.ContainerRemove(ctx, id, client.ContainerRemoveOptions{Force: true})
+	return err
+}
+
+func (c *Client) Inspect(ctx context.Context, id string) (client.ContainerInspectResult, error) {
+	return c.cli.ContainerInspect(ctx, id, client.ContainerInspectOptions{})
+}
+
+func (c *Client) List(ctx context.Context, all bool) (client.ContainerListResult, error) {
+	return c.cli.ContainerList(ctx, client.ContainerListOptions{All: all})
+}
+
+func (c *Client) Stats(ctx context.Context, id string) (json.RawMessage, error) {
+	res, err := c.cli.ContainerStats(ctx, id, client.ContainerStatsOptions{Stream: false})
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	return json.RawMessage(data), err
+}
+
+func (c *Client) BridgeIP(ctx context.Context, containerID, networkName string) (string, []int, error) {
+	insp, err := c.Inspect(ctx, containerID)
+	if err != nil {
+		return "", nil, err
+	}
+	var ip string
+	if insp.Container.NetworkSettings != nil {
+		if es, ok := insp.Container.NetworkSettings.Networks[networkName]; ok && es.IPAddress.IsValid() {
+			ip = es.IPAddress.String()
+		}
+		if ip == "" {
+			for _, es := range insp.Container.NetworkSettings.Networks {
+				if es.IPAddress.IsValid() {
+					ip = es.IPAddress.String()
+					break
+				}
+			}
+		}
+	}
+	var exposed []int
+	if insp.Container.Config != nil {
+		for p := range insp.Container.Config.ExposedPorts {
+			if p.Num() > 0 {
+				exposed = append(exposed, int(p.Num()))
+			}
+		}
+	}
+	return ip, exposed, nil
+}
+
+func (c *Client) Pull(ctx context.Context, ref, regURL, user, pass string, emit jobs.Emit) error {
+	opts := client.ImagePullOptions{}
+	if user != "" || pass != "" {
+		b, _ := json.Marshal(map[string]string{"username": user, "password": pass, "serveraddress": regURL})
+		opts.RegistryAuth = base64.StdEncoding.EncodeToString(b)
+	}
+	resp, err := c.cli.ImagePull(ctx, ref, opts)
+	if err != nil {
+		return err
+	}
+	defer resp.Close()
+	sc := bufio.NewScanner(resp)
+	sc.Buffer(make([]byte, 64*1024), 1024*1024)
+	for sc.Scan() {
+		if emit != nil {
+			emit("stdout", sc.Text())
+		}
+	}
+	return sc.Err()
+}
+
+func (c *Client) Prune(ctx context.Context, emit jobs.Emit) (uint64, error) {
+	img, err := c.cli.ImagePrune(ctx, client.ImagePruneOptions{})
+	if err != nil {
+		return 0, err
+	}
+	cache, err := c.cli.BuildCachePrune(ctx, client.BuildCachePruneOptions{})
+	if err != nil {
+		return img.Report.SpaceReclaimed, err
+	}
+	total := img.Report.SpaceReclaimed + cache.Report.SpaceReclaimed
+	if emit != nil {
+		emit("stdout", fmt.Sprintf("Reclaimed %d bytes (images=%d, build_cache=%d)", total, img.Report.SpaceReclaimed, cache.Report.SpaceReclaimed))
+	}
+	return total, nil
+}
+
+func (c *Client) RunOneOff(ctx context.Context, spec Spec, emit jobs.Emit) (int64, error) {
+	spec.AutoRemove = true
+	cid, err := c.CreateAndStart(ctx, spec)
+	if err != nil {
+		return -1, err
+	}
+	defer c.MarkIntentional(cid)
+	if rc, err := c.cli.ContainerLogs(ctx, cid, client.ContainerLogsOptions{ShowStdout: true, ShowStderr: true, Follow: true}); err == nil {
+		prOut, pwOut := io.Pipe()
+		prErr, pwErr := io.Pipe()
+		done := make(chan struct{}, 2)
+		scan := func(stream string, r io.Reader) {
+			defer func() { done <- struct{}{} }()
+			sc := bufio.NewScanner(r)
+			sc.Buffer(make([]byte, 32*1024), 512*1024)
+			for sc.Scan() {
+				if emit != nil {
+					emit(stream, sc.Text())
+				}
+			}
+		}
+		go scan("stdout", prOut)
+		go scan("stderr", prErr)
+		_, _ = stdcopy.StdCopy(pwOut, pwErr, rc)
+		_ = pwOut.Close()
+		_ = pwErr.Close()
+		<-done
+		<-done
+		_ = rc.Close()
+	}
+	wr := c.cli.ContainerWait(ctx, cid, client.ContainerWaitOptions{Condition: container.WaitConditionNextExit})
+	select {
+	case err := <-wr.Error:
+		return -1, err
+	case st := <-wr.Result:
+		return st.StatusCode, nil
+	case <-ctx.Done():
+		_ = c.Remove(context.Background(), cid)
+		return -1, ctx.Err()
+	}
+}

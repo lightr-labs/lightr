@@ -1,0 +1,36 @@
+# Builders
+
+Build detection and execution live in `install/build/`. All engines implement the `Builder` interface (`Name()`, `Build(ctx, req, log)`) in `detect.go`.
+
+## Auto Detection (`install/build/detect.go`)
+
+`Detect(repoDir, contextDir, log)` inspects `contextDir` if set (otherwise `repoDir`). If no marker matches at the scan root, it walks subdirectories up to depth `4`, skipping `.git`, `node_modules`, `vendor`, `.next`, `dist`, `target`, `__pycache__`, and `.venv`, choosing the shallowest lexicographical match.
+
+Detection priority:
+
+1. `Dockerfile`, `dockerfile`, or `Containerfile` -> `dockerfile`
+2. `nixpacks.toml` -> `nixpacks`
+3. Runtime markers (`railpack.json`, `railpack.toml`, `package.json`, `go.mod`, `requirements.txt`, `pyproject.toml`, `composer.json`, `Cargo.toml`, `Gemfile`, `pom.xml`, `build.gradle`, `mix.exs`) -> `railpack`
+4. `index.html` in root or `dist`/`build`/`out`/`public` -> `static`
+5. Fallback when no marker matches -> `railpack`
+
+Detection emits structured `[stage:detect]` lines into the deployment job stream.
+
+## Implemented Engines
+
+All engines honor `no_cache: true` on deploy requests (`--no-cache` for `dockerfile`, `railpack`, `nixpacks`, and `static`; `--clear-cache` for `buildpacks`).
+
+| Engine | File | Execution Behavior |
+| --- | --- | --- |
+| `dockerfile` | `dockerfile.go` | Runs `docker buildx build --progress=plain --load` with `cache-key=lightr-<service-id>` and sorted `--build-arg` entries |
+| `railpack` | `railpack.go` | Two-step flow: (1) `railpack prepare` writing `railpack-plan.json` and `railpack-info.json` with optional `--build-cmd`/`--start-cmd`; (2) `docker buildx build` using `ghcr.io/railwayapp/railpack-frontend`, SHA-256 `secrets-hash`, and BuildKit `--secret id=<key>,env=<key>` passed strictly via process environment |
+| `nixpacks` | `nixpacks.go` | Runs `nixpacks build <app-dir> --name <image-tag>` with optional env and command overrides |
+| `buildpacks` | `pack.go` | Runs `pack build <image-tag> --path <app-dir> --builder paketobuildpacks/builder-jammy-base` |
+| `static` | `static.go` | Generates a temporary Dockerfile based on `caddy:2-alpine` serving the publish dir on port `8080` with `encode zstd gzip` and SPA fallback `try_files {path} /index.html` |
+| `image` | `image.go` | Pulls a prebuilt image via the Moby SDK with optional registry authentication |
+
+## CLI Status & On-Demand Install
+
+- `build.Status(ctx)` checks `PATH` and version output for `docker_buildx`, `railpack`, `nixpacks`, and `pack`.
+- `build.InstallCmd(name)` enforces a strict allowlist supporting only `railpack`, `nixpacks`, and `pack`.
+- `scripts/install.sh` installs `railpack` during host bootstrap; `nixpacks` and `pack` remain on-demand through `POST /v1/builders/install`.

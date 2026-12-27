@@ -1,0 +1,19 @@
+Dual-License Notice
+
+This repository is distributed under a dual-license open-core model separating the free open-source control engine from isolated commercial enterprise extensions.
+
+1. Open-Source Core Engine (Apache License, Version 2.0)
+
+All core engine code, core runtime orchestration, single-server operations, authentication primitives, backups, migrations, reverse proxy automation, host firewall protection, documentation, and packaging tooling outside the isolated enterprise module boundary are licensed under the Apache License, Version 2.0.
+
+Subject to the terms and conditions of the Apache License, Version 2.0, each contributor grants a perpetual, worldwide, non-exclusive, no-charge, royalty-free, irrevocable copyright and patent license to reproduce, prepare derivative works of, publicly display, publicly perform, sublicense, and distribute the core software in source or object form. Redistribution must retain this notice, include attribution notices, and state significant modifications. The core software is provided on an AS IS basis without warranties or conditions of any kind.
+
+2. Commercial Enterprise Extensions
+
+Isolated enterprise-only modules and gated commercial capabilities — including enterprise directory and single sign-on policies, granular custom role policies, multi-node cluster orchestration beyond the local node, compliance report exports and external event drains, custom white-label branding, and organization resource quotas with production approval workflows — are licensed exclusively under a valid, signed Commercial Enterprise License issued to the licensee organization.
+
+Production use of enterprise-only modules requires an active cryptographically signed enterprise license key. Missing, expired (past grace period), revoked, or invalid keys gracefully disable only enterprise-only capabilities without terminating or impairing core functionality or running workloads.
+
+3. Trademarks and Brand Boundaries
+
+Neither license grants permission to use project names, logos, marks, or branding for commercial endorsement, misrepresentation of origin, or competing managed offerings without prior written authorization from the trademark owner.

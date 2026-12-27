@@ -1,0 +1,77 @@
+# Operations
+
+## Backups & S3 Storage (`install/backup/`)
+
+- Supports S3-compatible providers stored in `providers` (`kind="storage"`, drivers `r2`, `s3`, `minio`, `b2`). Cloudflare R2 defaults `region="auto"`; MinIO forces path-style addressing (`s3.go`).
+- `TestStorage` verifies credentials using `HeadBucket` plus a temporary `PutObject`/`DeleteObject` probe.
+- `SnapshotState` uses SQLite `VACUUM INTO` for a hot, crash-consistent copy of `state.db` packaged with `config.yaml` (excluding `master.key` unless explicitly requested).
+- `DumpDB` supports `postgres`/`pgvector` (`pg_dump`), `mysql` (`mysqldump`), `mariadb` (`mariadb-dump`), `mongo` (`mongodump --archive`), `redis` (`redis-cli --rdb`), `valkey` (`valkey-cli --rdb`), and `clickhouse` (`clickhouse-client`).
+- Database specs (`docker/dbs.go`) cover `postgres`, `pgvector`, `mysql`, `mariadb`, `redis`, `valkey`, `mongo`, and `clickhouse`, with optional self-signed ECDSA TLS certs generated when `expose_external` and `tls_enabled` are true (`docker/tls.go`).
+- Optional archive encryption uses AES-256-GCM (`EncryptFile`/`DecryptFile`) bound to `jobs:artifact_key:<job-id>`, and records `size_bytes` and `sha256` on the `jobs` row.
+- `Restore` downloads from object storage or local disk, verifies SHA-256 strictly, decrypts if `.enc`, and restores into the target database container.
+- `Prune` retains the newest `retention` succeeded backup jobs per schedule and removes older remote/local artifacts and DB rows.
+
+## Cron Schedules (`install/cron/`)
+
+- Powered by `gocron/v2` with `WithSingletonMode(gocron.LimitModeReschedule)` so overlapping runs never stack (`engine.go`).
+- `Validate` enforces 5-field cron expressions.
+- Supports `backup`, `state`, `exec` (inside active container), and `oneoff` (`AutoRemove: true` ephemeral container with `256 MiB` RAM, `0.5` CPU, `128` PIDs) (`runner.go`).
+- Fires `cron.failed` notifications on failure or non-zero exit.
+
+## Notifications (`install/notify/`)
+
+- Non-blocking bounded async queue (`256` events, `2` workers) with 3-attempt quadratic backoff retry (`dispatch.go`).
+- Supports `discord`, `slack`, `telegram`, `email` (Resend API when `api_key` is set, otherwise SMTP), and HMAC-SHA256 signed `webhook` (`X-Lightr-Event`, `X-Lightr-Signature-256`) (`channels.go`).
+- Event constants: `deploy.success`, `deploy.failed`, `backup.success`, `backup.failed`, `container.crashed`, `container.oom`, `disk.high`, `system.boot`, `cron.failed`.
+
+## Monitoring (`install/monitor/`)
+
+- Active HTTP/TCP probing checks running services and verified domains (HTTPS status, latency ms, TLS expiry days remaining).
+- Tracks sustained threshold breaches (`breach_window`), hysteresis recovery margin, cooldown deduplication, consecutive probe failures (`service.down` / `service.recovered`), and SSL expiry milestones (`14`, `7`, and `3` days).
+- Retains `raw` 60s metrics for `24h`, rolls older raw rows hourly into 15-minute `rollup` rows retained for `7d`, and prunes expired rows automatically.
+
+## Metrics & Reconciler (`install/system/`)
+
+- `Collector` samples host metrics every `60s` into `metrics`, prunes samples older than `24h` hourly, and emits `disk.high` (30-minute cooldown) when root or `data_dir` disk usage exceeds `85%`.
+- `Reconciler` runs an initial non-blocking `caddy.Sync`, waits asynchronously for Docker to respond, starts stopped containers with `state="running"`, and repeats every `5m`.
+- Docker event watcher (`docker/events.go`) monitors `die` and `oom` events, skipping intentional stops recorded by `lightr`.
+
+## Systemd Unit (`install/deploy/lightr.service`)
+
+- `ExecStart=/usr/local/bin/lightr serve --config /etc/lightr/config.yaml`
+- `Type=notify`, `WatchdogSec=30s`
+- `After=network-online.target`, `Wants=network-online.target docker.service caddy.service`
+- `Restart=always`, `RestartSec=1s`, `StartLimitIntervalSec=0`, `OOMScoreAdjust=-900`, `LimitNOFILE=65536`
+
+## Installer & Bundle (`install/scripts/`)
+
+- `install.sh`: Hardened Bash script (`set -euo pipefail`) checking root, Linux (`amd64`/`arm64`), and systemd; waits for Ubuntu/Debian `apt`/`dpkg` locks; installs Docker + Compose plugin, `railpack`, and native Caddy (bootstrapped with loopback admin API on port `2019`); prompts via `/dev/tty` (with `LIGHTR_HOST`, `LIGHTR_EMAIL`, `LIGHTR_UI_ORIGIN`, `LIGHTR_SKIP_DNS_CHECK` overrides) with zero Git config prompts; installs binary and unit, runs `lightr init`, starts services, and checks `/healthz`.
+- `bundle.sh`: Cross-compiles `CGO_ENABLED=0 GOOS=linux GOARCH=<arch> go build -trimpath -ldflags="-s -w -X main.Version=<version>" ./cmd` and packs `lightr`, `lightr.service`, and `install.sh` into a self-extracting Bash script (`install/dist/lightr-linux-<arch>.run`) using a single-quoted base64 `tar.gz` heredoc.
+
+## Tests (`install/tests/`)
+
+All Go tests live exclusively inside `install/tests/` (`all_test.go`) and run via `go test -race -timeout 60s -v ./tests/...`. Verified coverage spans the 36-table normalized schema, FK cascades, strict DTO redaction, HKDF subkeys and streaming AES-256-GCM backup encryption, Argon2id/TOTP/WebAuthn/OIDC/BYOK auth flows, multi-org teams and atomic moves, canonical bind allowlists, gzip bomb caps, sandbox `O_NOFOLLOW`/mode guards, WebSocket origin locking, live secret redaction, expanded SSRF/SMTP/CAA/cluster proxy hardening, CSRF Origin enforcement, fail-closed `rate_limit`, and concurrent job streaming.
+
+## Operational Reliability Guards
+
+- **Janitor & Logs**: `system.Janitor` queries all active (`running`/`queued`) jobs without a fixed row cap and applies a 1-hour grace period before deleting orphaned build directories. `system.StreamAccessLogs` seeks to a bounded tail window on large files and detects log rotation/truncation automatically.
+- **Cron & Queues**: `cron.Engine` validates timezones with `time.LoadLocation`, prevents overlapping manual triggers per schedule, applies `timeout` to backup schedules, and propagates daemon shutdown context. `jobs.Queue` validates job IDs, detaches queued work from request contexts, releases its mutex before disk/DB cancellation updates, and confines streamed log paths inside the logs directory.
+- **CLI Safety**: `lightr reset-password` uses `--password-stdin` or generates a one-time random temporary password instead of accepting a plaintext `--password` flag. `lightr doctor` fails loudly if the master key cannot be loaded.
+
+## Zero-Data-Loss Upgrades & Build Cache Cleanup
+
+- **Upgrade Engine**: `POST /v1/services/{id}/upgrade/preflight` classifies target upgrades (`major_db`, `minor_db`, `app`, `compose`). Major database upgrades run a 5-step pipeline (`docker.RunMajorDBUpgrade`): verified logical dump, fresh isolated target volume + candidate container without live internal alias, readiness wait, real `backup.BuildRestoreCommand` restore + verification, and atomic `SwapAlias` cutover with timed old-volume quarantine (`quarantine_hours`, default `24h`). Any pre-cutover failure deletes only the candidate container/volume and leaves the source database untouched.
+- **Cache & Disk Watermark Policy**: `GET`/`PUT`/`POST /v1/system/cleanup` manages global retention settings (`build_cache_max_mb`, `build_cache_max_age_hours`, `build_image_retention`, `build_dir_max_age_hours`, `disk_watermark_pct`, `quarantine_hours`, `log_retention_days`, `log_max_mb`) and inspects reclaimable disk usage. Automated pruning skips BuildKit cache and build dirs while `build.Semaphore.IsActive()` reports active concurrent builds.
+
+## Release Gate, Manual Updates, and Build Retention
+
+- **Manual-Only Updates**: Binary update checks, downloads, rollbacks, and restarts execute strictly on explicit manual action. Automatic background fetching and self-updating are disabled. Status inspection reports whether a retained previous binary is available for atomic rollback.
+- **Backend-Gated Frontend Releases**: The backend defaults to allowlist mode and denies unapproved or newer-than-backend frontend releases until explicitly permitted by a platform owner. An authenticated handshake reports backend version, capability contract, and permission state. Normal data endpoints, deploy triggers, and push webhooks block unpermitted releases with an explicit upgrade-required lock state before any mutation occurs. Continuous integration workflows verify the backend release gate prior to promotion.
+- **Inside-App Build Retention**: Each application keeps a versioned history of completed builds indicating which build is active and which builds are pinned. When automatic pruning is disabled, historical build records and image artifacts are retained so earlier builds can be activated on demand. When automatic pruning is enabled, the active build, configured retention window, and all pinned builds are preserved.
+- **Full-Instance Live Migration**: Source servers export a consistent checkpointed snapshot including relational state, encryption material, configuration, mounts, volumes, and custom certificates, then expose a temporary single-use direct transport listener bound to an ephemeral certificate whose exact fingerprint is encoded in a one-time Migration Key. Destination servers must be completely fresh with zero users and zero workloads; preflight checks verify architecture compatibility and disk safety margins before transfer, every extracted entry is checksum-verified in staging before atomic placement, and the source listener closes upon acknowledgment.
+- **Structured Backup Discovery and Safe Restore**: Archives follow a deterministic scope, entity, engine, UTC timestamp, and encryption indicator layout accompanied by integrity manifests. Discovery scans both local and remote storage and classifies malformed, incomplete, orphaned, unencrypted, and external items without failing. Pre-restore analysis separates hard blocking conditions (empty archive, checksum mismatch, missing encryption key, insufficient disk space) from non-blocking warnings (engine mismatch, major version mismatch, destructive overwrite, flagged status) that require explicit operator confirmation.
+- **Host Firewall, Brute-Force Jail, and Deadman Recovery**: Host firewall policy defaults to deny inbound while preserving loopback, established connections, management ingress, web ingress, and container bridge forwarding. Updates check for accidental critical-port closure and arm an automatic timed rollback timer until explicitly confirmed. Failed authentication attempts feed an escalating brute-force jail honoring permanent allowlist immunity, paired with local emergency console commands for status inspection, denylist removal, and safe policy reset.
+- **Dual-Layer Repeated-Attempt Protection**: Failed attempts are tracked simultaneously by source network (grouping IPv6 clients by configurable subnet prefix) and by normalized target account across password login, two-factor verification, recovery code redemption, invite redemption, key validation, migration key verification, and host shell login failures. Accounts enter temporary progressive cooldowns rather than permanent lockouts, abusive sources escalate to expiring firewall ban entries while exempting allowlisted hosts and verified edge proxies, active state stays bounded and persists across daemon restarts, verified sign-in clears consecutive account failures, and local emergency recovery and single-prompt login clear active account cooldowns.
+- **Full-System Backup, Timeline, and Retention**: Full-system backups capture consistent online database snapshots, managed workloads, mounts, volumes, custom certificates, settings, and firewall state inside one self-describing streaming authenticated archive whose embedded key material is wrapped via memory-hard key derivation from a recovery passphrase. Cron-based and manual triggers update a chronological timeline summary. Retention applies strict verify-before-prune oldest-first deletion only after a new backup verifies, always protects pinned snapshots and the last remaining verified backup, and keeps index metadata when remote deletion fails.
+- **Same-Server and Fresh-Server Full-System Restore**: Same-server restore runs a dry-run analyzer checking integrity, passphrase unwrapping, free space, and compatibility warnings, creates a mandatory local emergency safety snapshot before touching live state, performs atomic extraction with database integrity and foreign-key verification, and rolls back automatically on any mid-restore failure. Fresh-server disaster recovery is restricted strictly to uninitialized hosts with zero users and zero workloads, accepts either a direct archive upload or temporary remote storage credentials with auto-discovery, refreshes local node metadata, and returns a list of domains requiring DNS updates.
+- **Lockstep Paired Release Orchestration**: Updates never run automatically in the background. Manual checks verify a signed paired release manifest binding one backend version, protocol revision, binary integrity metadata, and one exact frontend release identifier. Single-action lockstep updates execute strictly in order: manifest verification, pre-update safety snapshot, signed backend binary upgrade, post-update integrity and health check, release gate unlock for the exact paired frontend identifier, and optional guarded deployment trigger hook execution. During the brief transition window, active sessions using the previous paired frontend release remain permitted under a syncing status. If verification fails or rollback is requested, both the previous backend binary and the previous paired frontend release gate are restored cleanly.

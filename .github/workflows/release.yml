@@ -1,0 +1,64 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version tag"
+        required: true
+        type: string
+      frontend_release:
+        description: "Paired frontend release identifier"
+        required: true
+        type: string
+      dry_run:
+        description: "Build and verify without publishing"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: github.repository == 'lightrlabs/lightr'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure Go toolchain
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: engine/go.mod
+          cache-dependency-path: engine/go.sum
+
+      - name: Verify tests before release
+        working-directory: engine
+        run: |
+          go vet ./...
+          go test -race -timeout 150s ./tests/...
+
+      - name: Build and sign multi-architecture release assets
+        env:
+          LIGHTR_RELEASE_SIGNING_KEY: ${{ secrets.LIGHTR_RELEASE_SIGNING_KEY }}
+          VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
+          FRONTEND_RELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.frontend_release || github.ref_name }}
+          PROTOCOL_REVISION: "1"
+        run: |
+          bash setup/release.sh
+
+      - name: Publish official release assets
+        if: github.event_name == 'push' || inputs.dry_run == false
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
+        run: |
+          gh release create "$TAG" setup/dist/release/* \
+            --repo lightrlabs/lightr \
+            --title "$TAG" \
+            --notes-file setup/dist/release/notes.md

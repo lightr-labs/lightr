@@ -1,0 +1,175 @@
+package api
+
+import (
+	"errors"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"engine/backup"
+	"engine/core"
+)
+
+func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
+	p, _ := currentPrincipal(r.Context())
+	svcID := r.URL.Query().Get("service_id")
+	orgID := r.URL.Query().Get("org_id")
+	if svcID != "" {
+		if _, ok := s.requireServiceAccess(w, r, svcID, "viewer"); !ok {
+			return
+		}
+	} else if orgID != "" {
+		if !s.hasOrgAccess(r.Context(), p, orgID, "viewer") {
+			writeErr(w, http.StatusForbidden, "access denied for organization")
+			return
+		}
+	} else if !s.isPlatformOwner(p) {
+		writeErr(w, http.StatusForbidden, "service_id or org_id is required")
+		return
+	}
+	rawLimit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	fetchLimit := max(rawLimit, 500)
+	list, err := s.d.DB.ListJobs(r.Context(), svcID, r.URL.Query().Get("kind"), fetchLimit)
+	if err != nil {
+		safeErr(w, http.StatusInternalServerError, "failed to list jobs", err)
+		return
+	}
+	if svcID == "" && orgID != "" {
+		allowedSvc := map[string]bool{}
+		if projs, err := s.d.DB.ListOrgProjects(r.Context(), orgID); err == nil {
+			for _, pr := range projs {
+				if svcs, err := s.d.DB.ListServices(r.Context(), pr.ID, ""); err == nil {
+					for _, sv := range svcs {
+						allowedSvc[sv.ID] = true
+					}
+				}
+			}
+		}
+		f := make([]core.Job, 0, len(list))
+		for _, j := range list {
+			if allowedSvc[j.ServiceID] {
+				f = append(f, j)
+			}
+		}
+		list = f
+	}
+	pp := ParsePage(r, 50, map[string]bool{"created_at": true, "status": true, "kind": true}, "created_at")
+	if pp.Status != "" {
+		f := make([]core.Job, 0, len(list))
+		for _, j := range list {
+			if strings.ToLower(j.Status) == pp.Status {
+				f = append(f, j)
+			}
+		}
+		list = f
+	}
+	sortSlice(list, pp.Order, func(a, b core.Job) bool {
+		switch pp.Sort {
+		case "status":
+			return a.Status < b.Status
+		case "kind":
+			return a.Kind < b.Kind
+		default:
+			return a.CreatedAt < b.CreatedAt
+		}
+	})
+	win, meta := SlicePage(list, pp)
+	out := make([]JobDTO, 0, len(win))
+	for _, it := range win {
+		out = append(out, toJobDTO(it))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"jobs": out, "pagination": meta})
+}
+
+func (s *Server) listBackupRuns(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	if q.Get("kind") == "" {
+		q.Set("kind", "backup")
+	}
+	r.URL.RawQuery = q.Encode()
+	s.listJobs(w, r)
+}
+
+func (s *Server) getJob(w http.ResponseWriter, r *http.Request) {
+	j, ok := s.requireJobAccess(w, r, r.PathValue("id"), "viewer")
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, toJobDTO(*j))
+}
+
+func (s *Server) streamJob(w http.ResponseWriter, r *http.Request) {
+	j, ok := s.requireJobAccess(w, r, r.PathValue("id"), "viewer")
+	if !ok {
+		return
+	}
+	if j.ServiceID != "" {
+		if sv, err := s.d.DB.GetService(r.Context(), j.ServiceID); err == nil {
+			if s.forwardIfRemote(w, r, sv) {
+				return
+			}
+		}
+	}
+	if errors.Is(s.d.Runner.Stream(r.Context(), j.ID, w), core.ErrNotFound) {
+		writeErr(w, http.StatusNotFound, "job not found")
+	}
+}
+
+func (s *Server) cancelJob(w http.ResponseWriter, r *http.Request) {
+	j, ok := s.requireJobAccess(w, r, r.PathValue("id"), "developer")
+	if !ok {
+		return
+	}
+	if j.ServiceID != "" {
+		if sv, err := s.d.DB.GetService(r.Context(), j.ServiceID); err == nil {
+			if s.forwardIfRemote(w, r, sv) {
+				return
+			}
+		}
+	}
+	id := j.ID
+	if s.d.Queue != nil && s.d.Queue.CancelQueued(id) {
+		writeJSON(w, http.StatusAccepted, map[string]any{"id": id, "cancelled": true})
+		return
+	}
+	err := s.d.Runner.Cancel(r.Context(), id)
+	if errors.Is(err, core.ErrNotFound) {
+		writeErr(w, http.StatusNotFound, "job not found")
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"id": id, "cancelling": true})
+}
+
+func (s *Server) restoreJob(w http.ResponseWriter, r *http.Request) {
+	orig, ok := s.requireJobAccess(w, r, r.PathValue("id"), "admin")
+	if !ok {
+		return
+	}
+	var req struct {
+		SkipSafetySnapshot bool `json:"skip_safety_snapshot"`
+	}
+	_ = readJSON(w, r, &req)
+	j, err := backup.Restore(r.Context(), s.d.DB, s.d.Cipher, s.d.Runner, orig.ID, req.SkipSafetySnapshot)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, toJobDTO(*j))
+}
+
+func (s *Server) verifyJob(w http.ResponseWriter, r *http.Request) {
+	orig, ok := s.requireJobAccess(w, r, r.PathValue("id"), "developer")
+	if !ok {
+		return
+	}
+	j, err := backup.Verify(r.Context(), s.d.DB, s.d.Cipher, s.d.Runner, orig.ID)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, toJobDTO(*j))
+}
