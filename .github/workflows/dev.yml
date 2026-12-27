@@ -10,23 +10,115 @@ on:
       - light
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   check:
-    if: github.repository == 'lightrlabs/lightr'
+    if: github.repository == 'lightrlabs/lightr' && !contains(github.event.head_commit.message, '[skip ci]')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - name: Compute automatic development version
+      - name: Auto-version and sync dev branch
         id: devver
+        env:
+          EVENT_NAME: ${{ github.event_name }}
         run: |
-          BASE="$(tr -d '[:space:]' < VERSION)"
-          SHORT="$(printf '%s' "${GITHUB_SHA}" | cut -c1-7)"
-          echo "version=${BASE}-dev.${GITHUB_RUN_NUMBER}.${SHORT}" >> "$GITHUB_OUTPUT"
-          echo "Automatic dev version: ${BASE}-dev.${GITHUB_RUN_NUMBER}.${SHORT}"
+          python3 - <<'PY'
+          import os, re, subprocess
+          from pathlib import Path
+
+          def sh(cmd):
+              return subprocess.check_output(cmd, text=True).strip()
+
+          cur = Path("VERSION").read_text(encoding="utf-8").strip().lstrip("v")
+          m = re.match(r"^(\d+)\.(\d+)\.(\d+)$", cur)
+          if not m:
+              raise SystemExit(f"Invalid VERSION: {cur}")
+          maj, min_, pat = map(int, m.groups())
+
+          event = os.environ.get("EVENT_NAME", "")
+          if event == "push":
+              try:
+                  prev_ver = sh(["git", "show", "HEAD~1:VERSION"]).lstrip("v")
+                  changed = sh(["git", "diff", "--name-only", "HEAD~1", "HEAD"]).splitlines()
+                  already_bumped = (prev_ver != cur)
+              except Exception:
+                  changed = []
+                  already_bumped = True
+
+              if not already_bumped and changed:
+                  eng = any(p.startswith("engine/") for p in changed)
+                  pan = any(p.startswith("panel/") for p in changed)
+                  msg = sh(["git", "log", "-1", "--pretty=%s"])
+                  if eng and pan and ("[major]" in msg or "!:" in msg):
+                      maj, min_, pat = maj + 1, 0, 0
+                  elif (eng or pan) and ("[minor]" in msg or "feat" in msg.lower()):
+                      min_, pat = min_ + 1, 0
+                  else:
+                      pat += 1
+
+          ver = f"{maj}.{min_}.{pat}"
+          for vp in ["VERSION", "engine/VERSION", "panel/VERSION"]:
+              p = Path(vp)
+              if p.parent.exists():
+                  p.write_text(ver + "\n", encoding="utf-8")
+
+          # Refresh README version line and live tracked tree
+          files = sh(["git", "ls-files"]).splitlines()
+          tree = {}
+          for f in files:
+              node = tree
+              for part in f.split("/"):
+                  node = node.setdefault(part, {})
+
+          def render(node, prefix="", depth=0):
+              items = sorted(node.items(), key=lambda kv: (len(kv[1]) == 0, kv[0]))
+              out = []
+              for i, (name, children) in enumerate(items):
+                  last = i == len(items) - 1
+                  conn = "└── " if last else "├── "
+                  suf = "/" if children else ""
+                  out.append(f"{prefix}{conn}{name}{suf}")
+                  if children and depth < 1:
+                      ext = "    " if last else "│   "
+                      out.extend(render(children, prefix + ext, depth + 1))
+              return out
+
+          tree_block = "<!-- LIGHTR:TREE:START -->\n```text\n" + "\n".join(render(tree)) + "\n```\n<!-- LIGHTR:TREE:END -->"
+          ver_block = (
+              "<!-- LIGHTR:VERSION:START -->\n"
+              f"**Version:** `{ver}` · **Release branch:** `light` · **Development branch:** `dev` · **Schema:** 38 tables (SQLite WAL)\n"
+              "<!-- LIGHTR:VERSION:END -->"
+          )
+
+          readme = Path("README.md")
+          if readme.exists():
+              txt = readme.read_text(encoding="utf-8")
+              txt = re.sub(r"<!-- LIGHTR:VERSION:START -->.*?<!-- LIGHTR:VERSION:END -->", ver_block, txt, flags=re.S)
+              txt = re.sub(r"<!-- LIGHTR:TREE:START -->.*?<!-- LIGHTR:TREE:END -->", tree_block, txt, flags=re.S)
+              readme.write_text(txt, encoding="utf-8")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as gh:
+              gh.write(f"version={ver}\n")
+          print(f"dev version: {ver}")
+          PY
+
+      - name: Commit auto-bumped dev version back to dev
+        if: github.event_name == 'push'
+        env:
+          VER: ${{ steps.devver.outputs.version }}
+        run: |
+          git config user.name "lightr-bot"
+          git config user.email "bot@lightrlabs.invalid"
+          git add VERSION engine/VERSION panel/VERSION README.md
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(dev): bump version to ${VER} [skip ci]"
+            git push origin dev
+          fi
 
       - name: Configure Go toolchain
         uses: actions/setup-go@v5

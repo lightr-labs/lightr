@@ -6,14 +6,8 @@ on:
       - light
   workflow_dispatch:
     inputs:
-      bump:
-        description: "Version bump rule (auto, patch, minor, major, none)"
-        required: false
-        type: choice
-        options: [auto, patch, minor, major, none]
-        default: auto
       dry_run:
-        description: "Sync and build without publishing release"
+        description: "Build and verify without publishing release"
         required: false
         type: boolean
         default: true
@@ -23,7 +17,7 @@ permissions:
 
 jobs:
   release:
-    if: github.repository == 'lightrlabs/lightr'
+    if: github.repository == 'lightrlabs/lightr' && !contains(github.event.head_commit.message, '[skip ci]')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout branch light
@@ -32,10 +26,8 @@ jobs:
           ref: light
           fetch-depth: 0
 
-      - name: Auto-sync version files and README tree
+      - name: Sync exact merged version across files and README tree
         id: sync
-        env:
-          BUMP_OVERRIDE: ${{ github.event_name == 'workflow_dispatch' && inputs.bump || 'auto' }}
         run: |
           python3 - <<'PY'
           import os, re, subprocess
@@ -44,46 +36,16 @@ jobs:
           def sh(cmd):
               return subprocess.check_output(cmd, text=True).strip()
 
-          cur = Path("VERSION").read_text(encoding="utf-8").strip().lstrip("v")
-          m = re.match(r"^(\d+)\.(\d+)\.(\d+)$", cur)
-          if not m:
-              raise SystemExit(f"Invalid VERSION: {cur}")
-          maj, min_, pat = map(int, m.groups())
+          # Always adopt the exact VERSION merged into light from dev (no extra bump).
+          ver = Path("VERSION").read_text(encoding="utf-8").strip().lstrip("v")
+          if not re.match(r"^\d+\.\d+\.\d+$", ver):
+              raise SystemExit(f"Invalid VERSION: {ver}")
 
-          bump = os.environ.get("BUMP_OVERRIDE", "auto")
-          changed = []
-          try:
-              prev_ver = sh(["git", "show", "HEAD~1:VERSION"]).lstrip("v")
-              changed = sh(["git", "diff", "--name-only", "HEAD~1", "HEAD"]).splitlines()
-              already_bumped = (prev_ver != cur)
-          except Exception:
-              prev_ver = cur
-              already_bumped = True
-
-          if bump == "auto" and not already_bumped and changed:
-              eng = any(p.startswith("engine/") for p in changed)
-              pan = any(p.startswith("panel/") for p in changed)
-              head_msg = sh(["git", "log", "-1", "--pretty=%s"])
-              if eng and pan and ("[major]" in head_msg or "!:" in head_msg):
-                  maj, min_, pat = maj + 1, 0, 0
-              elif (eng or pan) and ("[minor]" in head_msg or "feat" in head_msg.lower()):
-                  min_, pat = min_ + 1, 0
-              else:
-                  pat += 1
-          elif bump == "major":
-              maj, min_, pat = maj + 1, 0, 0
-          elif bump == "minor":
-              min_, pat = min_ + 1, 0
-          elif bump == "patch":
-              pat += 1
-
-          ver = f"{maj}.{min_}.{pat}"
           for vp in ["VERSION", "engine/VERSION", "panel/VERSION"]:
               p = Path(vp)
               if p.parent.exists():
                   p.write_text(ver + "\n", encoding="utf-8")
 
-          # Generate live tracked repository tree for README.md
           files = sh(["git", "ls-files"]).splitlines()
           tree = {}
           for f in files:
@@ -121,7 +83,7 @@ jobs:
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as gh:
               gh.write(f"version={ver}\n")
               gh.write(f"tag=v{ver}\n")
-          print(f"Synced release version: {ver} (tag v{ver})")
+          print(f"Release version on light matches merged version: {ver} (tag v{ver})")
           PY
 
       - name: Configure Go toolchain
