@@ -10,12 +10,16 @@ on:
       - light
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   verify:
     if: github.repository == 'lightrlabs/lightr'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      base_version: ${{ steps.ver.outputs.base }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -78,11 +82,26 @@ jobs:
           go vet ./...
           go test -race -timeout 150s ./tests/...
 
-      - name: Build and publish dev pre-release
-        if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+  prerelease:
+    needs: verify
+    if: github.repository == 'lightrlabs/lightr' && github.event_name == 'push' && github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure Go toolchain
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: engine/go.mod
+          cache-dependency-path: engine/go.sum
+
+      - name: Build and publish rolling dev pre-release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          BASE_VER: ${{ steps.ver.outputs.base }}
+          BASE_VER: ${{ needs.verify.outputs.base_version }}
         run: |
           set -euo pipefail
           SHORT_SHA="$(printf '%s' "${GITHUB_SHA}" | cut -c1-7)"
@@ -100,7 +119,7 @@ jobs:
           (cd dist/dev && sha256sum lightr-linux-* > checksums.txt)
 
           TAG="dev-latest"
-          NOTES="Automatic pre-release built from \`dev\` at \`${SHORT_SHA}\` (version \`${DEV_VER}\`). Not for production installs; pull stable releases from \`light\`."
+          NOTES="Rolling pre-release built from \`dev\` at \`${SHORT_SHA}\` (version \`${DEV_VER}\`). Production installs must track stable releases from \`light\`."
           if gh release view "$TAG" --repo lightrlabs/lightr >/dev/null 2>&1; then
             gh release upload "$TAG" dist/dev/* --repo lightrlabs/lightr --clobber
             gh release edit "$TAG" --repo lightrlabs/lightr \
