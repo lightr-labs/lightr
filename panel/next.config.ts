@@ -17,6 +17,10 @@ const nextConfig: NextConfig = {
   output: "standalone",
   poweredByHeader: false,
   reactStrictMode: true,
+  agentRules: false,
+  experimental: {
+    agentUpgrade: false,
+  },
   env: {
     NEXT_PUBLIC_PANEL_VERSION: readPanelVersion(),
   },
