@@ -5,6 +5,7 @@ All unidirectional live streams send non-buffering headers (`Cache-Control: no-c
 ## 1. Live Deployment & Job Stream (`GET /v1/jobs/{id}/stream`)
 
 - Implemented in `engine/jobs/`. Replays persisted NDJSON lines from `seq: 1`, deduplicates live pushes by `seq`, parses `[stage:<name>]` markers with automatic per-stage `duration_ms` timing, redacts active secrets before persisting or streaming, supports mid-stream cancellation (`POST /v1/jobs/{id}/cancel`), and forwards transparently to remote worker nodes.
+- When a job is still `queued` (no log file created yet), `Stream()` emits an explicit `[stage:queue]` frame (`queued — waiting for active deploy to finish`) before the closing `done` frame so clients never render an empty screen. Every failed job always persists `[stage:error] <reason>` in its log file.
 - Ends cleanly with `{"event":"done","status":"...","exit_code":...}`.
 
 ## 2. Live Container Runtime Logs Stream (`GET /v1/services/{id}/logs`)

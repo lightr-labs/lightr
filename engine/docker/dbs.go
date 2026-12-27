@@ -159,8 +159,70 @@ func ValidateDBVersion(engine, version string) (string, error) {
 	return v, nil
 }
 
+// NormalizeDBCreds ensures deterministic, valid credentials for every supported database engine.
+// PostgreSQL and pgvector never default or fall back to "root" (they use "postgres").
+func NormalizeDBCreds(engine, user, dbName string) (resolvedUser, resolvedDB string) {
+	eng := strings.ToLower(strings.TrimSpace(engine))
+	u := strings.TrimSpace(user)
+	db := strings.TrimSpace(dbName)
+	switch eng {
+	case "postgres", "pgvector":
+		if u == "" || strings.EqualFold(u, "root") {
+			u = "postgres"
+		}
+		if db == "" {
+			db = u
+		}
+		return u, db
+	case "mysql", "mariadb":
+		if u == "" {
+			u = "root"
+		}
+		return u, db
+	case "mongo":
+		if u == "" {
+			u = "admin"
+		}
+		return u, db
+	case "clickhouse":
+		if u == "" {
+			u = "default"
+		}
+		if db == "" {
+			db = "default"
+		}
+		return u, db
+	case "redis", "valkey":
+		return "", ""
+	default:
+		return u, db
+	}
+}
+
+// FormatDBAuthError enriches raw database CLI authentication/role errors with the
+// attempted role and database (never secrets) and an actionable remediation hint.
+func FormatDBAuthError(engine, user, dbName, rawErr string) string {
+	msg := strings.TrimSpace(rawErr)
+	low := strings.ToLower(msg)
+	isAuthErr := strings.Contains(low, "does not exist") && strings.Contains(low, "role") ||
+		strings.Contains(low, "password authentication failed") ||
+		strings.Contains(low, "access denied for user") ||
+		strings.Contains(low, "authentication failed") ||
+		strings.Contains(low, "noauth") ||
+		strings.Contains(low, "wrongpass")
+	if !isAuthErr {
+		return msg
+	}
+	eng := strings.ToLower(strings.TrimSpace(engine))
+	if eng == "redis" || eng == "valkey" {
+		return fmt.Sprintf("Authentication mismatch (%s): %s. Verify stored password matches the running container or recreate the database.", eng, msg)
+	}
+	return fmt.Sprintf("Authentication mismatch (%s user=%q database=%q): %s. Verify stored credentials match the initialized container role or recreate the container on a fresh volume.", eng, user, dbName, msg)
+}
+
 // DBInitEnv returns container initialization environment variables for all supported DB engines.
 func DBInitEnv(engine, user, dbName, password string) []string {
+	user, dbName = NormalizeDBCreds(engine, user, dbName)
 	switch strings.ToLower(strings.TrimSpace(engine)) {
 	case "postgres", "pgvector":
 		var out []string
@@ -259,7 +321,15 @@ func ExtractDBCredsFromEnv(engine string, env []string) (user, password, dbName 
 	}
 	switch strings.ToLower(strings.TrimSpace(engine)) {
 	case "postgres", "pgvector":
-		return first("POSTGRES_USER"), first("POSTGRES_PASSWORD"), first("POSTGRES_DB")
+		u := first("POSTGRES_USER")
+		db := first("POSTGRES_DB")
+		if u == "" {
+			u = "postgres"
+		}
+		if db == "" {
+			db = u
+		}
+		return u, first("POSTGRES_PASSWORD"), db
 	case "mysql":
 		u := first("MYSQL_USER")
 		pw := first("MYSQL_PASSWORD", "MYSQL_ROOT_PASSWORD")
@@ -444,6 +514,7 @@ func ListDBEngines() []DBEngine {
 // DBConsoleCmd returns the CLI command and process environment variables needed to launch
 // an interactive native database console without placing passwords on command lines.
 func DBConsoleCmd(engine, user, dbName, password string) (cmd []string, env []string, err error) {
+	user, dbName = NormalizeDBCreds(engine, user, dbName)
 	if err := validateDBArg("username", user); err != nil {
 		return nil, nil, err
 	}
@@ -452,12 +523,7 @@ func DBConsoleCmd(engine, user, dbName, password string) (cmd []string, env []st
 	}
 	switch strings.ToLower(strings.TrimSpace(engine)) {
 	case "postgres", "pgvector":
-		if user == "" {
-			user = "postgres"
-		}
-		if dbName == "" {
-			dbName = user
-		}
+		user, dbName = NormalizeDBCreds(engine, user, dbName)
 		cmd = []string{"psql", "-U", user, "-d", dbName}
 		if password != "" {
 			env = append(env, "PGPASSWORD="+password)
@@ -533,6 +599,7 @@ func DBConsoleCmd(engine, user, dbName, password string) (cmd []string, env []st
 // DBQueryCmd builds a non-interactive CLI invocation for executing a single query against a database container.
 // Passwords are passed strictly via process environment variables and query text is never shell-interpolated.
 func DBQueryCmd(engine, user, dbName, password, query string) (cmd []string, env []string, format string, err error) {
+	user, dbName = NormalizeDBCreds(engine, user, dbName)
 	if err := validateDBArg("username", user); err != nil {
 		return nil, nil, "", err
 	}
@@ -545,12 +612,7 @@ func DBQueryCmd(engine, user, dbName, password, query string) (cmd []string, env
 	}
 	switch strings.ToLower(strings.TrimSpace(engine)) {
 	case "postgres", "pgvector":
-		if user == "" {
-			user = "postgres"
-		}
-		if dbName == "" {
-			dbName = user
-		}
+		user, dbName = NormalizeDBCreds(engine, user, dbName)
 		cmd = []string{"psql", "-U", user, "-d", dbName, "--no-psqlrc", "-v", "ON_ERROR_STOP=1", "-P", "pager=off", "-A", "-F", "\t", "-c", q}
 		if password != "" {
 			env = append(env, "PGPASSWORD="+password)

@@ -464,6 +464,7 @@ func (s *Server) buildDBConnection(ctx context.Context, sv *core.Service, includ
 	}
 	user := strings.TrimSpace(dsp.Username)
 	dbName := strings.TrimSpace(dsp.DBName)
+	isPG := strings.EqualFold(sv.Engine, "postgres") || strings.EqualFold(sv.Engine, "pgvector")
 	pw := ""
 	if includeSecret {
 		if dsp.PasswordEnc != "" && s.d.Cipher != nil {
@@ -475,31 +476,26 @@ func (s *Server) buildDBConnection(ctx context.Context, sv *core.Service, includ
 			pw = dsp.PasswordPlain
 		}
 	}
-	// Legacy/existing container fallback: inspect container env vars when SQLite fields are missing.
-	if s.d.Docker != nil && sv.ContainerID != "" && (user == "" || dbName == "" || (includeSecret && pw == "")) {
+	// Inspect container env vars when SQLite fields are missing or when PostgreSQL/pgvector
+	// has a legacy/drifted "root" username so URI, query, and console match the live container.
+	pgRootDrift := isPG && strings.EqualFold(user, "root")
+	if s.d.Docker != nil && sv.ContainerID != "" && (user == "" || pgRootDrift || dbName == "" || (includeSecret && pw == "")) {
 		if insp, err := s.d.Docker.Inspect(ctx, sv.ContainerID); err == nil && insp.Container.Config != nil {
 			eu, ep, ed := docker.ExtractDBCredsFromEnv(sv.Engine, insp.Container.Config.Env)
-			if user == "" {
-				user = eu
+			if user == "" || pgRootDrift {
+				if eu != "" {
+					user = eu
+				}
 			}
-			if dbName == "" {
+			if dbName == "" && ed != "" {
 				dbName = ed
 			}
-			if includeSecret && pw == "" {
+			if includeSecret && pw == "" && ep != "" {
 				pw = ep
 			}
 		}
 	}
-	if user == "" && def.DefaultUser != "" {
-		user = def.DefaultUser
-	}
-	if dbName == "" && def.DefaultDB != "" {
-		if strings.EqualFold(sv.Engine, "postgres") || strings.EqualFold(sv.Engine, "pgvector") {
-			dbName = user
-		} else {
-			dbName = def.DefaultDB
-		}
-	}
+	user, dbName = docker.NormalizeDBCreds(sv.Engine, user, dbName)
 	ver := dsp.Version
 	if ver == "" {
 		ver = def.DefaultVer

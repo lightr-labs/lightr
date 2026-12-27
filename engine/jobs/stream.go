@@ -67,6 +67,16 @@ func (r *Runner) Stream(ctx context.Context, jobID string, w http.ResponseWriter
 	if err := replay(job.LogPath, &lastSeq, w, flush); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
+	if aj == nil && lastSeq == 0 && job.Status == core.JobQueued {
+		_ = writeJSON(w, Line{
+			Seq:    0,
+			TS:     core.NowUTC(),
+			Stage:  "queue",
+			Stream: "stdout",
+			Line:   "queued — waiting for active deploy to finish",
+		})
+		flush()
+	}
 
 	if aj != nil {
 		done := aj.done

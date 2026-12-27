@@ -380,20 +380,21 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) {
 		}
 		dsp.Version = ver
 		dsp.VolumePath = docker.DBVolumePath(sv.Engine, ver)
-		if strings.TrimSpace(dsp.Username) == "" {
-			switch sv.Engine {
-			case "postgres", "pgvector":
-				dsp.Username = "postgres"
-			case "mysql", "mariadb":
-				dsp.Username = "root"
-			case "mongo":
-				dsp.Username = "admin"
-			case "clickhouse":
-				dsp.Username = "default"
-			}
+		if (sv.Engine == "postgres" || sv.Engine == "pgvector") && strings.EqualFold(strings.TrimSpace(dsp.Username), "root") {
+			writeErr(w, http.StatusBadRequest, `username "root" is not valid for postgresql; use "postgres" or a custom role name`)
+			return
 		}
-		if strings.TrimSpace(dsp.DBName) == "" && (sv.Engine == "postgres" || sv.Engine == "pgvector" || sv.Engine == "mysql" || sv.Engine == "mariadb" || sv.Engine == "mongo" || sv.Engine == "clickhouse") {
+		dsp.Username, dsp.DBName = docker.NormalizeDBCreds(sv.Engine, dsp.Username, dsp.DBName)
+		if strings.TrimSpace(dsp.DBName) == "" && (sv.Engine == "mysql" || sv.Engine == "mariadb" || sv.Engine == "mongo") {
 			dsp.DBName = sv.Engine + "_" + id[:6]
+		}
+		if (sv.Engine == "postgres" || sv.Engine == "pgvector") && strings.EqualFold(dsp.DBName, dsp.Username) && strings.TrimSpace(req.SpecJSON) != "" {
+			var rawSpec map[string]any
+			if json.Unmarshal([]byte(req.SpecJSON), &rawSpec) == nil {
+				if v, _ := rawSpec["db_name"].(string); strings.TrimSpace(v) == "" {
+					dsp.DBName = sv.Engine + "_" + id[:6]
+				}
+			}
 		}
 		if dsp.PasswordPlain == "" && dsp.PasswordEnc == "" {
 			if gen, err := crypto.NewToken(); err == nil && len(gen) >= 24 {
@@ -625,21 +626,47 @@ func (s *Server) serviceAction(action string) http.HandlerFunc {
 		if s.forwardIfRemote(w, r, sv) {
 			return
 		}
-		if s.d.Docker == nil {
-			writeErr(w, http.StatusServiceUnavailable, "docker runtime unavailable")
-			return
-		}
 		if sv.ContainerID == "" {
-			if action == "start" && s.d.Queue != nil && (sv.Kind == "database" || sv.Engine == "image") {
-				if _, dErr := s.launchDeploy(r.Context(), sv, "", false); dErr != nil {
+			if action == "start" {
+				var appSp core.AppSpec
+				_ = json.Unmarshal([]byte(sv.SpecJSON), &appSp)
+				canDeploy := sv.Kind == "database" || sv.Engine == "image" || strings.TrimSpace(appSp.RepoURL) != "" || strings.TrimSpace(sv.Image) != ""
+				if !canDeploy {
+					writeErr(w, http.StatusBadRequest, "cannot start project: no repository URL or container image configured")
+					return
+				}
+				if s.d.Queue == nil {
+					writeErr(w, http.StatusServiceUnavailable, "deploy queue unavailable")
+					return
+				}
+				j, dErr := s.launchDeploy(r.Context(), sv, "", false)
+				if dErr != nil {
 					writeErr(w, http.StatusInternalServerError, dErr.Error())
 					return
 				}
-				sv.State = "deploying"
-				writeJSON(w, http.StatusAccepted, toServiceDTO(*sv))
+				if j != nil && j.QueuePosition > 0 {
+					sv.State = "queued"
+				} else if sv.Kind == "app" {
+					sv.State = "building"
+				} else {
+					sv.State = "deploying"
+				}
+				_ = s.d.DB.UpdateService(r.Context(), sv)
+				if sv.OrgID != "" && s.bus != nil {
+					s.bus.Publish(BusEvent{OrgID: sv.OrgID, Type: "service.state", Resource: "services", ResourceID: sv.ID, Status: sv.State, Message: sv.Name + " " + sv.State})
+				}
+				dto := s.enrichServiceDTO(*sv)
+				if j != nil && dto.QueuedJobID == "" {
+					dto.QueuedJobID = j.ID
+				}
+				writeJSON(w, http.StatusAccepted, dto)
 				return
 			}
 			writeErr(w, http.StatusBadRequest, "service has no active container")
+			return
+		}
+		if s.d.Docker == nil {
+			writeErr(w, http.StatusServiceUnavailable, "docker runtime unavailable")
 			return
 		}
 		var err error
@@ -810,6 +837,7 @@ func (s *Server) makeDeployFunc(sv *core.Service, opt deployOpt) jobs.JobFunc {
 		if sv.OrgID != "" && s.bus != nil {
 			s.bus.Publish(BusEvent{OrgID: sv.OrgID, Type: "service.state", Resource: "services", ResourceID: sv.ID, Status: activeState, Message: sv.Name + " " + activeState})
 		}
+		emit("stdout", fmt.Sprintf("[stage:prepare] %s %s (kind=%s engine=%s)", activeState, sv.Name, sv.Kind, sv.Engine))
 		defer func() {
 			if (retErr != nil || retCode != 0) && sv.ContainerID == "" {
 				sv.State = "failed"
@@ -861,6 +889,24 @@ func (s *Server) makeDeployFunc(sv *core.Service, opt deployOpt) jobs.JobFunc {
 					namedVol := docker.DBNamedVolume(sv.ID)
 					dbVolBind = namedVol + ":" + volPath
 				}
+				specDirty := false
+				normUser, normDB := docker.NormalizeDBCreds(sv.Engine, dsp.Username, dsp.DBName)
+				if normUser != dsp.Username {
+					dsp.Username = normUser
+					specDirty = true
+				}
+				if normDB != dsp.DBName {
+					dsp.DBName = normDB
+					specDirty = true
+				}
+				if dsp.Version != ver {
+					dsp.Version = ver
+					specDirty = true
+				}
+				if volPath != "" && dsp.VolumePath != volPath {
+					dsp.VolumePath = volPath
+					specDirty = true
+				}
 				pw := ""
 				if dsp.PasswordEnc != "" && s.d.Cipher != nil {
 					if dec, dErr := s.d.Cipher.Decrypt(dsp.PasswordEnc, crypto.AAD("services", "spec_json", sv.ID)); dErr == nil && dec != "" {
@@ -869,6 +915,28 @@ func (s *Server) makeDeployFunc(sv *core.Service, opt deployOpt) jobs.JobFunc {
 				}
 				if pw == "" {
 					pw = dsp.PasswordPlain
+				}
+				if pw == "" {
+					if gen, gErr := crypto.NewToken(); gErr == nil && len(gen) >= 24 {
+						pw = gen[:24]
+						if s.d.Cipher != nil {
+							if enc, eErr := s.d.Cipher.Encrypt(pw, crypto.AAD("services", "spec_json", sv.ID)); eErr == nil {
+								dsp.PasswordEnc = enc
+								dsp.PasswordPlain = ""
+								dsp.Encrypted = true
+								specDirty = true
+							}
+						} else {
+							dsp.PasswordPlain = pw
+							specDirty = true
+						}
+					}
+				}
+				if specDirty {
+					if b, mErr := json.Marshal(dsp); mErr == nil {
+						sv.SpecJSON = string(b)
+						_ = s.d.DB.UpdateService(jCtx, sv)
+					}
 				}
 				dbPassword = pw
 				dbInitEnv = docker.DBInitEnv(sv.Engine, dsp.Username, dsp.DBName, pw)
@@ -910,7 +978,13 @@ func (s *Server) makeDeployFunc(sv *core.Service, opt deployOpt) jobs.JobFunc {
 			}
 		} else if img == "" {
 			if sv.Engine == "image" {
-				img = sv.Image
+				img = strings.TrimSpace(sv.Image)
+				if img == "" {
+					return 1, errors.New("no container image configured for this project")
+				}
+				if s.d.Docker == nil {
+					return 1, errors.New("docker runtime unavailable")
+				}
 				var ru, user, pass string
 				if sv.RegistryID != "" {
 					if reg, err := s.d.DB.GetProvider(jCtx, sv.RegistryID); err == nil {
@@ -918,11 +992,17 @@ func (s *Server) makeDeployFunc(sv *core.Service, opt deployOpt) jobs.JobFunc {
 						ru, user, pass = rc.BaseURL, rc.Username, rc.Secret
 					}
 				}
+				emit("stdout", "[stage:pull] pulling "+img)
 				if err := build.PullImage(jCtx, s.d.Docker, img, ru, user, pass, emit); err != nil {
-					emit("stderr", err.Error())
 					return 1, err
 				}
 			} else {
+				if strings.TrimSpace(sp.RepoURL) == "" {
+					return 1, errors.New("no repository URL or container image configured for this project")
+				}
+				if s.d.Config == nil {
+					return 1, errors.New("engine config unavailable")
+				}
 				lim := build.LoadLimits(jCtx, s.d.DB)
 				if s.d.BuildSem != nil {
 					emit("stdout", fmt.Sprintf("[stage:build] waiting for build slot (max_concurrent=%d)", lim.MaxConcurrent))
@@ -940,9 +1020,9 @@ func (s *Server) makeDeployFunc(sv *core.Service, opt deployOpt) jobs.JobFunc {
 				}
 				bDir := filepath.Join(s.d.Config.BuildsDir(), job.ID)
 				defer os.RemoveAll(bDir)
+				emit("stdout", "[stage:clone] cloning "+sp.RepoURL)
 				sha, err := git.Clone(bCtx, s.d.DB, s.d.Cipher, sv.ProviderID, sp.RepoURL, sp.Branch, bDir, emit)
 				if err != nil {
-					emit("stderr", err.Error())
 					return 1, err
 				}
 				job.CommitSHA = sha
@@ -1056,9 +1136,11 @@ func (s *Server) makeDeployFunc(sv *core.Service, opt deployOpt) jobs.JobFunc {
 		newReps := make([]core.Replica, 0, replicas)
 		for i := range replicas {
 			sfx, _ := crypto.NewID()
+			cname := fmt.Sprintf("lightr_svc_%s_%d_%s", sv.ID[:6], i, sfx[:4])
+			emit("stdout", fmt.Sprintf("[stage:deploy] creating container %s from %s on network %s", cname, img, orgNet))
 			// Zero-downtime cutover: boot and healthcheck WITHOUT the live internal alias first.
 			cid, err := s.d.Docker.CreateAndStart(jCtx, docker.Spec{
-				Name: fmt.Sprintf("lightr_svc_%s_%d_%s", sv.ID[:6], i, sfx[:4]), Image: img,
+				Name: cname, Image: img,
 				Network: orgNet, ExtraNetworks: extraNets, Alias: "",
 				Env: envList, Cmd: customCmd, Binds: binds, CapAdd: capAdd,
 				InternalPort: sv.Port, HostPort: hostPort, BindPublic: bindPublic,
@@ -1071,6 +1153,7 @@ func (s *Server) makeDeployFunc(sv *core.Service, opt deployOpt) jobs.JobFunc {
 				}
 				return 1, err
 			}
+			emit("stdout", fmt.Sprintf("[stage:start] started container %s", cid[:min(len(cid), 12)]))
 			if sp.PreDeployCmd != "" && i == 0 {
 				if code, err := s.d.Docker.Exec(jCtx, cid, []string{"/bin/sh", "-c", sp.PreDeployCmd}, emit); err != nil || code != 0 {
 					_ = s.d.Docker.Remove(context.Background(), cid)
@@ -1106,6 +1189,7 @@ func (s *Server) makeDeployFunc(sv *core.Service, opt deployOpt) jobs.JobFunc {
 
 		sv.ContainerID, sv.ContainerIP, sv.Port, sv.Image, sv.State = newReps[0].ID, newReps[0].IP, newReps[0].Port, img, "running"
 		sv.ReplicasJSON = core.MarshalReplicas(newReps)
+		emit("stdout", fmt.Sprintf("[stage:ready] container %s running on %s:%d", newReps[0].ID[:min(len(newReps[0].ID), 12)], newReps[0].IP, newReps[0].Port))
 		// Atomically cut over permanent internal DNS alias after healthcheck passes.
 		if sv.Code != "" {
 			if err := s.d.Docker.SwapAlias(jCtx, orgNet, oldCID, newReps[0].ID, sv.Code); err != nil {
@@ -1251,7 +1335,6 @@ func (s *Server) serviceConsole(w http.ResponseWriter, r *http.Request) {
 	if s.forwardIfRemote(w, r, sv) {
 		return
 	}
-	var err error
 	if sv.Kind != "database" {
 		writeErr(w, http.StatusBadRequest, "console is only available for database services")
 		return
@@ -1260,17 +1343,8 @@ func (s *Server) serviceConsole(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "database has no active container")
 		return
 	}
-	var dsp core.DBSpec
-	_ = json.Unmarshal([]byte(sv.SpecJSON), &dsp)
-	pw := dsp.PasswordPlain
-	if dsp.Encrypted && dsp.PasswordEnc != "" {
-		pw, err = s.d.Cipher.Decrypt(dsp.PasswordEnc, crypto.AAD("services", "spec_json", sv.ID))
-		if err != nil {
-			writeErr(w, http.StatusInternalServerError, "decrypt credentials failed")
-			return
-		}
-	}
-	cmd, env, err := docker.DBConsoleCmd(sv.Engine, dsp.Username, dsp.DBName, pw)
+	conn, _, _ := s.buildDBConnection(r.Context(), sv, true)
+	cmd, env, err := docker.DBConsoleCmd(sv.Engine, conn.Username, conn.Database, conn.Password)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -1472,7 +1546,9 @@ func (s *Server) serviceQuery(w http.ResponseWriter, r *http.Request) {
 			"row_count":   0,
 			"truncated":   false,
 			"duration_ms": durMs,
-			"error":       errText,
+			"username":    conn.Username,
+			"database":    conn.Database,
+			"error":       docker.FormatDBAuthError(sv.Engine, conn.Username, conn.Database, errText),
 		})
 		return
 	}
@@ -1490,7 +1566,9 @@ func (s *Server) serviceQuery(w http.ResponseWriter, r *http.Request) {
 			"row_count":   0,
 			"truncated":   false,
 			"duration_ms": durMs,
-			"error":       errText,
+			"username":    conn.Username,
+			"database":    conn.Database,
+			"error":       docker.FormatDBAuthError(sv.Engine, conn.Username, conn.Database, errText),
 		})
 		return
 	}

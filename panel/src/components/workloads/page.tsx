@@ -95,6 +95,7 @@ export function WorkloadPage({ id }: { id: string }) {
   const del = useDeleteService();
 
   const [tab, setTab] = useState("overview");
+  const [activeLogJobId, setActiveLogJobId] = useState("");
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [draftName, setDraftName] = useState("");
   const [draftEnv, setDraftEnv] = useState("");
@@ -160,6 +161,21 @@ export function WorkloadPage({ id }: { id: string }) {
   const effectivePort = draftPort || String(service.port || "");
   const effectiveRestart = draftRestart || svcMeta.restart_policy || "unless-stopped";
 
+  const triggerDeploy = () => {
+    void deploy
+      .mutateAsync({ id: service.id })
+      .then((res) => {
+        setActiveLogJobId(res.id);
+        setTab("logs");
+        toast.success(
+          res.queue_position && res.queue_position > 0
+            ? `Deploy queued (#${res.queue_position}) — on hold.`
+            : "Deploy started.",
+        );
+      })
+      .catch((err) => toast.error(errorMessage(err)));
+  };
+
   const saveSettings = async () => {
     try {
       await update.mutateAsync({
@@ -210,7 +226,24 @@ export function WorkloadPage({ id }: { id: string }) {
               onClick={() => {
                 void action
                   .mutateAsync({ id: service.id, action: "start" })
-                  .then(() => toast.success("Started."))
+                  .then((res) => {
+                    const meta = res as typeof res & { queued_job_id?: string; queue_position?: number };
+                    if (
+                      res.state === "building" ||
+                      res.state === "deploying" ||
+                      res.state === "queued"
+                    ) {
+                      if (meta.queued_job_id) setActiveLogJobId(meta.queued_job_id);
+                      setTab("logs");
+                      toast.success(
+                        meta.queue_position && meta.queue_position > 0
+                          ? `Build queued (#${meta.queue_position}) — on hold.`
+                          : "Build started.",
+                      );
+                    } else {
+                      toast.success("Started.");
+                    }
+                  })
                   .catch((err) => toast.error(errorMessage(err)));
               }}
             >
@@ -268,18 +301,7 @@ export function WorkloadPage({ id }: { id: string }) {
             variant={isRunning ? "default" : "outline"}
             size="sm"
             loading={deploy.isPending}
-            onClick={() => {
-              void deploy
-                .mutateAsync({ id: service.id })
-                .then((res) =>
-                  toast.success(
-                    res.queue_position && res.queue_position > 0
-                      ? `Deploy queued (#${res.queue_position}) — on hold.`
-                      : "Deploy started.",
-                  ),
-                )
-                .catch((err) => toast.error(errorMessage(err)));
-            }}
+            onClick={triggerDeploy}
           >
             <HugeiconsIcon icon={Rocket01Icon} data-icon="inline-start" strokeWidth={1.75} />
             {queuePos > 0 ? `Deploy (#${queuePos} queued)` : "Deploy"}
@@ -518,7 +540,15 @@ export function WorkloadPage({ id }: { id: string }) {
 
         {/* 6. Logs */}
         <TabsContent value="logs" className="pt-4">
-          <LogsPanel initialServiceId={service.id} />
+          <LogsPanel
+            key={activeLogJobId || "auto"}
+            initialServiceId={service.id}
+            initialJobId={activeLogJobId || undefined}
+            hasContainer={Boolean(service.container_id)}
+            serviceState={service.state}
+            onRetryDeploy={triggerDeploy}
+            retryDeployPending={deploy.isPending}
+          />
         </TabsContent>
 
         {/* 7. Console */}

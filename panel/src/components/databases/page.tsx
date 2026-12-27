@@ -363,6 +363,12 @@ export function DatabasePage({ id }: { id: string }) {
                 )}
                 {internalURI && (
                   <div className="flex flex-col gap-1.5 border-t pt-3">
+                    {(service.engine === "postgres" || service.engine === "pgvector") &&
+                      dbUserVal.toLowerCase() === "root" && (
+                        <div className="rounded border border-destructive/30 bg-destructive/5 px-2.5 py-2 text-[11px] text-destructive">
+                          Stored username is <code className="font-mono">root</code>, which does not match standard PostgreSQL roles. Redeploy to reconcile credentials with <code className="font-mono">postgres</code>.
+                        </div>
+                      )}
                     <div className="flex items-center justify-between">
                       <span className="font-medium text-foreground">Internal (Private Network)</span>
                       <div className="flex items-center gap-2">
