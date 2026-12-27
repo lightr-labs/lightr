@@ -47,14 +47,120 @@ func ValidateEnvKey(key string) error {
 }
 
 // MinimalHostEnv returns a minimal explicit host environment allowlist for builder subprocesses.
+func isDirWritable(dir string) bool {
+	if strings.TrimSpace(dir) == "" {
+		return false
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return false
+	}
+	probe, err := os.CreateTemp(dir, ".wprobe-*")
+	if err != nil {
+		return false
+	}
+	name := probe.Name()
+	_ = probe.Close()
+	_ = os.Remove(name)
+	return true
+}
+
+func setEnvVar(env []string, key, val string) []string {
+	prefix := key + "="
+	for i, kv := range env {
+		if strings.HasPrefix(kv, prefix) {
+			env[i] = prefix + val
+			return env
+		}
+	}
+	return append(env, prefix+val)
+}
+
+func getEnvVar(env []string, key string) string {
+	prefix := key + "="
+	for _, kv := range env {
+		if strings.HasPrefix(kv, prefix) {
+			return kv[len(prefix):]
+		}
+	}
+	return ""
+}
+
+func writableBuildStateRoot() string {
+	for _, candidate := range []string{"/var/lib/lightr/builds/.state", filepath.Join(os.TempDir(), "lightr-build-state")} {
+		if isDirWritable(candidate) {
+			return candidate
+		}
+	}
+	return ""
+}
+
+// EnsureWritableBuildEnv ensures DOCKER_CONFIG, HOME, XDG_CONFIG_HOME, and XDG_CACHE_HOME
+// point to writable directories during container builds. Under hardened systemd units
+// (ProtectSystem=strict, ProtectHome=yes), /root/.docker is read-only and breaks docker buildx.
+func EnsureWritableBuildEnv(env []string) []string {
+	out := append([]string(nil), env...)
+	var fallbackRoot string
+	getRoot := func() string {
+		if fallbackRoot == "" {
+			fallbackRoot = writableBuildStateRoot()
+		}
+		return fallbackRoot
+	}
+
+	home := getEnvVar(out, "HOME")
+	dockerCfg := getEnvVar(out, "DOCKER_CONFIG")
+
+	// Determine whether Docker CLI's config dir is writable without creating /root/.docker.
+	dockerWritable := false
+	if dockerCfg != "" {
+		dockerWritable = isDirWritable(dockerCfg)
+	} else if home != "" {
+		dockerWritable = isDirWritable(filepath.Join(home, ".docker"))
+	}
+	if !dockerWritable {
+		if root := getRoot(); root != "" {
+			dDir := filepath.Join(root, "docker")
+			if isDirWritable(dDir) {
+				out = setEnvVar(out, "DOCKER_CONFIG", dDir)
+			}
+		}
+	}
+
+	if home == "" || !isDirWritable(home) {
+		if root := getRoot(); root != "" {
+			hDir := filepath.Join(root, "home")
+			if isDirWritable(hDir) {
+				out = setEnvVar(out, "HOME", hDir)
+			}
+		}
+	}
+	if xdgCfg := getEnvVar(out, "XDG_CONFIG_HOME"); xdgCfg == "" || !isDirWritable(xdgCfg) {
+		if root := getRoot(); root != "" {
+			cDir := filepath.Join(root, "config")
+			if isDirWritable(cDir) {
+				out = setEnvVar(out, "XDG_CONFIG_HOME", cDir)
+			}
+		}
+	}
+	if xdgCache := getEnvVar(out, "XDG_CACHE_HOME"); xdgCache == "" || !isDirWritable(xdgCache) {
+		if root := getRoot(); root != "" {
+			caDir := filepath.Join(root, "cache")
+			if isDirWritable(caDir) {
+				out = setEnvVar(out, "XDG_CACHE_HOME", caDir)
+			}
+		}
+	}
+	return out
+}
+
 func MinimalHostEnv() []string {
-	out := make([]string, 0, 5)
-	for _, k := range []string{"PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG", "TMPDIR"} {
+	out := make([]string, 0, 8)
+	for _, k := range []string{"PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG", "TMPDIR", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"} {
 		if v, ok := os.LookupEnv(k); ok && v != "" {
 			out = append(out, k+"="+v)
 		}
 	}
-	return out
+	return EnsureWritableBuildEnv(out)
 }
 
 // ContainPath verifies rel resolves cleanly inside base (rejecting absolute paths, NULs,
@@ -377,7 +483,7 @@ func runCmd(ctx context.Context, dir string, env []string, bin string, args []st
 		cmd.Dir = dir
 	}
 	if len(env) > 0 {
-		cmd.Env = env
+		cmd.Env = EnsureWritableBuildEnv(env)
 	} else {
 		cmd.Env = MinimalHostEnv()
 	}

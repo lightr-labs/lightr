@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.1.2-test
+
+Release Date: 2026-12-28
+Protocol Compatibility: Revision 1 (paired `engine/` + `panel/` 1.1.2 test patch release)
+Channel: `test` (fixes — non-root Postgres/pgvector healthchecks & role verification, writable buildx env under hardened systemd)
+
+### Fixes
+- **PostgreSQL & pgvector Non-Root Healthchecks & Role Verification**: Replaced bare `pg_isready` (which probed as OS user `root`, logging `FATAL: role "root" does not exist`) with explicit `pg_isready -U <user> -d <db>` via `docker.DBHealthcheck`, added idempotent post-start `ensurePostgresReady` (`docker.EnsurePostgresRoleCmd` using `psql` `format(...) \gexec` and env-bound passwords), and normalized backup/restore credentials via `docker.NormalizeDBCreds`.
+- **Writable Build Environment Under Hardened Systemd**: Added `build.EnsureWritableBuildEnv` (called by `MinimalHostEnv` and `runCmd`) redirecting `DOCKER_CONFIG`, `HOME`, `XDG_CONFIG_HOME`, and `XDG_CACHE_HOME` to a writable directory under `/var/lib/lightr/builds/.state` (or temp dir) when `/root/.docker` is read-only under `ProtectSystem=strict` / `ProtectHome=yes`.
+- **Deduplicated Build Error Logging**: Removed duplicate `stderr` emissions in `makeDeployFunc` so failures emit once via `[stage:error]`.
+
 ## 1.1.1-test
 
 Release Date: 2026-12-28

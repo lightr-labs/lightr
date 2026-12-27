@@ -1,6 +1,6 @@
 # Panel Status
 
-The decoupled frontend workspace (`panel/`) is **implemented and active** at version `1.1.1` alongside the headless Go control engine (`engine/`).
+The decoupled frontend workspace (`panel/`) is **implemented and active** at version `1.1.2` alongside the headless Go control engine (`engine/`).
 
 ## Stack & Architecture
 
