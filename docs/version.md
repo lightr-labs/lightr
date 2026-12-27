@@ -6,9 +6,11 @@ This repository keeps three synchronized version files (`VERSION`, `engine/VERSI
 
 Every deployment to `dev` bumps all three `VERSION` files in lockstep **before pushing** — zero bot commits and zero `[skip ci]` tags anywhere. Full CI runs on every push.
 
-- **Patch (`X.Y.Z+1`)**: Minor tweaks, fixes, refactors, docs, or routine updates.
-- **Minor (`X.Y+1.0`)**: Major changes (`feat:`, `feat(scope):`, `type!:`, or `BREAKING CHANGE`) touching a **single side** (`engine/` or `panel/` only).
-- **Major (`X+1.0.0`)**: Major changes touching **both sides** (`engine/` and `panel/` together).
+- **Patch (`X.Y.Z+1`)**: Minor tweaks, fixes, refactors, docs, or routine updates (e.g. `1.12.34 → 1.12.35`).
+- **Minor (`X.Y+1.0`)**: Major changes (`feat:`, `feat(scope):`, `type!:`, or `BREAKING CHANGE`) touching a **single side** (`engine/` or `panel/` only). Resets `Z` to `0` (e.g. `1.12.34 → 1.13.0`).
+- **Major (`X+1.0.0`)**: Major changes touching **both sides** (`engine/` and `panel/` together). Resets both `Y` and `Z` to `0` (e.g. `1.12.34 → 2.0.0`).
+
+Each dot-separated segment (`X`, `Y`, `Z`) is an independent non-negative integer, never a decimal fraction (`1.9.9 → 1.9.10` for patch, `1.9.9 → 1.10.0` for minor). Bumping a higher segment always resets all lower segments to `0`.
 
 On pull requests targeting `light`, CI verifies exact parity across all three files, checks the bump scope against the latest stable tag (`^v[0-9]+\.[0-9]+\.[0-9]+$`), and prints: `Merging dev into light will release light <VERSION> (tag v<VERSION>)`.
 
