@@ -12,6 +12,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: dev-release
+  cancel-in-progress: false
+
 jobs:
   verify:
     if: github.repository == 'lightrlabs/lightr'
@@ -20,9 +24,7 @@ jobs:
       contents: read
     outputs:
       version: ${{ steps.ver.outputs.version }}
-      tag: ${{ steps.ver.outputs.tag }}
       dev_version: ${{ steps.ver.outputs.dev_version }}
-      dev_tag: ${{ steps.ver.outputs.dev_tag }}
       base_tag: ${{ steps.ver.outputs.base_tag }}
       short_sha: ${{ steps.ver.outputs.short_sha }}
     steps:
@@ -71,7 +73,11 @@ jobs:
 
   prerelease:
     needs: verify
-    if: github.repository == 'lightrlabs/lightr' && github.event_name == 'push' && github.ref == 'refs/heads/dev'
+    if: >-
+      github.repository == 'lightrlabs/lightr' &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/dev' &&
+      !contains(github.event.head_commit.message, '[skip ci]')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -79,10 +85,89 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
+          ref: dev
           fetch-depth: 0
 
       - name: Fetch tags
         run: git fetch --tags --force
+
+      - name: Auto-bump VERSION, engine/VERSION, and panel/VERSION on push
+        id: bump
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          CUR_VER="$(tr -d '[:space:]' < VERSION)"
+          IFS=. read -r MAJ MIN PAT <<< "$CUR_VER"
+
+          BEFORE_VER=""
+          if [[ -n "$BEFORE_SHA" && "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ]]; then
+            BEFORE_VER="$(git show "${BEFORE_SHA}:VERSION" 2>/dev/null | tr -d '[:space:]' || true)"
+          fi
+
+          # If the operator already bumped VERSION in this push, keep it instead of double-bumping.
+          if [[ -n "$BEFORE_VER" && "$CUR_VER" != "$BEFORE_VER" ]]; then
+            NEW_VER="$CUR_VER"
+            echo "VERSION already updated in push (${BEFORE_VER} -> ${NEW_VER}); keeping."
+            DID_COMMIT="false"
+          else
+            if [[ -n "$BEFORE_SHA" && "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ]]; then
+              RANGE="${BEFORE_SHA}..${AFTER_SHA}"
+            else
+              RANGE="-n 1 ${AFTER_SHA}"
+            fi
+
+            MAJOR_COMMIT_RE='^(feat(\([^)]+\))?:|[a-zA-Z]+(\([^)]+\))?!:)'
+            ENG_MAJOR=0
+            PAN_MAJOR=0
+            while IFS= read -r sha; do
+              [[ -z "$sha" ]] && continue
+              SUBJECT="$(git log -1 --format='%s' "$sha")"
+              BODY="$(git log -1 --format='%b' "$sha")"
+              IS_MAJOR=0
+              if [[ "$SUBJECT" =~ $MAJOR_COMMIT_RE ]] || printf '%s\n' "$BODY" | grep -qE '(^BREAKING[ -]CHANGE:|BREAKING CHANGE)'; then
+                IS_MAJOR=1
+              fi
+              if (( IS_MAJOR == 1 )); then
+                FILES="$(git diff-tree --no-commit-id --name-only -r "$sha" | grep -E '^(engine|panel)/' | grep -vE '(^|/)VERSION$|\.md$' || true)"
+                if printf '%s\n' "$FILES" | grep -q '^engine/'; then ENG_MAJOR=1; fi
+                if printf '%s\n' "$FILES" | grep -q '^panel/'; then PAN_MAJOR=1; fi
+              fi
+            done < <(git rev-list $RANGE)
+
+            if (( ENG_MAJOR == 1 && PAN_MAJOR == 1 )); then
+              NEW_VER="$((MAJ + 1)).0.0"
+              BUMP_KIND="major"
+            elif (( ENG_MAJOR == 1 || PAN_MAJOR == 1 )); then
+              NEW_VER="${MAJ}.$((MIN + 1)).0"
+              BUMP_KIND="minor"
+            else
+              NEW_VER="${MAJ}.${MIN}.$((PAT + 1))"
+              BUMP_KIND="patch"
+            fi
+
+            printf '%s\n' "$NEW_VER" > VERSION
+            printf '%s\n' "$NEW_VER" > engine/VERSION
+            printf '%s\n' "$NEW_VER" > panel/VERSION
+
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add VERSION engine/VERSION panel/VERSION
+            git commit -m "chore(dev): bump version to ${NEW_VER} [skip ci]"
+            git pull --rebase origin dev
+            git push origin HEAD:dev
+            echo "Auto-bumped VERSION (${CUR_VER} -> ${NEW_VER}, ${BUMP_KIND})."
+            DID_COMMIT="true"
+          fi
+
+          HEAD_SHA="$(git rev-parse --short=7 HEAD)"
+          echo "version=${NEW_VER}" >> "$GITHUB_OUTPUT"
+          echo "dev_version=${NEW_VER}-dev" >> "$GITHUB_OUTPUT"
+          echo "dev_tag=v${NEW_VER}-dev" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${HEAD_SHA}" >> "$GITHUB_OUTPUT"
+          echo "full_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "did_commit=${DID_COMMIT}" >> "$GITHUB_OUTPUT"
 
       - name: Configure Go toolchain
         uses: actions/setup-go@v5
@@ -94,10 +179,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           BASE_TAG: ${{ needs.verify.outputs.base_tag }}
-          VER: ${{ needs.verify.outputs.version }}
-          DEV_VER: ${{ needs.verify.outputs.dev_version }}
-          DEV_TAG: ${{ needs.verify.outputs.dev_tag }}
-          SHORT_SHA: ${{ needs.verify.outputs.short_sha }}
+          VER: ${{ steps.bump.outputs.version }}
+          DEV_VER: ${{ steps.bump.outputs.dev_version }}
+          DEV_TAG: ${{ steps.bump.outputs.dev_tag }}
+          SHORT_SHA: ${{ steps.bump.outputs.short_sha }}
+          FULL_SHA: ${{ steps.bump.outputs.full_sha }}
         run: |
           set -euo pipefail
           mkdir -p dist/dev
@@ -138,7 +224,7 @@ jobs:
           cp dist/dev/manifest-amd64.json dist/dev/manifest.json
           (cd dist/dev && sha256sum * > checksums.txt)
 
-          # Remove legacy dev-latest and superseded *-dev pre-releases/tags so only the active dev pre-release remains.
+          # Remove legacy dev-latest and all superseded *-dev pre-releases/tags.
           OLD_DEV_TAGS="$(gh release list --repo lightrlabs/lightr --limit 100 --json tagName,isPrerelease \
             -q '.[] | select(.isPrerelease == true and (.tagName == "dev-latest" or (.tagName | test("^v[0-9]+\\.[0-9]+\\.[0-9]+-dev")))) | .tagName')"
           for OLD_TAG in $OLD_DEV_TAGS; do
@@ -157,7 +243,7 @@ jobs:
           if gh release view "$DEV_TAG" --repo lightrlabs/lightr >/dev/null 2>&1; then
             gh release upload "$DEV_TAG" dist/dev/* --repo lightrlabs/lightr --clobber
             gh release edit "$DEV_TAG" --repo lightrlabs/lightr \
-              --target "$GITHUB_SHA" \
+              --target "$FULL_SHA" \
               --title "dev ${VER}" \
               --notes "$NOTES" \
               --prerelease \
@@ -165,7 +251,7 @@ jobs:
           else
             gh release create "$DEV_TAG" dist/dev/* \
               --repo lightrlabs/lightr \
-              --target "$GITHUB_SHA" \
+              --target "$FULL_SHA" \
               --title "dev ${VER}" \
               --notes "$NOTES" \
               --prerelease \
