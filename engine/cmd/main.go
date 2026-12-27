@@ -673,6 +673,11 @@ func (c *ServeCmd) Run() error {
 		Docker: dkr, Caddy: cad, DNS: ver, Cron: cr, Notify: notif, Email: mailer, Files: sb,
 		Metrics: col, Monitor: mon, Janitor: jan, BuildSem: sem, Cluster: cpx, ConfigPath: c.Config,
 	})
+	if n, rErr := q.Recover(ctx); rErr != nil {
+		slog.Warn("deploy queue recovery warning", "err", rErr)
+	} else if n > 0 {
+		slog.Info("resumed queued deploy jobs", "count", n)
+	}
 	busPtr.Store(srv.Bus())
 	hs := &http.Server{
 		Addr:              cfg.APIAddr,

@@ -101,6 +101,9 @@ func NewServer(d Deps) *Server {
 		tickets: newTicketStore(d.Cipher), wsTickets: newWSTicketStore(), challenges: auth.NewChallenges(), oauth: oa, bus: bus,
 		jail: jail, guard: guard, license: lic, mig: &migrateState{}, mux: http.NewServeMux(),
 	}
+	if d.Queue != nil {
+		d.Queue.SetRebuilder(s.rebuildDeployJob)
+	}
 	lic.SetEventHook(func(kind, msg string, meta map[string]any) {
 		s.publishShieldEvent(context.Background(), kind, kind, msg, meta)
 		if d.Notify != nil {

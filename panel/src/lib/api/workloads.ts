@@ -39,6 +39,18 @@ export function useServices(kind?: string, orgId?: string, q?: string) {
       return data.services;
     },
     staleTime: 20_000,
+    refetchInterval: (query) => {
+      const list = query.state.data ?? [];
+      return list.some(
+        (sv) =>
+          sv.state === "queued" ||
+          sv.state === "building" ||
+          sv.state === "deploying" ||
+          (sv.queue_position ?? 0) > 0,
+      )
+        ? 3_000
+        : false;
+    },
   });
 }
 
@@ -54,6 +66,16 @@ export function useService(id: string) {
       return data;
     },
     staleTime: 15_000,
+    refetchInterval: (query) => {
+      const sv = query.state.data;
+      if (!sv) return false;
+      return sv.state === "queued" ||
+        sv.state === "building" ||
+        sv.state === "deploying" ||
+        (sv.queue_position ?? 0) > 0
+        ? 3_000
+        : false;
+    },
   });
 }
 
@@ -358,6 +380,10 @@ export function useServiceJobs(serviceId: string) {
       return data.jobs;
     },
     staleTime: 10_000,
+    refetchInterval: (query) => {
+      const list = query.state.data ?? [];
+      return list.some((j) => j.status === "queued" || j.status === "running") ? 3_000 : false;
+    },
   });
 }
 

@@ -107,8 +107,19 @@ func (s *Server) createDomain(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	var tlsErr string
 	if s.d.Caddy != nil {
-		_ = s.d.Caddy.Sync(r.Context())
+		if err := s.d.Caddy.Sync(r.Context()); err != nil {
+			tlsErr = err.Error()
+		}
+	}
+	if tlsErr != "" {
+		writeJSON(w, http.StatusCreated, map[string]any{
+			"id": d.ID, "service_id": d.ServiceID, "hostname": d.Hostname, "kind": d.Kind,
+			"port": d.Port, "https": d.HTTPS, "tls_mode": d.TLSMode, "dns_status": d.DNSStatus,
+			"ssl_status": "error", "tls_error": tlsErr,
+		})
+		return
 	}
 	writeJSON(w, http.StatusCreated, d)
 }

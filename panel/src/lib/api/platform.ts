@@ -296,6 +296,10 @@ export function useJobs(serviceId?: string) {
       return res.jobs ?? [];
     },
     staleTime: 10_000,
+    refetchInterval: (query) => {
+      const list = query.state.data ?? [];
+      return list.some((j) => j.status === "queued" || j.status === "running") ? 3_000 : false;
+    },
   });
 }
 
@@ -303,7 +307,12 @@ export function useCancelJob() {
   const qc = useQueryClient();
   return useMutation<unknown, ApiError, string>({
     mutationFn: (id) => apiJson(`/v1/jobs/${encodeURIComponent(id)}/cancel`, { method: "POST" }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ["jobs"] }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["jobs"] });
+      void qc.invalidateQueries({ queryKey: ["services"] });
+      void qc.invalidateQueries({ queryKey: ["service"] });
+      void qc.invalidateQueries({ queryKey: ["builds"] });
+    },
   });
 }
 
@@ -1169,9 +1178,6 @@ export function useUpdateServiceLimits() {
       port?: number;
       auto_port?: boolean;
       restart_policy?: string;
-      memory_mb?: number;
-      cpu_limit?: number;
-      pids_limit?: number;
       db_version?: string;
     }
   >({

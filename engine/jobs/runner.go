@@ -183,7 +183,7 @@ func NewRunner(db *core.DB, logsDir string) (*Runner, error) {
 }
 
 func (r *Runner) Recover(ctx context.Context) (int64, error) {
-	return r.db.FailStaleJobs(ctx)
+	return r.db.ReconcileJobsOnRestart(ctx)
 }
 
 func (r *Runner) Run(parentCtx context.Context, spec Spec, fn func(ctx context.Context, emit Emit, job *core.Job) (int64, error)) (*core.Job, error) {

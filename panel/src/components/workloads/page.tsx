@@ -60,7 +60,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { WorkloadPreview } from "@/components/workloads/preview";
 import { errorMessage } from "@/lib/api/errors";
-import { useMounts, useUpdateServiceLimits } from "@/lib/api/platform";
+import { useCancelJob, useMounts, useUpdateServiceLimits } from "@/lib/api/platform";
 import {
   useActivateBuild,
   useBuilds,
@@ -72,6 +72,7 @@ import {
   useRules,
   useService,
   useServiceAction,
+  useServiceJobs,
 } from "@/lib/api/workloads";
 import { BUILD_ENGINES } from "@/lib/learning";
 
@@ -80,12 +81,14 @@ export function WorkloadPage({ id }: { id: string }) {
   const { href } = useOrgContext();
   const { data: service, isLoading, error } = useService(id);
   const { data: buildData } = useBuilds(id);
+  const { data: serviceJobs = [] } = useServiceJobs(id);
   const { data: domainMeta } = useDomainsWithTarget(id);
   const { data: envs = [] } = useEnvs(id);
   const { data: mounts = [] } = useMounts(id);
   const { data: rules = [] } = useRules();
   const action = useServiceAction();
   const deploy = useDeployService();
+  const cancelJob = useCancelJob();
   const detect = useDetectService();
   const activate = useActivateBuild(id);
   const update = useUpdateServiceLimits();
@@ -99,9 +102,6 @@ export function WorkloadPage({ id }: { id: string }) {
   const [draftPort, setDraftPort] = useState("");
   const [draftAutoPort, setDraftAutoPort] = useState<boolean | null>(null);
   const [draftRestart, setDraftRestart] = useState("");
-  const [draftMem, setDraftMem] = useState("");
-  const [draftCpu, setDraftCpu] = useState("");
-  const [draftPids, setDraftPids] = useState("");
 
   if (isLoading) {
     return (
@@ -143,23 +143,22 @@ export function WorkloadPage({ id }: { id: string }) {
 
   const svcMeta = service as typeof service & {
     restart_policy?: string;
-    memory_mb?: number;
-    cpu_limit?: number;
-    pids_limit?: number;
+    queued_job_id?: string;
+    queue_position?: number;
   };
   const displayName = service.name?.trim() || service.code;
   const endpoint = service.port > 0 ? `${service.code}:${service.port}` : service.code;
   const isRunning = service.state === "running" || service.state === "deploying";
   const builds = buildData?.builds ?? [];
+  const queuedJobs = serviceJobs.filter((j) => j.status === "queued" && (j.kind === "deploy" || j.kind === "rollback"));
+  const queuePos = svcMeta.queue_position || queuedJobs[0]?.queue_position || 0;
+  const queuedJobId = svcMeta.queued_job_id || queuedJobs[0]?.id || "";
   const effectiveName = draftName || displayName;
   const effectiveEnv = draftEnv || service.environment;
   const effectiveEngine = draftEngine || service.engine;
   const effectiveAutoPort = draftAutoPort ?? service.auto_port;
   const effectivePort = draftPort || String(service.port || "");
   const effectiveRestart = draftRestart || svcMeta.restart_policy || "unless-stopped";
-  const effectiveMem = draftMem || String(svcMeta.memory_mb || 512);
-  const effectiveCpu = draftCpu || String(svcMeta.cpu_limit || 1);
-  const effectivePids = draftPids || String(svcMeta.pids_limit || 256);
 
   const saveSettings = async () => {
     try {
@@ -171,9 +170,6 @@ export function WorkloadPage({ id }: { id: string }) {
         auto_port: effectiveAutoPort,
         port: effectiveAutoPort ? 0 : Number.parseInt(effectivePort, 10) || service.port,
         restart_policy: effectiveRestart,
-        memory_mb: Number.parseInt(effectiveMem, 10) || undefined,
-        cpu_limit: Number.parseFloat(effectiveCpu) || undefined,
-        pids_limit: Number.parseInt(effectivePids, 10) || undefined,
       });
       toast.success("Settings saved.");
     } catch (err) {
@@ -192,7 +188,13 @@ export function WorkloadPage({ id }: { id: string }) {
               <h1 className="truncate text-xl font-semibold tracking-tight text-foreground">
                 {displayName}
               </h1>
-              <StateBadge state={service.state} />
+              <StateBadge state={service.state} queuePosition={queuePos} />
+              {queuePos > 0 && service.state !== "queued" && (
+                <StateBadge state="queued" queuePosition={queuePos} />
+              )}
+              {queuePos > 0 && (
+                <span className="text-xs text-muted-foreground">On hold</span>
+              )}
             </div>
             <p className="mt-0.5 truncate font-mono text-xs text-muted-foreground">
               {service.engine} · {endpoint}
@@ -247,6 +249,21 @@ export function WorkloadPage({ id }: { id: string }) {
               </Button>
             </>
           )}
+          {queuedJobId && (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={cancelJob.isPending}
+              onClick={() => {
+                void cancelJob
+                  .mutateAsync(queuedJobId)
+                  .then(() => toast.success("Queued deploy canceled."))
+                  .catch((err) => toast.error(errorMessage(err)));
+              }}
+            >
+              Cancel queued
+            </Button>
+          )}
           <Button
             variant={isRunning ? "default" : "outline"}
             size="sm"
@@ -254,12 +271,18 @@ export function WorkloadPage({ id }: { id: string }) {
             onClick={() => {
               void deploy
                 .mutateAsync({ id: service.id })
-                .then(() => toast.success("Deploy queued."))
+                .then((res) =>
+                  toast.success(
+                    res.queue_position && res.queue_position > 0
+                      ? `Deploy queued (#${res.queue_position}) — on hold.`
+                      : "Deploy started.",
+                  ),
+                )
                 .catch((err) => toast.error(errorMessage(err)));
             }}
           >
             <HugeiconsIcon icon={Rocket01Icon} data-icon="inline-start" strokeWidth={1.75} />
-            Deploy
+            {queuePos > 0 ? `Deploy (#${queuePos} queued)` : "Deploy"}
           </Button>
         </div>
       </div>
@@ -384,7 +407,28 @@ export function WorkloadPage({ id }: { id: string }) {
               <CardContent className="flex flex-col gap-3 py-4 text-xs">
                 <div className="flex items-center justify-between gap-4">
                   <span className="text-muted-foreground">Container status</span>
-                  <StateBadge state={service.state} />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <StateBadge state={service.state} queuePosition={queuePos} />
+                    {queuePos > 0 && service.state !== "queued" && (
+                      <StateBadge state="queued" queuePosition={queuePos} />
+                    )}
+                    {queuedJobId && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="h-6 px-2 text-[11px]"
+                        disabled={cancelJob.isPending}
+                        onClick={() => {
+                          void cancelJob
+                            .mutateAsync(queuedJobId)
+                            .then(() => toast.success("Queued deploy canceled."))
+                            .catch((err) => toast.error(errorMessage(err)));
+                        }}
+                      >
+                        Cancel
+                      </Button>
+                    )}
+                  </div>
                 </div>
                 <div className="flex items-center justify-between gap-4">
                   <span className="text-muted-foreground">Environment</span>
@@ -393,12 +437,6 @@ export function WorkloadPage({ id }: { id: string }) {
                 <div className="flex items-center justify-between gap-4">
                   <span className="text-muted-foreground">Restart policy</span>
                   <span className="font-mono text-foreground">{effectiveRestart}</span>
-                </div>
-                <div className="flex items-center justify-between gap-4">
-                  <span className="text-muted-foreground">Resource limits</span>
-                  <span className="font-mono tabular-nums text-foreground">
-                    {effectiveMem} MiB · {effectiveCpu} CPU · {effectivePids} PIDs
-                  </span>
                 </div>
                 <div className="flex items-center justify-between gap-4">
                   <span className="text-muted-foreground">Environment variables</span>
@@ -500,7 +538,7 @@ export function WorkloadPage({ id }: { id: string }) {
               <CardTitle>Workload settings</CardTitle>
             </CardHeader>
             <CardContent className="flex flex-col gap-3 py-4">
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
                 <div className="flex flex-col gap-1.5">
                   <Label className="text-xs">Name</Label>
                   <Input
@@ -559,37 +597,6 @@ export function WorkloadPage({ id }: { id: string }) {
                     </SelectContent>
                   </Select>
                 </div>
-                <div className="flex flex-col gap-1.5">
-                  <Label className="text-xs">Memory (MiB)</Label>
-                  <Input
-                    type="number"
-                    min={64}
-                    value={effectiveMem}
-                    onChange={(e) => setDraftMem(e.target.value)}
-                    className="h-8 font-mono text-xs"
-                  />
-                </div>
-                <div className="flex flex-col gap-1.5">
-                  <Label className="text-xs">CPU (cores)</Label>
-                  <Input
-                    type="number"
-                    step="0.25"
-                    min={0.25}
-                    value={effectiveCpu}
-                    onChange={(e) => setDraftCpu(e.target.value)}
-                    className="h-8 font-mono text-xs"
-                  />
-                </div>
-                <div className="flex flex-col gap-1.5">
-                  <Label className="text-xs">PIDs limit</Label>
-                  <Input
-                    type="number"
-                    min={32}
-                    value={effectivePids}
-                    onChange={(e) => setDraftPids(e.target.value)}
-                    className="h-8 font-mono text-xs"
-                  />
-                </div>
               </div>
               <div className="flex items-center justify-between rounded-md border px-3 py-2 text-xs">
                 <span>Auto-detect exposed port</span>
@@ -608,7 +615,7 @@ export function WorkloadPage({ id }: { id: string }) {
 
           <MountsEditor serviceId={service.id} />
 
-          {builds.length > 0 && (
+          {(queuedJobs.length > 0 || builds.length > 0) && (
             <Card className="gap-0 py-0">
               <CardHeader className="border-b py-3.5">
                 <CardTitle>Deployments and rollback</CardTitle>
@@ -623,6 +630,35 @@ export function WorkloadPage({ id }: { id: string }) {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
+                    {queuedJobs.map((qj) => (
+                      <TableRow key={qj.id}>
+                        <TableCell className="py-2 font-mono text-xs">
+                          {qj.commit_sha ? qj.commit_sha.slice(0, 7) : qj.id.slice(0, 8)}
+                        </TableCell>
+                        <TableCell className="py-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <StateBadge state="queued" queuePosition={qj.queue_position} />
+                            <span className="text-[11px] text-muted-foreground">On hold</span>
+                          </div>
+                        </TableCell>
+                        <TableCell className="py-2 text-right">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 text-[11px]"
+                            disabled={cancelJob.isPending}
+                            onClick={() => {
+                              void cancelJob
+                                .mutateAsync(qj.id)
+                                .then(() => toast.success("Queued deploy canceled."))
+                                .catch((err) => toast.error(errorMessage(err)));
+                            }}
+                          >
+                            Cancel
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    ))}
                     {builds.slice(0, 10).map((b) => (
                       <TableRow key={b.job_id}>
                         <TableCell className="py-2 font-mono text-xs">
@@ -640,7 +676,13 @@ export function WorkloadPage({ id }: { id: string }) {
                               onClick={() => {
                                 void activate
                                   .mutateAsync(b.job_id)
-                                  .then(() => toast.success("Build queued."))
+                                  .then((res) =>
+                                    toast.success(
+                                      res.queue_position && res.queue_position > 0
+                                        ? `Build queued (#${res.queue_position}) — on hold.`
+                                        : "Build started.",
+                                    ),
+                                  )
                                   .catch((err) => toast.error(errorMessage(err)));
                               }}
                             >

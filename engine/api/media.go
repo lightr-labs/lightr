@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -465,9 +466,12 @@ func (s *Server) buildDBConnection(ctx context.Context, sv *core.Service, includ
 	dbName := strings.TrimSpace(dsp.DBName)
 	pw := ""
 	if includeSecret {
-		if dsp.Encrypted && dsp.PasswordEnc != "" && s.d.Cipher != nil {
-			pw, _ = s.d.Cipher.Decrypt(dsp.PasswordEnc, crypto.AAD("services", "spec_json", sv.ID))
-		} else {
+		if dsp.PasswordEnc != "" && s.d.Cipher != nil {
+			if dec, err := s.d.Cipher.Decrypt(dsp.PasswordEnc, crypto.AAD("services", "spec_json", sv.ID)); err == nil && dec != "" {
+				pw = dec
+			}
+		}
+		if pw == "" {
 			pw = dsp.PasswordPlain
 		}
 	}
@@ -507,10 +511,17 @@ func (s *Server) buildDBConnection(ctx context.Context, sv *core.Service, includ
 	extDomain := ""
 	if doms, err := s.d.DB.ListDomains(ctx, sv.ID); err == nil {
 		for _, d := range doms {
-			if d.Kind != "preview" && strings.TrimSpace(d.Hostname) != "" {
-				extDomain = strings.TrimSpace(d.Hostname)
+			h := strings.TrimSpace(d.Hostname)
+			if d.Kind != "preview" && h != "" && net.ParseIP(h) == nil {
+				extDomain = h
 				break
 			}
+		}
+	}
+	if extDomain == "" && s.d.Config != nil {
+		h := strings.TrimSpace(s.d.Config.Hostname)
+		if h != "" && net.ParseIP(h) == nil {
+			extDomain = h
 		}
 	}
 	cs := docker.BuildDBConnections(

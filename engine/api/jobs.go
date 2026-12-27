@@ -74,11 +74,32 @@ func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
 		}
 	})
 	win, meta := SlicePage(list, pp)
+	posMap := s.queuePositions(r)
 	out := make([]JobDTO, 0, len(win))
 	for _, it := range win {
-		out = append(out, toJobDTO(it))
+		dto := toJobDTO(it)
+		if it.Status == core.JobQueued {
+			if pos := posMap[it.ID]; pos > 0 {
+				dto.QueuePosition = pos
+			}
+		}
+		out = append(out, dto)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"jobs": out, "pagination": meta})
+}
+
+func (s *Server) queuePositions(r *http.Request) map[string]int {
+	if s.d.Queue != nil {
+		if m := s.d.Queue.Positions(); len(m) > 0 {
+			return m
+		}
+	}
+	if s.d.DB != nil {
+		if m, err := s.d.DB.QueuePositions(r.Context()); err == nil {
+			return m
+		}
+	}
+	return nil
 }
 
 func (s *Server) listBackupRuns(w http.ResponseWriter, r *http.Request) {
@@ -95,7 +116,18 @@ func (s *Server) getJob(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, toJobDTO(*j))
+	dto := toJobDTO(*j)
+	if j.Status == core.JobQueued {
+		if s.d.Queue != nil {
+			dto.QueuePosition = s.d.Queue.Position(j.ID)
+		}
+		if dto.QueuePosition == 0 {
+			if posMap := s.queuePositions(r); posMap != nil {
+				dto.QueuePosition = posMap[j.ID]
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, dto)
 }
 
 func (s *Server) streamJob(w http.ResponseWriter, r *http.Request) {
@@ -129,7 +161,22 @@ func (s *Server) cancelJob(w http.ResponseWriter, r *http.Request) {
 	}
 	id := j.ID
 	if s.d.Queue != nil && s.d.Queue.CancelQueued(id) {
-		writeJSON(w, http.StatusAccepted, map[string]any{"id": id, "cancelled": true})
+		if j.ServiceID != "" {
+			if sv, sErr := s.d.DB.GetService(r.Context(), j.ServiceID); sErr == nil && sv.State == "queued" {
+				if nextJobID, nextPos := s.d.Queue.PendingForService(sv.ID); nextJobID == "" || nextPos == 0 {
+					if sv.ContainerID != "" {
+						sv.State = "running"
+					} else {
+						sv.State = "stopped"
+					}
+					_ = s.d.DB.UpdateService(r.Context(), sv)
+				}
+				if sv.OrgID != "" && s.bus != nil {
+					s.bus.Publish(BusEvent{OrgID: sv.OrgID, Type: "service.state", Resource: "services", ResourceID: sv.ID, Status: sv.State, Message: "queued deploy canceled: " + sv.Name})
+				}
+			}
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{"id": id, "status": core.JobCancelled, "cancelled": true})
 		return
 	}
 	err := s.d.Runner.Cancel(r.Context(), id)

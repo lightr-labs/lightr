@@ -87,8 +87,6 @@ export function DatabasePage({ id }: { id: string }) {
   const [showPass, setShowPass] = useState(false);
   const [draftName, setDraftName] = useState("");
   const [draftEnv, setDraftEnv] = useState("");
-  const [draftMem, setDraftMem] = useState("");
-  const [draftCpu, setDraftCpu] = useState("");
 
   if (isLoading) {
     return (
@@ -129,8 +127,6 @@ export function DatabasePage({ id }: { id: string }) {
   const isRunning = service.state === "running" || service.state === "deploying";
   const svcMeta = service as typeof service & {
     restart_policy?: string;
-    memory_mb?: number;
-    cpu_limit?: number;
     db_version?: string;
     volume_path?: string;
     connection?: ServiceConnectionDTO;
@@ -142,7 +138,6 @@ export function DatabasePage({ id }: { id: string }) {
   const internalURI = dbConn?.internal_uri || dbConn?.internal_url || dbConn?.connection_url || "";
   const internalHTTPURI = dbConn?.internal_http_uri || dbConn?.internal_http_url || "";
   const externalURI = dbConn?.external_uri || dbConn?.external_url || dbConn?.external_domain_url || "";
-  const externalIPURI = dbConn?.external_ip_uri || dbConn?.external_ip_url || "";
   const externalHTTPURI = dbConn?.external_http_uri || dbConn?.external_http_url || "";
   const maskURI = (uri: string) =>
     uri.replace(/:\/\/([^:@/]*):([^@/]+)@/, (_, u: string) => `://${u}:••••••@`);
@@ -151,8 +146,6 @@ export function DatabasePage({ id }: { id: string }) {
     `${service.engine}:${dbConn?.version || svcMeta.db_version || "latest"}`;
   const effectiveName = draftName || displayName;
   const effectiveEnv = draftEnv || service.environment;
-  const effectiveMem = draftMem || String(svcMeta.memory_mb || 512);
-  const effectiveCpu = draftCpu || String(svcMeta.cpu_limit || 1);
   const latestBackup = jobs.find((j) => j.kind === "backup");
   const extActive = Boolean((dbConn?.external_enabled ?? dbConn?.expose_external) && dbConn?.external_port);
 
@@ -445,9 +438,7 @@ export function DatabasePage({ id }: { id: string }) {
                         <div className="flex flex-col gap-1">
                           <div className="flex items-center justify-between">
                             <span className="text-[11px] text-muted-foreground">
-                              {dbConn?.external_domain
-                                ? `Domain (${dbConn.external_domain}:${dbConn.external_port})`
-                                : `Public IP (${dbConn?.external_host}:${dbConn?.external_port})`}
+                              Domain ({dbConn?.external_domain || dbConn?.external_host}:{dbConn?.external_port})
                             </span>
                             <button
                               type="button"
@@ -466,34 +457,11 @@ export function DatabasePage({ id }: { id: string }) {
                           </code>
                         </div>
                       )}
-                      {externalIPURI && externalIPURI !== externalURI && (
-                        <div className="flex flex-col gap-1">
-                          <div className="flex items-center justify-between">
-                            <span className="text-[11px] text-muted-foreground">
-                              Public IP ({dbConn?.external_ip}:{dbConn?.external_port})
-                            </span>
-                            <button
-                              type="button"
-                              className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground"
-                              onClick={() => {
-                                void navigator.clipboard.writeText(externalIPURI);
-                                toast.success("External IP URI copied.");
-                              }}
-                            >
-                              <HugeiconsIcon icon={Copy01Icon} className="size-3" strokeWidth={1.75} />
-                              Copy
-                            </button>
-                          </div>
-                          <code className="block truncate rounded border bg-muted/40 px-2.5 py-1.5 font-mono text-[11px]">
-                            {showPass ? externalIPURI : maskURI(externalIPURI)}
-                          </code>
-                        </div>
-                      )}
                       {externalHTTPURI && (
                         <div className="flex flex-col gap-1">
                           <div className="flex items-center justify-between">
                             <span className="text-[11px] text-muted-foreground">
-                              HTTP endpoint ({dbConn?.external_host}:{dbConn?.external_port})
+                              HTTP endpoint ({dbConn?.external_domain || dbConn?.external_host}:{dbConn?.external_port})
                             </span>
                             <button
                               type="button"
@@ -512,9 +480,18 @@ export function DatabasePage({ id }: { id: string }) {
                           </code>
                         </div>
                       )}
-                      {!externalURI && !externalIPURI && (
-                        <div className="rounded border border-dashed px-2.5 py-2 text-[11px] text-muted-foreground">
-                          Port :{dbConn?.external_port} enabled. Attach a custom domain or configure host public IP detection.
+                      {!externalURI && (
+                        <div className="flex flex-col gap-1.5 rounded border border-dashed px-2.5 py-2 text-[11px] text-muted-foreground">
+                          <span>
+                            External port :{dbConn?.external_port} is enabled. Attach a custom domain in Domains to generate the external connection URI.
+                          </span>
+                          <button
+                            type="button"
+                            className="w-fit font-medium text-foreground hover:underline"
+                            onClick={() => setTab("domains")}
+                          >
+                            Open Domains
+                          </button>
                         </div>
                       )}
                     </div>
@@ -539,12 +516,6 @@ export function DatabasePage({ id }: { id: string }) {
                 <div className="flex items-center justify-between gap-4">
                   <span className="text-muted-foreground">Restart policy</span>
                   <span className="font-mono text-foreground">{svcMeta.restart_policy || "unless-stopped"}</span>
-                </div>
-                <div className="flex items-center justify-between gap-4">
-                  <span className="text-muted-foreground">Resources</span>
-                  <span className="font-mono tabular-nums text-foreground">
-                    {effectiveMem} MiB · {effectiveCpu} CPU
-                  </span>
                 </div>
                 {(conn?.volume_path || svcMeta.volume_path) && (
                   <div className="flex items-center justify-between gap-4">
@@ -639,7 +610,7 @@ export function DatabasePage({ id }: { id: string }) {
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             <Card className="gap-0 py-0">
               <CardHeader className="border-b py-3.5">
-                <CardTitle>Resources and identity</CardTitle>
+                <CardTitle>Identity</CardTitle>
               </CardHeader>
               <CardContent className="grid grid-cols-1 gap-3 py-4 sm:grid-cols-2">
                 <div className="flex flex-col gap-1.5">
@@ -658,27 +629,6 @@ export function DatabasePage({ id }: { id: string }) {
                     className="h-8 font-mono text-xs"
                   />
                 </div>
-                <div className="flex flex-col gap-1.5">
-                  <Label className="text-xs">Memory limit (MB)</Label>
-                  <Input
-                    type="number"
-                    min={64}
-                    value={effectiveMem}
-                    onChange={(e) => setDraftMem(e.target.value)}
-                    className="h-8 font-mono text-xs"
-                  />
-                </div>
-                <div className="flex flex-col gap-1.5">
-                  <Label className="text-xs">CPU limit (cores)</Label>
-                  <Input
-                    type="number"
-                    step="0.25"
-                    min={0.25}
-                    value={effectiveCpu}
-                    onChange={(e) => setDraftCpu(e.target.value)}
-                    className="h-8 font-mono text-xs"
-                  />
-                </div>
               </CardContent>
               <CardFooter className="justify-end border-t py-3">
                 <Button
@@ -690,8 +640,6 @@ export function DatabasePage({ id }: { id: string }) {
                         id: service.id,
                         name: effectiveName.trim() || undefined,
                         environment: effectiveEnv.trim() || undefined,
-                        memory_mb: Number.parseInt(effectiveMem, 10) || undefined,
-                        cpu_limit: Number.parseFloat(effectiveCpu) || undefined,
                       })
                       .then(() => toast.success("Settings saved."))
                       .catch((err) => toast.error(errorMessage(err)));

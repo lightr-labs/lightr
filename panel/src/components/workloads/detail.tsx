@@ -187,7 +187,13 @@ function BuildsTab({ serviceId }: { serviceId: string }) {
                           onClick={() => {
                             void activate
                               .mutateAsync(b.job_id)
-                              .then(() => toast.success("Build queued."))
+                              .then((res) =>
+                                toast.success(
+                                  res.queue_position && res.queue_position > 0
+                                    ? `Build queued (#${res.queue_position}) — on hold.`
+                                    : "Build started.",
+                                ),
+                              )
                               .catch((err) => toast.error(errorMessage(err)));
                           }}
                         >
@@ -421,7 +427,13 @@ function WorkloadDetailBody({
                 onClick={() => {
                   void deploy
                     .mutateAsync({ id: service.id })
-                    .then(() => toast.success("Deploy queued."))
+                    .then((res) =>
+                      toast.success(
+                        res.queue_position && res.queue_position > 0
+                          ? `Deploy queued (#${res.queue_position}) — on hold.`
+                          : "Deploy started.",
+                      ),
+                    )
                     .catch((err) => toast.error(errorMessage(err)));
                 }}
               >
@@ -435,7 +447,13 @@ function WorkloadDetailBody({
                 onClick={() => {
                   void deploy
                     .mutateAsync({ id: service.id, noCache: true })
-                    .then(() => toast.success("Rebuild queued."))
+                    .then((res) =>
+                      toast.success(
+                        res.queue_position && res.queue_position > 0
+                          ? `Rebuild queued (#${res.queue_position}) — on hold.`
+                          : "Rebuild started.",
+                      ),
+                    )
                     .catch((err) => toast.error(errorMessage(err)));
                 }}
               >

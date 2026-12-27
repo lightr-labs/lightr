@@ -121,10 +121,10 @@ The obsolete intermediate folder-only `/v1/projects*` routes have been removed. 
 | Method | Path | Behavior |
 | --- | --- | --- |
 | `GET` | `/v1/services` | Lists org-scoped projects/apps and databases (optional `org_id`, `kind`, `q`, pagination) |
-| `POST` | `/v1/services` | Creates project/app or database directly under `org_id` (validates typed `spec_json`, supports `environment` and optional `magic_domain: true`) |
+| `POST` | `/v1/services` | Creates project/app or database directly under `org_id` (auto-enqueues initial detached build/start for apps with repo/image unless `auto_deploy: false`, and immediately pulls/starts databases while surfacing any launch error as `deploy_error`) |
 | `GET` | `/v1/services/{id}` | Fetches single service DTO; for databases, includes structured `connection` object (`engine`, `version`, `internal_host`, `internal_port`, `database`, `username`, `password`, `internal_uri`, `internal_http_uri`, `external_enabled`, `external_host`, `external_ip`, `external_domain`, `external_port`, `external_uri`, `external_ip_uri`, `external_http_uri`) with container env fallback for legacy databases |
 | `DELETE` | `/v1/services/{id}` | Removes active container and replicas, deletes row, syncs Caddy |
-| `POST` | `/v1/services/{id}/deploy` | Queues serial deploy job (auto-cancels older queued deploy; accepts `no_cache: true`) |
+| `POST` | `/v1/services/{id}/deploy` | Enqueues deploy job in strict single-worker FIFO queue (`concurrency = 1`); returns `JobDTO` with `status: "queued"` and 1-based `queue_position` when waiting behind an active deploy (never supersedes earlier queued jobs; accepts `no_cache: true`) |
 | `POST` | `/v1/services/{id}/detect` | Dry-run clone and auto-detection updating `AppSpec` metadata |
 | `POST` | `/v1/services/{id}/start` | Starts active container |
 | `POST` | `/v1/services/{id}/stop` | Stops active container (marked intentional for event watcher) |
@@ -142,7 +142,7 @@ The obsolete intermediate folder-only `/v1/projects*` routes have been removed. 
 | `POST` | `/v1/services/{id}/rollback/{job}` | Redeploys using `image_tag` from a previous job |
 | `POST` | `/v1/services/{id}/hook` | Rotates per-service 64-char deploy webhook token (SHA-256 stored; raw returned once) |
 | `POST` | `/v1/services/{id}/clone` | Clones service spec, strips live state, rotates hook token, and re-encrypts cloned envs/mounts under fresh AADs |
-| `POST` | `/v1/services/{id}/magicdomain` | Registers magic domain (wildcard base or `sslip.io` fallback) and syncs Caddy |
+| `POST` | `/v1/services/{id}/magicdomain` | Registers magic domain (`<slug>.<wildcard_base>` when wildcard base is configured; never emits `sslip.io`) and syncs Caddy |
 | `GET` | `/v1/services/{id}/workflow` | Generates GitHub Actions YAML workflow (`mode`: `registry` or `direct`) using secrets/placeholders only |
 
 Native database URI formats (credentials safely URL-encoded; TLS schemes/parameters apply strictly to external URIs when `tls_enabled` is true):
@@ -218,10 +218,10 @@ Native database URI formats (credentials safely URL-encoded; TLS schemes/paramet
 | `POST` | `/v1/schedules` | Validates 5-field cron expression, stores, and registers in `gocron` |
 | `DELETE` | `/v1/schedules/{id}` | Unregisters and deletes schedule |
 | `POST` | `/v1/schedules/{id}/trigger` | Executes schedule immediately as a tracked job |
-| `GET` | `/v1/jobs` | Lists jobs (optional `service_id`, `kind`, `limit`) |
-| `GET` | `/v1/jobs/{id}` | Fetches job metadata |
+| `GET` | `/v1/jobs` | Lists jobs (optional `service_id`, `kind`, `limit`); queued deploy/rollback jobs include 1-based FIFO `queue_position` |
+| `GET` | `/v1/jobs/{id}` | Fetches job metadata including `queue_position` when `status` is `queued` |
 | `GET` | `/v1/jobs/{id}/stream` | Streams NDJSON job log with replay, dedupe, and heartbeats |
-| `POST` | `/v1/jobs/{id}/cancel` | Cancels running job process group |
+| `POST` | `/v1/jobs/{id}/cancel` | Cancels a `queued` job cleanly (`status: "cancelled"`, `cancelled: true`) without affecting the active deploy or other queued jobs, or cancels a running job process group (`cancelling: true`) |
 | `POST` | `/v1/jobs/{id}/restore` | Runs pre-restore safety snapshot (unless `skip_safety_snapshot: true`), verifies SHA-256, decrypts if `.enc`, and restores |
 | `POST` | `/v1/jobs/{id}/verify` | Non-destructively downloads artifact, checks SHA-256, tests AES-256-GCM decrypt, and validates gzip stream |
 | `POST` | `/v1/backups/runs/{id}/restore` | Alias for `POST /v1/jobs/{id}/restore` |

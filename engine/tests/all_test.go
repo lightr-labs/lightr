@@ -554,7 +554,7 @@ func TestParityPassCapabilities(t *testing.T) {
 	runner, _ := jobs.NewRunner(db, filepath.Join(dir, "logs"))
 	q := jobs.NewQueue(runner)
 
-	// 1. Deployment queue serialization & auto-cancellation of superseded queued deploy.
+	// 1. Deployment queue strict FIFO serialization (never supersedes queued jobs).
 	orgID, _ := crypto.NewID()
 	_ = db.CreateOrg(ctx, &core.Org{ID: orgID, Name: "qp", Slug: "qp-" + orgID[:6]})
 	svcID, _ := crypto.NewID()
@@ -586,25 +586,29 @@ func TestParityPassCapabilities(t *testing.T) {
 		mu.Unlock()
 		return 0, nil
 	})
+	if j2.QueuePosition != 1 || j3.QueuePosition != 2 {
+		t.Fatalf("expected FIFO queue positions 1,2; got j2=%d j3=%d", j2.QueuePosition, j3.QueuePosition)
+	}
 	close(gate)
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		g1, _ := db.GetJob(ctx, j1.ID)
+		g2, _ := db.GetJob(ctx, j2.ID)
 		g3, _ := db.GetJob(ctx, j3.ID)
-		if g1.Status == core.JobSucceeded && g3.Status == core.JobSucceeded {
+		if g1.Status == core.JobSucceeded && g2.Status == core.JobSucceeded && g3.Status == core.JobSucceeded {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
 	g2, _ := db.GetJob(ctx, j2.ID)
-	if g2.Status != core.JobCancelled {
-		t.Fatalf("expected superseded queued job j2 cancelled, got %s", g2.Status)
+	if g2.Status != core.JobSucceeded {
+		t.Fatalf("expected queued job j2 succeeded in FIFO order, got %s", g2.Status)
 	}
 	mu.Lock()
 	ranCopy := append([]string{}, ran...)
 	mu.Unlock()
-	if strings.Join(ranCopy, ",") != "j1,j3" {
-		t.Fatalf("expected serial execution j1,j3, got %v", ranCopy)
+	if strings.Join(ranCopy, ",") != "j1,j2,j3" {
+		t.Fatalf("expected strict FIFO execution j1,j2,j3, got %v", ranCopy)
 	}
 
 	// Hook token rotation + invalid/valid call check.
@@ -639,12 +643,12 @@ func TestParityPassCapabilities(t *testing.T) {
 		t.Fatalf("expected 202 on valid hook token, got %d %s", rec.Code, rec.Body.String())
 	}
 
-	// 2. Magic URL generation (wildcard & sslip.io).
+	// 2. Magic URL generation (wildcard only; never emits sslip.io raw IP fallback).
 	if got := caddy.MagicDomain("My App!", "apps.example.com", "203.0.113.10"); got != "my-app.apps.example.com" {
 		t.Fatalf("unexpected wildcard magic domain: %s", got)
 	}
-	if got := caddy.MagicDomain("My App", "", "203.0.113.10"); got != "my-app.203.0.113.10.sslip.io" {
-		t.Fatalf("unexpected sslip magic domain: %s", got)
+	if got := caddy.MagicDomain("My App", "", "203.0.113.10"); got != "" {
+		t.Fatalf("expected empty magic domain without wildcard base (no sslip.io), got: %s", got)
 	}
 
 	// 3. Shared env interpolation + circular ref rejection.

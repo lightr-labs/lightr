@@ -39,6 +39,7 @@ import {
 import { CreateWorkloadDialog } from "@/components/workloads/create";
 import { WorkloadDetail } from "@/components/workloads/detail";
 import { errorMessage } from "@/lib/api/errors";
+import { useCancelJob } from "@/lib/api/platform";
 import type { components } from "@/lib/api/schema";
 import {
   useDeleteService,
@@ -64,6 +65,7 @@ export function WorkloadsView() {
   );
   const action = useServiceAction();
   const deploy = useDeployService();
+  const cancelJob = useCancelJob();
   const del = useDeleteService();
 
   const onDelete = async () => {
@@ -151,7 +153,18 @@ export function WorkloadsView() {
                     {sv.environment}
                   </TableCell>
                   <TableCell className="py-2.5">
-                    <StateBadge state={sv.state} />
+                    <div className="flex flex-wrap items-center gap-2">
+                      <StateBadge
+                        state={sv.state}
+                        queuePosition={sv.queue_position}
+                      />
+                      {(sv.queue_position ?? 0) > 0 && sv.state !== "queued" && (
+                        <StateBadge state="queued" queuePosition={sv.queue_position} />
+                      )}
+                      {(sv.queue_position ?? 0) > 0 && (
+                        <span className="text-[11px] text-muted-foreground">On hold</span>
+                      )}
+                    </div>
                   </TableCell>
                   <TableCell
                     className="py-2.5 text-right"
@@ -173,12 +186,30 @@ export function WorkloadsView() {
                             onSelect={() => {
                               void deploy
                                 .mutateAsync({ id: sv.id })
-                                .then(() => toast.success("Deploy queued."))
+                                .then((res) =>
+                                  toast.success(
+                                    res.queue_position && res.queue_position > 0
+                                      ? `Deploy queued (#${res.queue_position}) — on hold.`
+                                      : "Deploy started.",
+                                  ),
+                                )
                                 .catch((err) => toast.error(errorMessage(err)));
                             }}
                           >
                             Deploy
                           </DropdownMenuItem>
+                          {sv.queued_job_id && (
+                            <DropdownMenuItem
+                              onSelect={() => {
+                                void cancelJob
+                                  .mutateAsync(sv.queued_job_id as string)
+                                  .then(() => toast.success("Queued deploy canceled."))
+                                  .catch((err) => toast.error(errorMessage(err)));
+                              }}
+                            >
+                              Cancel queued
+                            </DropdownMenuItem>
+                          )}
                           <DropdownMenuItem
                             onSelect={() => {
                               void action

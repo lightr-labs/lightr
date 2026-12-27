@@ -10,11 +10,13 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"engine/api"
 	"engine/build"
+	"engine/caddy"
 	"engine/config"
 	"engine/core"
 	"engine/crypto"
@@ -49,16 +51,21 @@ func TestAll8DatabaseConnectionStringsAndMounts(t *testing.T) {
 			if cs.ExternalDomainURL != tc.wantExtDom {
 				t.Fatalf("external domain: want %q, got %q", tc.wantExtDom, cs.ExternalDomainURL)
 			}
-			if cs.ExternalIPURL != tc.wantExtIP {
-				t.Fatalf("external IP: want %q, got %q", tc.wantExtIP, cs.ExternalIPURL)
-			}
 			if cs.ExternalURL != tc.wantExtDom {
 				t.Fatalf("external uri (with domain): want %q, got %q", tc.wantExtDom, cs.ExternalURL)
 			}
-			// Without custom domain, external_uri falls back to public IP.
-			csIP := docker.BuildDBConnections(tc.engine, "u", "p", "db-1", tc.internalPort, "mydb", false, true, 20001, "", "203.0.113.10")
-			if csIP.ExternalHost != "203.0.113.10" || csIP.ExternalURL != tc.wantExtIP {
-				t.Fatalf("external IP fallback: want host=203.0.113.10 uri=%q, got host=%q uri=%q", tc.wantExtIP, csIP.ExternalHost, csIP.ExternalURL)
+			if cs.ExternalIPURL != "" {
+				t.Fatalf("external_ip_uri must never expose raw IP URI, got %q", cs.ExternalIPURL)
+			}
+			// Without custom domain, never emit a raw IP external URI.
+			csNoDom := docker.BuildDBConnections(tc.engine, "u", "p", "db-1", tc.internalPort, "mydb", false, true, 20001, "", "203.0.113.10")
+			if csNoDom.ExternalHost != "" || csNoDom.ExternalURL != "" {
+				t.Fatalf("without domain, expected empty external host/uri (no raw IP), got host=%q uri=%q", csNoDom.ExternalHost, csNoDom.ExternalURL)
+			}
+			// Raw IP passed as customDomain is also rejected.
+			csRawIP := docker.BuildDBConnections(tc.engine, "u", "p", "db-1", tc.internalPort, "mydb", false, true, 20001, "203.0.113.10", "203.0.113.10")
+			if csRawIP.ExternalHost != "" || csRawIP.ExternalURL != "" {
+				t.Fatalf("raw IP must not be accepted as external domain: host=%q uri=%q", csRawIP.ExternalHost, csRawIP.ExternalURL)
 			}
 			// External TLS ONLY affects external URI, NEVER internal private Docker network URI.
 			csTLS := docker.BuildDBConnections(tc.engine, "u", "p", "db-1", tc.internalPort, "mydb", true, true, 20001, "db.example.com", "203.0.113.10")
@@ -211,6 +218,58 @@ func TestGetServiceReturnsStructuredDBConnection(t *testing.T) {
 	}
 }
 
+func TestNamedVolumesNoSSlipAndCaddyACME(t *testing.T) {
+	// 1. Named Docker volume allowed & strict rejection of arbitrary non-managed names.
+	vol := docker.DBNamedVolume("abc1234567890def")
+	if vol != "lightr_vol_abc1234567890def" {
+		t.Fatalf("unexpected named volume: %q", vol)
+	}
+	if err := docker.ValidateBindsWithRoots([]string{vol + ":/var/lib/postgresql"}, []string{"/var/lib/lightr/volumes"}); err != nil {
+		t.Fatalf("managed named volume rejected: %v", err)
+	}
+	if err := docker.ValidateBindsWithRoots([]string{"random_vol:/var/lib/postgresql"}, []string{"/var/lib/lightr/volumes"}); err == nil {
+		t.Fatal("unmanaged named volume must be rejected")
+	}
+	if !slices.Contains(docker.DBMinimalCaps, "DAC_READ_SEARCH") {
+		t.Fatalf("DBMinimalCaps missing DAC_READ_SEARCH: %v", docker.DBMinimalCaps)
+	}
+
+	// 2. Redis init env exposes REDIS_PASSWORD for env fallback.
+	rEnv := docker.DBInitEnv("redis", "", "", "rsec")
+	if !slices.Contains(rEnv, "REDIS_PASSWORD=rsec") || !slices.Contains(rEnv, "REDISCLI_AUTH=rsec") {
+		t.Fatalf("redis init env missing password vars: %v", rEnv)
+	}
+
+	// 3. No sslip.io fallback anywhere.
+	if got := caddy.MagicDomain("my-app", "", "203.0.113.10"); got != "" || strings.Contains(got, "sslip.io") {
+		t.Fatalf("MagicDomain must return empty without wildcard domain, got %q", got)
+	}
+	if got := caddy.MagicDomain("My App", "*.pre.example.com", ""); got != "my-app.pre.example.com" {
+		t.Fatalf("unexpected wildcard magic domain: %q", got)
+	}
+
+	// 4. Caddy Compile enables auto_https even without email and preserves /.well-known/acme-challenge/*.
+	cfg, err := caddy.Compile(caddy.Options{
+		AdminListen: "127.0.0.1:2019",
+		Domains:     []core.Domain{{ID: "d1", Hostname: "app.example.com", TLSMode: "auto", Kind: "prod"}},
+		Upstreams:   map[string]string{"d1": "172.18.0.5:3000"},
+	})
+	if err != nil {
+		t.Fatalf("caddy compile failed: %v", err)
+	}
+	raw, _ := json.Marshal(cfg)
+	js := string(raw)
+	if !strings.Contains(js, `"disable":false`) || !strings.Contains(js, `"disable_redirects":false`) {
+		t.Fatalf("automatic_https flags missing: %s", js)
+	}
+	if !strings.Contains(js, `"/.well-known/acme-challenge/*"`) {
+		t.Fatalf("ACME HTTP-01 challenge path not excluded from app route matching: %s", js)
+	}
+	if !strings.Contains(js, `"module":"acme"`) {
+		t.Fatalf("ACME policy missing when email omitted: %s", js)
+	}
+}
+
 func TestRunnerDetachedFromRequestContext(t *testing.T) {
 	dir := t.TempDir()
 	db, err := core.Open(context.Background(), filepath.Join(dir, "state.db"))
@@ -277,5 +336,217 @@ func TestBuilderAutoDetectionModes(t *testing.T) {
 				t.Fatalf("want %q, got %q (%s)", tc.expect, det.Engine, strings.Join(det.Reasons, ","))
 			}
 		})
+	}
+}
+
+func TestUnconstrainedDockerHostConfig(t *testing.T) {
+	appHC := docker.BuildHostConfig(docker.Spec{
+		Name:          "lightr_svc_app",
+		Image:         "node:22",
+		InternalPort:  3000,
+		RestartPolicy: "unless-stopped",
+	}, nil)
+	if appHC.Memory != 0 || appHC.MemorySwap != 0 || appHC.NanoCPUs != 0 || appHC.CPUShares != 0 || appHC.PidsLimit != nil {
+		t.Fatalf("expected unconstrained app HostConfig, got memory=%d swap=%d nanocpus=%d shares=%d pids=%v",
+			appHC.Memory, appHC.MemorySwap, appHC.NanoCPUs, appHC.CPUShares, appHC.PidsLimit)
+	}
+
+	dbHC := docker.BuildHostConfig(docker.Spec{
+		Name:          "lightr_svc_db",
+		Image:         "postgres:19",
+		InternalPort:  5432,
+		CapAdd:        docker.DBMinimalCaps,
+		RestartPolicy: "unless-stopped",
+	}, nil)
+	if dbHC.Memory != 0 || dbHC.MemorySwap != 0 || dbHC.NanoCPUs != 0 || dbHC.CPUShares != 0 || dbHC.PidsLimit != nil {
+		t.Fatalf("expected unconstrained db HostConfig, got memory=%d swap=%d nanocpus=%d shares=%d pids=%v",
+			dbHC.Memory, dbHC.MemorySwap, dbHC.NanoCPUs, dbHC.CPUShares, dbHC.PidsLimit)
+	}
+	if dbHC.ReadonlyRootfs {
+		t.Fatal("expected ReadonlyRootfs=false on db container HostConfig")
+	}
+}
+
+func TestSequentialFIFODeployQueueAndCancel(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	db, err := core.Open(ctx, filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer db.Close()
+	runner, err := jobs.NewRunner(db, filepath.Join(dir, "logs"))
+	if err != nil {
+		t.Fatalf("new runner: %v", err)
+	}
+	q := jobs.NewQueue(runner)
+
+	orgID, _ := crypto.NewID()
+	_ = db.CreateOrg(ctx, &core.Org{ID: orgID, Name: "fifo", Slug: "fifo-" + orgID[:6]})
+	svcA, _ := crypto.NewID()
+	svcB, _ := crypto.NewID()
+	svcC, _ := crypto.NewID()
+	_ = db.CreateService(ctx, &core.Service{ID: svcA, OrgID: orgID, Kind: "app", Engine: "auto", Name: "proj-a", SpecJSON: "{}"})
+	_ = db.CreateService(ctx, &core.Service{ID: svcB, OrgID: orgID, Kind: "app", Engine: "auto", Name: "proj-b", SpecJSON: "{}"})
+	_ = db.CreateService(ctx, &core.Service{ID: svcC, OrgID: orgID, Kind: "app", Engine: "auto", Name: "proj-c", SpecJSON: "{}"})
+
+	gate := make(chan struct{})
+	startedA := make(chan struct{})
+	var mu sync.Mutex
+	var order []string
+	var activeCount, maxConcurrent int
+
+	makeFn := func(label string, waitGate bool) jobs.JobFunc {
+		return func(_ context.Context, _ jobs.Emit, _ *core.Job) (int64, error) {
+			mu.Lock()
+			activeCount++
+			if activeCount > maxConcurrent {
+				maxConcurrent = activeCount
+			}
+			order = append(order, label)
+			mu.Unlock()
+			if waitGate {
+				close(startedA)
+				<-gate
+			}
+			time.Sleep(20 * time.Millisecond)
+			mu.Lock()
+			activeCount--
+			mu.Unlock()
+			return 0, nil
+		}
+	}
+
+	jA, err := q.Enqueue(ctx, jobs.Spec{ServiceID: svcA, Kind: "deploy"}, makeFn("A", true))
+	if err != nil {
+		t.Fatalf("enqueue A: %v", err)
+	}
+	<-startedA
+
+	jB, err := q.Enqueue(ctx, jobs.Spec{ServiceID: svcB, Kind: "deploy"}, makeFn("B", false))
+	if err != nil {
+		t.Fatalf("enqueue B: %v", err)
+	}
+	jC, err := q.Enqueue(ctx, jobs.Spec{ServiceID: svcC, Kind: "deploy"}, makeFn("C", false))
+	if err != nil {
+		t.Fatalf("enqueue C: %v", err)
+	}
+
+	if jB.QueuePosition != 1 || jC.QueuePosition != 2 {
+		t.Fatalf("expected initial queue positions B=1 C=2, got B=%d C=%d", jB.QueuePosition, jC.QueuePosition)
+	}
+	if pB, pC := q.Position(jB.ID), q.Position(jC.ID); pB != 1 || pC != 2 {
+		t.Fatalf("expected live positions B=1 C=2, got B=%d C=%d", pB, pC)
+	}
+
+	// Cancel B while queued; C must shift to #1 and A must continue unaffected.
+	if !q.CancelQueued(jB.ID) {
+		t.Fatal("expected CancelQueued(B) to return true")
+	}
+	if posC := q.Position(jC.ID); posC != 1 {
+		t.Fatalf("expected C to shift to queue position 1 after canceling B, got %d", posC)
+	}
+	if gotB, _ := db.GetJob(ctx, jB.ID); gotB.Status != core.JobCancelled {
+		t.Fatalf("expected canceled queued job B status=cancelled, got %s", gotB.Status)
+	}
+
+	// Release A so C executes next.
+	close(gate)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		gA, _ := db.GetJob(ctx, jA.ID)
+		gC, _ := db.GetJob(ctx, jC.ID)
+		if gA.Status == core.JobSucceeded && gC.Status == core.JobSucceeded {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	if maxConcurrent != 1 {
+		t.Fatalf("expected strict concurrency=1, observed maxConcurrent=%d", maxConcurrent)
+	}
+	mu.Lock()
+	gotOrder := strings.Join(order, ",")
+	mu.Unlock()
+	if gotOrder != "A,C" {
+		t.Fatalf("expected FIFO order A,C after canceling B, got %s", gotOrder)
+	}
+}
+
+func TestQueueRestartRecoveryFIFO(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	db, err := core.Open(ctx, filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer db.Close()
+	logsDir := filepath.Join(dir, "logs")
+	runner, err := jobs.NewRunner(db, logsDir)
+	if err != nil {
+		t.Fatalf("new runner: %v", err)
+	}
+
+	orgID, _ := crypto.NewID()
+	_ = db.CreateOrg(ctx, &core.Org{ID: orgID, Name: "rec", Slug: "rec-" + orgID[:6]})
+	svcID, _ := crypto.NewID()
+	_ = db.CreateService(ctx, &core.Service{ID: svcID, OrgID: orgID, Kind: "app", Engine: "auto", Name: "rec-app", SpecJSON: "{}"})
+
+	base := time.Now().UTC().Add(-2 * time.Minute)
+	interrupted := &core.Job{ID: "job_running_1", ServiceID: svcID, Kind: "deploy", Status: core.JobRunning, LogPath: filepath.Join(logsDir, "job_running_1.log"), CreatedAt: base.Format(time.RFC3339Nano)}
+	q1 := &core.Job{ID: "job_queued_1", ServiceID: svcID, Kind: "deploy", Status: core.JobQueued, LogPath: filepath.Join(logsDir, "job_queued_1.log"), CreatedAt: base.Add(1 * time.Second).Format(time.RFC3339Nano)}
+	q2 := &core.Job{ID: "job_queued_2", ServiceID: svcID, Kind: "rollback", Status: core.JobQueued, LogPath: filepath.Join(logsDir, "job_queued_2.log"), CreatedAt: base.Add(2 * time.Second).Format(time.RFC3339Nano)}
+	qBackup := &core.Job{ID: "job_backup_q", ServiceID: svcID, Kind: "backup", Status: core.JobQueued, LogPath: filepath.Join(logsDir, "job_backup_q.log"), CreatedAt: base.Add(3 * time.Second).Format(time.RFC3339Nano)}
+
+	for _, j := range []*core.Job{interrupted, q1, q2, qBackup} {
+		if err := db.CreateJob(ctx, j); err != nil {
+			t.Fatalf("seed job %s: %v", j.ID, err)
+		}
+	}
+
+	if _, err := runner.Recover(ctx); err != nil {
+		t.Fatalf("runner recover: %v", err)
+	}
+	if got, _ := db.GetJob(ctx, interrupted.ID); got.Status != core.JobFailed {
+		t.Fatalf("expected interrupted running job failed, got %s", got.Status)
+	}
+	if got, _ := db.GetJob(ctx, qBackup.ID); got.Status != core.JobFailed {
+		t.Fatalf("expected non-deploy queued job failed on restart, got %s", got.Status)
+	}
+
+	var mu sync.Mutex
+	var resumed []string
+	q := jobs.NewQueue(runner)
+	q.SetRebuilder(func(_ context.Context, j *core.Job) (jobs.JobFunc, error) {
+		id := j.ID
+		return func(_ context.Context, _ jobs.Emit, _ *core.Job) (int64, error) {
+			mu.Lock()
+			resumed = append(resumed, id)
+			mu.Unlock()
+			return 0, nil
+		}, nil
+	})
+	count, err := q.Recover(ctx)
+	if err != nil {
+		t.Fatalf("queue recover: %v", err)
+	}
+	if count != 2 {
+		t.Fatalf("expected 2 recovered queued deploy/rollback jobs, got %d", count)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		g1, _ := db.GetJob(ctx, q1.ID)
+		g2, _ := db.GetJob(ctx, q2.ID)
+		if g1.Status == core.JobSucceeded && g2.Status == core.JobSucceeded {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	mu.Lock()
+	gotResumed := strings.Join(resumed, ",")
+	mu.Unlock()
+	if gotResumed != "job_queued_1,job_queued_2" {
+		t.Fatalf("expected recovered FIFO order job_queued_1,job_queued_2, got %s", gotResumed)
 	}
 }

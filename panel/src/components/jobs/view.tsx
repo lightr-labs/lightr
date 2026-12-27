@@ -117,7 +117,14 @@ export function JobsView({ initialTab = "jobs" }: { initialTab?: "jobs" | "cron"
                     <TableRow key={j.id}>
                       <TableCell className="py-2 font-mono text-xs">{j.id.slice(0, 8)}</TableCell>
                       <TableCell className="py-2 font-mono text-xs text-muted-foreground">{j.kind}</TableCell>
-                      <TableCell className="py-2"><StateBadge state={j.status} /></TableCell>
+                      <TableCell className="py-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <StateBadge state={j.status} queuePosition={j.queue_position} />
+                          {j.status === "queued" && (
+                            <span className="text-[11px] text-muted-foreground">On hold</span>
+                          )}
+                        </div>
+                      </TableCell>
                       <TableCell className="py-2 font-mono text-[11px] text-muted-foreground">
                         {j.created_at ? j.created_at.slice(0, 19).replace("T", " ") : "—"}
                       </TableCell>
@@ -127,10 +134,15 @@ export function JobsView({ initialTab = "jobs" }: { initialTab?: "jobs" | "cron"
                             size="sm"
                             variant="outline"
                             className="h-7 text-[11px]"
+                            disabled={cancel.isPending}
                             onClick={() => {
                               void cancel
                                 .mutateAsync(j.id)
-                                .then(() => toast.success("Canceled."))
+                                .then(() =>
+                                  toast.success(
+                                    j.status === "queued" ? "Queued deploy canceled." : "Canceled.",
+                                  ),
+                                )
                                 .catch((err) => toast.error(errorMessage(err)));
                             }}
                           >

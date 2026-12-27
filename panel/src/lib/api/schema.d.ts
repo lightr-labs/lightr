@@ -158,6 +158,8 @@ export interface components {
       has_password?: boolean;
       has_hook_token?: boolean;
       replica_count?: number;
+      queued_job_id?: string;
+      queue_position?: number;
       created_at: string;
       updated_at: string;
     };
@@ -168,6 +170,7 @@ export interface components {
       provider_id?: string;
       kind: string;
       status: string;
+      queue_position?: number;
       commit_sha?: string;
       image_tag?: string;
       artifact_key?: string;
