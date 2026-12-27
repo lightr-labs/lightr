@@ -21,7 +21,7 @@ import (
 )
 
 var (
-	structuredNameRe = regexp.MustCompile(`^([a-z]+)_([A-Za-z0-9-]+)_([a-z0-9-]+)_(\d{8}T\d{6}Z)(_enc)?\.(?:tar\.gz|gz)(?:\.enc)?$`)
+	structuredNameRe = regexp.MustCompile(`^([a-z]+)_([A-Za-z0-9-]+)_([a-z0-9-]+)_(\d{8}T\d{6}Z)(?:_[A-Za-z0-9-]+)?(_enc)?\.(?:tar\.gz|gz)(?:\.enc)?$`)
 	validScopeSet    = map[string]bool{"system": true, "org": true, "project": true, "database": true, "service": true, "volume": true}
 )
 

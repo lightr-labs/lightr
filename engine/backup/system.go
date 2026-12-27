@@ -518,6 +518,9 @@ func CreateSystemBackup(ctx context.Context, opts CreateSystemOpts, emit jobs.Em
 	}
 
 	relKey := FormatStructuredPath("system", "instance", "full", start, true)
+	if safeID := sanitizePart(id, ""); safeID != "" {
+		relKey = strings.TrimSuffix(relKey, "_enc.tar.gz.enc") + "_" + safeID + "_enc.tar.gz.enc"
+	}
 	localPath := filepath.Join(opts.OutDir, relKey)
 	if err := os.MkdirAll(filepath.Dir(localPath), 0o700); err != nil {
 		return nil, err
