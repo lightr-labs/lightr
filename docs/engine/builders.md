@@ -1,8 +1,8 @@
 # Builders
 
-Build detection and execution live in `install/build/`. All engines implement the `Builder` interface (`Name()`, `Build(ctx, req, log)`) in `detect.go`.
+Build detection and execution live in `engine/build/`. All engines implement the `Builder` interface (`Name()`, `Build(ctx, req, log)`) in `detect.go`.
 
-## Auto Detection (`install/build/detect.go`)
+## Auto Detection (`engine/build/detect.go`)
 
 `Detect(repoDir, contextDir, log)` inspects `contextDir` if set (otherwise `repoDir`). If no marker matches at the scan root, it walks subdirectories up to depth `4`, skipping `.git`, `node_modules`, `vendor`, `.next`, `dist`, `target`, `__pycache__`, and `.venv`, choosing the shallowest lexicographical match.
 
@@ -33,4 +33,4 @@ All engines honor `no_cache: true` on deploy requests (`--no-cache` for `dockerf
 
 - `build.Status(ctx)` checks `PATH` and version output for `docker_buildx`, `railpack`, `nixpacks`, and `pack`.
 - `build.InstallCmd(name)` enforces a strict allowlist supporting only `railpack`, `nixpacks`, and `pack`.
-- `scripts/install.sh` installs `railpack` during host bootstrap; `nixpacks` and `pack` remain on-demand through `POST /v1/builders/install`.
+- `setup/install.sh` installs `railpack` during host bootstrap; `nixpacks` and `pack` remain on-demand through `POST /v1/builders/install`.

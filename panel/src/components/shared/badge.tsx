@@ -64,7 +64,7 @@ export function StateBadge({
   return (
     <span
       className={cn(
-        "inline-flex w-fit shrink-0 items-center gap-1.5 font-mono text-[11px] font-normal lowercase whitespace-nowrap",
+        "inline-flex w-fit shrink-0 items-center gap-1.5 text-xs font-medium capitalize whitespace-nowrap tabular-nums",
         TEXT_CLASS[tone],
         className,
       )}

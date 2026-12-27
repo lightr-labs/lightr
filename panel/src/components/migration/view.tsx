@@ -84,7 +84,7 @@ export function MigrationView() {
         </Card>
       </div>
 
-      <Card className="max-w-xl">
+      <Card className="w-full">
         <CardHeader className="flex flex-col gap-1.5">
           <CardTitle className="flex items-center gap-2 text-sm font-semibold">
             <HugeiconsIcon icon={ArrowDataTransferHorizontalIcon} className="size-4 text-muted-foreground" strokeWidth={1.75} />

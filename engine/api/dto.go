@@ -28,14 +28,20 @@ type ServiceDTO struct {
 	State        string `json:"state"`
 	ContainerID  string `json:"container_id,omitempty"`
 	ContainerIP  string `json:"container_ip,omitempty"`
-	Port         int    `json:"port"`
-	AutoPort     bool   `json:"auto_port"`
-	Image        string `json:"image,omitempty"`
-	HasPassword  bool   `json:"has_password,omitempty"`
-	HasHookToken bool   `json:"has_hook_token,omitempty"`
-	ReplicaCount int    `json:"replica_count,omitempty"`
-	CreatedAt    string `json:"created_at"`
-	UpdatedAt    string `json:"updated_at"`
+	Port          int     `json:"port"`
+	AutoPort      bool    `json:"auto_port"`
+	Image         string  `json:"image,omitempty"`
+	RestartPolicy string  `json:"restart_policy,omitempty"`
+	MemoryMB      int     `json:"memory_mb,omitempty"`
+	CPULimit      float64 `json:"cpu_limit,omitempty"`
+	PIDsLimit     int     `json:"pids_limit,omitempty"`
+	DBVersion     string  `json:"db_version,omitempty"`
+	VolumePath    string  `json:"volume_path,omitempty"`
+	HasPassword   bool    `json:"has_password,omitempty"`
+	HasHookToken  bool    `json:"has_hook_token,omitempty"`
+	ReplicaCount  int     `json:"replica_count,omitempty"`
+	CreatedAt     string  `json:"created_at"`
+	UpdatedAt     string  `json:"updated_at"`
 }
 
 func toServiceDTO(s core.Service) ServiceDTO {
@@ -45,18 +51,29 @@ func toServiceDTO(s core.Service) ServiceDTO {
 		Name: s.Name, Code: s.Code, Environment: s.Environment, State: s.State,
 		ContainerID: s.ContainerID, ContainerIP: s.ContainerIP, Port: s.Port,
 		AutoPort: s.AutoPort, Image: s.Image, CreatedAt: s.CreatedAt, UpdatedAt: s.UpdatedAt,
-		ReplicaCount: len(core.ParseReplicas(s.ReplicasJSON)),
+		ReplicaCount:  len(core.ParseReplicas(s.ReplicasJSON)),
+		RestartPolicy: "unless-stopped",
 	}
 	switch s.Kind {
 	case "app":
 		var sp core.AppSpec
 		if json.Unmarshal([]byte(s.SpecJSON), &sp) == nil {
 			dto.HasHookToken = sp.HookHash != ""
+			if sp.RestartPolicy != "" {
+				dto.RestartPolicy = sp.RestartPolicy
+			}
+			dto.MemoryMB = sp.MemoryMB
+			dto.CPULimit = sp.CPULimit
+			dto.PIDsLimit = sp.PIDsLimit
 		}
 	case "database":
 		var dsp core.DBSpec
 		if json.Unmarshal([]byte(s.SpecJSON), &dsp) == nil {
 			dto.HasPassword = dsp.PasswordEnc != "" || dsp.PasswordPlain != ""
+			dto.DBVersion = dsp.Version
+			dto.VolumePath = dsp.VolumePath
+			dto.MemoryMB = dsp.MemoryMB
+			dto.CPULimit = dsp.CPULimit
 		}
 	}
 	return dto

@@ -128,13 +128,18 @@ func (s *Server) updateService(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Name        string `json:"name"`
-		Environment string `json:"environment"`
-		Engine      string `json:"engine"`
-		Port        *int   `json:"port"`
-		AutoPort    *bool  `json:"auto_port"`
-		Image       string `json:"image"`
-		SpecJSON    string `json:"spec_json"`
+		Name          string   `json:"name"`
+		Environment   string   `json:"environment"`
+		Engine        string   `json:"engine"`
+		Port          *int     `json:"port"`
+		AutoPort      *bool    `json:"auto_port"`
+		Image         string   `json:"image"`
+		RestartPolicy *string  `json:"restart_policy"`
+		MemoryMB      *int     `json:"memory_mb"`
+		CPULimit      *float64 `json:"cpu_limit"`
+		PIDsLimit     *int     `json:"pids_limit"`
+		DBVersion     *string  `json:"db_version"`
+		SpecJSON      string   `json:"spec_json"`
 	}
 	if err := readJSON(w, r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json")
@@ -160,6 +165,58 @@ func (s *Server) updateService(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.SpecJSON != "" {
 		sv.SpecJSON = req.SpecJSON
+	}
+	if req.RestartPolicy != nil || req.MemoryMB != nil || req.CPULimit != nil || req.PIDsLimit != nil || req.DBVersion != nil {
+		switch sv.Kind {
+		case "app":
+			var sp core.AppSpec
+			_ = json.Unmarshal([]byte(sv.SpecJSON), &sp)
+			if req.RestartPolicy != nil {
+				switch strings.TrimSpace(*req.RestartPolicy) {
+				case "unless-stopped", "always", "on-failure", "no":
+					sp.RestartPolicy = strings.TrimSpace(*req.RestartPolicy)
+				default:
+					writeErr(w, http.StatusBadRequest, "restart_policy must be unless-stopped, always, on-failure, or no")
+					return
+				}
+			}
+			if req.MemoryMB != nil && *req.MemoryMB >= 0 {
+				sp.MemoryMB = *req.MemoryMB
+			}
+			if req.CPULimit != nil && *req.CPULimit >= 0 {
+				sp.CPULimit = *req.CPULimit
+			}
+			if req.PIDsLimit != nil && *req.PIDsLimit >= 0 {
+				sp.PIDsLimit = *req.PIDsLimit
+			}
+			if b, err := json.Marshal(sp); err == nil {
+				sv.SpecJSON = string(b)
+			}
+		case "database":
+			var dsp core.DBSpec
+			_ = json.Unmarshal([]byte(sv.SpecJSON), &dsp)
+			if req.MemoryMB != nil && *req.MemoryMB >= 0 {
+				dsp.MemoryMB = *req.MemoryMB
+			}
+			if req.CPULimit != nil && *req.CPULimit >= 0 {
+				dsp.CPULimit = *req.CPULimit
+			}
+			if req.DBVersion != nil {
+				ver, err := docker.ValidateDBVersion(sv.Engine, *req.DBVersion)
+				if err != nil {
+					writeErr(w, http.StatusBadRequest, err.Error())
+					return
+				}
+				dsp.Version = ver
+				dsp.VolumePath = docker.DBVolumePath(sv.Engine, ver)
+				if def, ok := docker.LookupDB(sv.Engine); ok {
+					sv.Image = def.Image + ":" + ver
+				}
+			}
+			if b, err := json.Marshal(dsp); err == nil {
+				sv.SpecJSON = string(b)
+			}
+		}
 	}
 	if err := s.d.DB.UpdateService(r.Context(), sv); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -267,9 +324,70 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) {
 	if sv.SpecJSON == "" {
 		sv.SpecJSON = "{}"
 	}
+	if sv.Kind == "database" {
+		def, ok := docker.LookupDB(sv.Engine)
+		if !ok {
+			writeErr(w, http.StatusBadRequest, "unsupported database engine")
+			return
+		}
+		var dsp core.DBSpec
+		if err := json.Unmarshal([]byte(sv.SpecJSON), &dsp); err != nil {
+			writeErr(w, http.StatusBadRequest, "invalid database spec_json")
+			return
+		}
+		if strings.TrimSpace(sv.Name) == "" {
+			sv.Name = sv.Engine + "-" + id[:6]
+		}
+		ver, err := docker.ValidateDBVersion(sv.Engine, dsp.Version)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		dsp.Version = ver
+		dsp.VolumePath = docker.DBVolumePath(sv.Engine, ver)
+		if strings.TrimSpace(dsp.Username) == "" {
+			switch sv.Engine {
+			case "postgres", "pgvector":
+				dsp.Username = "postgres"
+			case "mysql", "mariadb":
+				dsp.Username = "root"
+			case "mongo":
+				dsp.Username = "admin"
+			case "clickhouse":
+				dsp.Username = "default"
+			}
+		}
+		if strings.TrimSpace(dsp.DBName) == "" && (sv.Engine == "postgres" || sv.Engine == "pgvector" || sv.Engine == "mysql" || sv.Engine == "mariadb" || sv.Engine == "mongo" || sv.Engine == "clickhouse") {
+			dsp.DBName = sv.Engine + "_" + id[:6]
+		}
+		if dsp.PasswordPlain == "" && dsp.PasswordEnc == "" {
+			if gen, err := crypto.NewToken(); err == nil && len(gen) >= 24 {
+				dsp.PasswordPlain = gen[:24]
+			}
+		}
+		if dsp.PasswordPlain != "" && s.d.Cipher != nil {
+			if enc, err := s.d.Cipher.Encrypt(dsp.PasswordPlain, crypto.AAD("services", "spec_json", sv.ID)); err == nil {
+				dsp.PasswordEnc = enc
+				dsp.PasswordPlain = ""
+				dsp.Encrypted = true
+			}
+		}
+		if b, err := json.Marshal(dsp); err == nil {
+			sv.SpecJSON = string(b)
+		}
+		if sv.Port <= 0 {
+			sv.Port = def.DefaultPort
+		}
+		sv.Image = def.Image + ":" + ver
+	}
 	if err := s.d.DB.CreateService(r.Context(), &sv); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	if sv.Kind == "database" && s.d.Docker != nil && s.d.Queue != nil {
+		if j, dErr := s.launchDeploy(r.Context(), &sv, "", false); dErr == nil && j != nil {
+			sv.State = "deploying"
+		}
 	}
 	if proj.OrgID != "" && s.bus != nil {
 		s.bus.Publish(BusEvent{OrgID: proj.OrgID, Type: "service.state", Resource: "services", ResourceID: sv.ID, Status: sv.State, Message: "service created: " + sv.Name})
@@ -319,6 +437,56 @@ func (s *Server) getService(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, toServiceDTO(*sv))
 }
 
+func (s *Server) updateServiceAccess(w http.ResponseWriter, r *http.Request) {
+	sv, ok := s.requireServiceAccess(w, r, r.PathValue("id"), "admin")
+	if !ok {
+		return
+	}
+	if sv.Kind != "database" {
+		writeErr(w, http.StatusBadRequest, "external TCP access settings apply only to databases")
+		return
+	}
+	var req struct {
+		ExposeExternal bool `json:"expose_external"`
+		ExternalPort   int  `json:"external_port"`
+		TLSEnabled     bool `json:"tls_enabled"`
+	}
+	if err := readJSON(w, r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if req.ExposeExternal && (req.ExternalPort < 1024 || req.ExternalPort > 65535) {
+		writeErr(w, http.StatusBadRequest, "external_port must be between 1024 and 65535 when exposed")
+		return
+	}
+	var dsp core.DBSpec
+	_ = json.Unmarshal([]byte(sv.SpecJSON), &dsp)
+	dsp.ExposeExternal = req.ExposeExternal
+	if req.ExposeExternal {
+		dsp.ExternalPort = req.ExternalPort
+		dsp.TLSEnabled = req.TLSEnabled
+	} else {
+		dsp.ExternalPort = 0
+		dsp.TLSEnabled = false
+	}
+	raw, err := json.Marshal(dsp)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	sv.SpecJSON = string(raw)
+	if err := s.d.DB.UpdateService(r.Context(), sv); err != nil {
+		safeErr(w, http.StatusInternalServerError, "failed to update access settings", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"service_id":      sv.ID,
+		"expose_external": dsp.ExposeExternal,
+		"external_port":   dsp.ExternalPort,
+		"tls_enabled":     dsp.TLSEnabled,
+	})
+}
+
 func (s *Server) deleteService(w http.ResponseWriter, r *http.Request) {
 	sv, ok := s.requireServiceAccess(w, r, r.PathValue("id"), "admin")
 	if !ok {
@@ -356,7 +524,20 @@ func (s *Server) serviceAction(action string) http.HandlerFunc {
 		if s.forwardIfRemote(w, r, sv) {
 			return
 		}
-		if s.d.Docker == nil || sv.ContainerID == "" {
+		if s.d.Docker == nil {
+			writeErr(w, http.StatusServiceUnavailable, "docker runtime unavailable")
+			return
+		}
+		if sv.ContainerID == "" {
+			if action == "start" && s.d.Queue != nil && (sv.Kind == "database" || sv.Engine == "image") {
+				if _, dErr := s.launchDeploy(r.Context(), sv, "", false); dErr != nil {
+					writeErr(w, http.StatusInternalServerError, dErr.Error())
+					return
+				}
+				sv.State = "deploying"
+				writeJSON(w, http.StatusAccepted, toServiceDTO(*sv))
+				return
+			}
 			writeErr(w, http.StatusBadRequest, "service has no active container")
 			return
 		}
@@ -498,10 +679,53 @@ func (s *Server) launchDeployOpt(ctx context.Context, sv *core.Service, opt depl
 			return 1, err
 		}
 
-		// Handle external DB TLS cert generation if enabled.
+		// Handle dedicated database image, volume, init env, and healthcheck.
+		var dbDef docker.DBEngine
+		var dbInitEnv []string
+		var dbVolBind string
+		var dbHealth []string
 		if sv.Kind == "database" {
 			var dsp core.DBSpec
 			_ = json.Unmarshal([]byte(sv.SpecJSON), &dsp)
+			if def, ok := docker.LookupDB(sv.Engine); ok {
+				dbDef = def
+				dbHealth = def.Healthcheck
+				ver, vErr := docker.ValidateDBVersion(sv.Engine, dsp.Version)
+				if vErr != nil {
+					emit("stderr", vErr.Error())
+					return 1, vErr
+				}
+				if reuseImage == "" {
+					reuseImage = def.Image + ":" + ver
+					opt.PullOverride = true
+				}
+				volPath := docker.DBVolumePath(sv.Engine, ver)
+				if s.d.Config != nil && volPath != "" {
+					hostVol := filepath.Join(s.d.Config.VolumesDir(), proj.ID, sv.ID)
+					if mkErr := os.MkdirAll(hostVol, 0o700); mkErr != nil {
+						emit("stderr", "volume dir failed: "+mkErr.Error())
+						return 1, mkErr
+					}
+					dbVolBind = hostVol + ":" + volPath
+				}
+				pw := dsp.PasswordPlain
+				if dsp.Encrypted && dsp.PasswordEnc != "" && s.d.Cipher != nil {
+					pw, _ = s.d.Cipher.Decrypt(dsp.PasswordEnc, crypto.AAD("services", "spec_json", sv.ID))
+				}
+				dbInitEnv = docker.DBInitEnv(sv.Engine, dsp.Username, dsp.DBName, pw)
+				if sp.MemoryMB <= 0 && dsp.MemoryMB > 0 {
+					sp.MemoryMB = dsp.MemoryMB
+				}
+				if sp.CPULimit <= 0 && dsp.CPULimit > 0 {
+					sp.CPULimit = dsp.CPULimit
+				}
+				if sp.ShmSizeMB <= 0 && dsp.ShmSizeMB > 0 {
+					sp.ShmSizeMB = dsp.ShmSizeMB
+				}
+				if sv.Port <= 0 {
+					sv.Port = def.DefaultPort
+				}
+			}
 			if dsp.ExposeExternal && dsp.TLSEnabled && s.d.Config != nil {
 				tlsDir := filepath.Join(s.d.Config.VolumesDir(), proj.ID, sv.ID, "tls")
 				if _, _, err := docker.EnsureDBTLS(tlsDir, sv.Name); err != nil {
@@ -510,6 +734,7 @@ func (s *Server) launchDeployOpt(ctx context.Context, sv *core.Service, opt depl
 				}
 				emit("stdout", "generated/verified database TLS certificates")
 			}
+			_ = dbDef
 		}
 
 		img := reuseImage
@@ -613,7 +838,8 @@ func (s *Server) launchDeployOpt(ctx context.Context, sv *core.Service, opt depl
 		if _, ok := envMap["HOST"]; !ok {
 			envMap["HOST"] = "0.0.0.0"
 		}
-		envList := make([]string, 0, len(envMap))
+		envList := make([]string, 0, len(envMap)+len(dbInitEnv))
+		envList = append(envList, dbInitEnv...)
 		for k, v := range envMap {
 			envList = append(envList, k+"="+v)
 		}
@@ -627,6 +853,9 @@ func (s *Server) launchDeployOpt(ctx context.Context, sv *core.Service, opt depl
 			if err != nil {
 				return 1, err
 			}
+		}
+		if dbVolBind != "" {
+			binds = append(binds, dbVolBind)
 		}
 		labels := map[string]string{"lightr.project_id": proj.ID, "lightr.service_id": sv.ID}
 		for k, v := range sp.Labels {
@@ -643,6 +872,10 @@ func (s *Server) launchDeployOpt(ctx context.Context, sv *core.Service, opt depl
 		oldReps := core.ParseReplicas(sv.ReplicasJSON)
 		oldCID := sv.ContainerID
 
+		rp := strings.TrimSpace(sp.RestartPolicy)
+		if rp == "" {
+			rp = "unless-stopped"
+		}
 		newReps := make([]core.Replica, 0, replicas)
 		for i := range replicas {
 			sfx, _ := crypto.NewID()
@@ -652,7 +885,7 @@ func (s *Server) launchDeployOpt(ctx context.Context, sv *core.Service, opt depl
 				Network: proj.Network, ExtraNetworks: sp.ExtraNetworks, Alias: "",
 				Env: envList, Cmd: customCmd, Binds: binds, InternalPort: sv.Port,
 				MemoryMB: sp.MemoryMB, CPULimit: sp.CPULimit, PIDsLimit: sp.PIDsLimit, ShmSizeMB: sp.ShmSizeMB,
-				RestartPolicy: sp.RestartPolicy, Labels: labels,
+				RestartPolicy: rp, Healthcheck: dbHealth, Labels: labels,
 			})
 			if err != nil {
 				for _, r := range newReps {
@@ -835,7 +1068,7 @@ func (s *Server) serviceExec(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "no active container")
 		return
 	}
-	_ = s.d.Docker.ExecWS(r.Context(), sv.ContainerID, nil, w, r)
+	_ = s.d.Docker.ExecWSOrigin(r.Context(), sv.ContainerID, nil, nil, s.uiOrigin(r.Context()), w, r)
 }
 
 func (s *Server) serviceConsole(w http.ResponseWriter, r *http.Request) {
@@ -870,7 +1103,7 @@ func (s *Server) serviceConsole(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	_ = s.d.Docker.ExecWSEnv(r.Context(), sv.ContainerID, cmd, env, w, r)
+	_ = s.d.Docker.ExecWSOrigin(r.Context(), sv.ContainerID, cmd, env, s.uiOrigin(r.Context()), w, r)
 }
 
 func (s *Server) serviceStats(w http.ResponseWriter, r *http.Request) {
@@ -891,6 +1124,240 @@ func (s *Server) serviceStats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, json.RawMessage(raw))
+}
+
+func (s *Server) serviceMetrics(w http.ResponseWriter, r *http.Request) {
+	sv, ok := s.requireServiceAccess(w, r, r.PathValue("id"), "viewer")
+	if !ok {
+		return
+	}
+	rng := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("range")))
+	dur := time.Hour
+	switch rng {
+	case "15m":
+		dur = 15 * time.Minute
+	case "1h", "":
+		rng = "1h"
+		dur = time.Hour
+	case "6h":
+		dur = 6 * time.Hour
+	case "24h":
+		dur = 24 * time.Hour
+	default:
+		rng = "1h"
+		dur = time.Hour
+	}
+	since := time.Now().UTC().Add(-dur).Format("2006-01-02T15:04:05.000Z")
+	list, err := s.d.DB.ListMetrics(r.Context(), sv.ID, since)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	type point struct {
+		TS          string  `json:"ts"`
+		CPUPct      float64 `json:"cpu_pct"`
+		MemUsed     int64   `json:"mem_used"`
+		MemLimit    int64   `json:"mem_limit"`
+		NetRx       int64   `json:"net_rx"`
+		NetTx       int64   `json:"net_tx"`
+		NetRxRate   float64 `json:"net_rx_rate"`
+		NetTxRate   float64 `json:"net_tx_rate"`
+		BlockRead   int64   `json:"block_read"`
+		BlockWrite  int64   `json:"block_write"`
+		PIDs        int64   `json:"pids"`
+		Healthy     bool    `json:"healthy"`
+	}
+	points := make([]point, 0, len(list))
+	for _, m := range list {
+		points = append(points, point{
+			TS:         m.RecordedAt,
+			CPUPct:     m.CPU,
+			MemUsed:    m.MemUsed,
+			MemLimit:   m.MemLimit,
+			NetRx:      m.NetRx,
+			NetTx:      m.NetTx,
+			NetRxRate:  m.NetRxRate,
+			NetTxRate:  m.NetTxRate,
+			BlockRead:  m.BlkRead,
+			BlockWrite: m.BlkWrite,
+			PIDs:       m.PIDs,
+			Healthy:    m.Healthy,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"service_id": sv.ID,
+		"range":      rng,
+		"points":     points,
+	})
+}
+
+const maxQueryBytes = 32 * 1024
+
+// ParseTSVQueryResult splits tab-delimited database CLI output into columns and bounded rows.
+func ParseTSVQueryResult(engine, raw string, maxRows int) (columns []string, rows [][]string, truncated bool) {
+	if maxRows <= 0 || maxRows > 500 {
+		maxRows = 200
+	}
+	cleaned := strings.ReplaceAll(raw, "\r\n", "\n")
+	lines := strings.Split(strings.TrimRight(cleaned, "\n"), "\n")
+	if len(lines) == 0 || (len(lines) == 1 && strings.TrimSpace(lines[0]) == "") {
+		return []string{}, [][]string{}, false
+	}
+	eng := strings.ToLower(strings.TrimSpace(engine))
+	if (eng == "postgres" || eng == "pgvector") && len(lines) >= 2 {
+		last := strings.TrimSpace(lines[len(lines)-1])
+		if strings.HasPrefix(last, "(") && (strings.HasSuffix(last, " row)") || strings.HasSuffix(last, " rows)")) {
+			lines = lines[:len(lines)-1]
+		}
+	}
+	if len(lines) == 0 || (len(lines) == 1 && strings.TrimSpace(lines[0]) == "") {
+		return []string{}, [][]string{}, false
+	}
+	columns = strings.Split(lines[0], "\t")
+	dataLines := lines[1:]
+	if len(dataLines) > maxRows {
+		dataLines = dataLines[:maxRows]
+		truncated = true
+	}
+	rows = make([][]string, 0, len(dataLines))
+	for _, ln := range dataLines {
+		if ln == "" && len(columns) == 0 {
+			continue
+		}
+		cells := strings.Split(ln, "\t")
+		for len(cells) < len(columns) {
+			cells = append(cells, "")
+		}
+		if len(cells) > len(columns) {
+			cells = cells[:len(columns)]
+		}
+		rows = append(rows, cells)
+	}
+	return columns, rows, truncated
+}
+
+func (s *Server) serviceQuery(w http.ResponseWriter, r *http.Request) {
+	sv, ok := s.requireServiceAccess(w, r, r.PathValue("id"), "admin")
+	if !ok {
+		return
+	}
+	if s.forwardIfRemote(w, r, sv) {
+		return
+	}
+	if sv.Kind != "database" {
+		writeErr(w, http.StatusBadRequest, "query console is only available for database services")
+		return
+	}
+	if s.d.Docker == nil || sv.ContainerID == "" {
+		writeErr(w, http.StatusBadRequest, "database has no active container")
+		return
+	}
+	var req struct {
+		Query string `json:"query"`
+		Limit int    `json:"limit"`
+	}
+	if err := readJSON(w, r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	q := strings.TrimSpace(req.Query)
+	if q == "" {
+		writeErr(w, http.StatusBadRequest, "query is required")
+		return
+	}
+	if len(q) > maxQueryBytes {
+		writeErr(w, http.StatusBadRequest, "query exceeds 32 KiB limit")
+		return
+	}
+	var dsp core.DBSpec
+	_ = json.Unmarshal([]byte(sv.SpecJSON), &dsp)
+	pw := dsp.PasswordPlain
+	if dsp.Encrypted && dsp.PasswordEnc != "" && s.d.Cipher != nil {
+		var err error
+		pw, err = s.d.Cipher.Decrypt(dsp.PasswordEnc, crypto.AAD("services", "spec_json", sv.ID))
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "decrypt credentials failed")
+			return
+		}
+	}
+	cmd, env, format, err := docker.DBQueryCmd(sv.Engine, dsp.Username, dsp.DBName, pw, q)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	limit := req.Limit
+	if limit <= 0 || limit > 500 {
+		limit = 200
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	start := time.Now()
+	stdout, stderr, exitCode, bufTrunc, execErr := s.d.Docker.ExecOutput(ctx, sv.ContainerID, cmd, env, 1<<20)
+	durMs := time.Since(start).Milliseconds()
+
+	if proj, pErr := s.d.DB.GetProject(r.Context(), sv.ProjectID); pErr == nil && proj != nil {
+		s.writeRevealAudit(r.Context(), r, proj.OrgID, "service.query", sv.ID)
+	}
+
+	if execErr != nil {
+		errText := strings.TrimSpace(stderr)
+		if errText == "" {
+			errText = execErr.Error()
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"columns":     []string{},
+			"rows":        [][]string{},
+			"row_count":   0,
+			"truncated":   false,
+			"duration_ms": durMs,
+			"error":       errText,
+		})
+		return
+	}
+	if exitCode != 0 {
+		errText := strings.TrimSpace(stderr)
+		if errText == "" {
+			errText = strings.TrimSpace(stdout)
+		}
+		if errText == "" {
+			errText = fmt.Sprintf("query exited with code %d", exitCode)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"columns":     []string{},
+			"rows":        [][]string{},
+			"row_count":   0,
+			"truncated":   false,
+			"duration_ms": durMs,
+			"error":       errText,
+		})
+		return
+	}
+	if format == "tsv" {
+		cols, rows, rowTrunc := ParseTSVQueryResult(sv.Engine, stdout, limit)
+		resp := map[string]any{
+			"columns":     cols,
+			"rows":        rows,
+			"row_count":   len(rows),
+			"truncated":   bufTrunc || rowTrunc,
+			"duration_ms": durMs,
+		}
+		if len(cols) == 0 && strings.TrimSpace(stdout) != "" {
+			resp["raw_output"] = strings.TrimSpace(stdout)
+		} else if len(rows) == 0 && len(cols) == 1 && (strings.HasPrefix(cols[0], "INSERT ") || strings.HasPrefix(cols[0], "UPDATE ") || strings.HasPrefix(cols[0], "DELETE ") || strings.HasPrefix(cols[0], "CREATE ") || strings.HasPrefix(cols[0], "DROP ") || strings.HasPrefix(cols[0], "ALTER ")) {
+			resp["columns"] = []string{}
+			resp["raw_output"] = cols[0]
+		}
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"columns":     []string{},
+		"rows":        [][]string{},
+		"row_count":   0,
+		"truncated":   bufTrunc,
+		"duration_ms": durMs,
+		"raw_output":  strings.TrimRight(stdout, "\n"),
+	})
 }
 
 func (s *Server) backupService(w http.ResponseWriter, r *http.Request) {

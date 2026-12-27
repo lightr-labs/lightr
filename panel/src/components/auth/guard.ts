@@ -21,7 +21,7 @@ export function resolveEntryRoute(snapshot: SessionSnapshot): TargetRoute {
 }
 
 /**
- * Resolves a legacy top-level route to its canonical /org/<slug>/... URL when available.
+ * Resolves a legacy top-level route to its canonical /<slug>/... URL when available.
  */
 export function resolveOrgPath(snapshot: SessionSnapshot, path: string): string {
   const entry = resolveEntryRoute(snapshot);

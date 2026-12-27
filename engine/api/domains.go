@@ -7,6 +7,8 @@ import (
 
 	"engine/core"
 	"engine/crypto"
+	"engine/dns"
+	"engine/email"
 	"engine/system"
 )
 
@@ -53,7 +55,20 @@ func (s *Server) listDomains(w http.ResponseWriter, r *http.Request) {
 		}
 	})
 	win, meta := SlicePage(list, pp)
-	writeJSON(w, http.StatusOK, map[string]any{"domains": win, "pagination": meta})
+	var v4, v6, host string
+	if s.d.DNS != nil {
+		v4, v6 = s.d.DNS.PublicIPs(r.Context())
+	}
+	if s.d.Config != nil {
+		host = s.d.Config.Hostname
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"domains":         win,
+		"pagination":      meta,
+		"server_ipv4":     v4,
+		"server_ipv6":     v6,
+		"server_hostname": host,
+	})
 }
 
 func (s *Server) getDomain(w http.ResponseWriter, r *http.Request) {
@@ -120,6 +135,7 @@ func (s *Server) verifyDomain(w http.ResponseWriter, r *http.Request) {
 		delResp(w, err)
 		return
 	}
+	res = s.enrichDNSResult(res)
 	if orgID := s.orgIDForService(r.Context(), dom.ServiceID); orgID != "" && s.bus != nil {
 		s.bus.Publish(BusEvent{
 			OrgID: orgID, Type: "domain.dns", Resource: "domains", ResourceID: dom.ID,
@@ -127,18 +143,59 @@ func (s *Server) verifyDomain(w http.ResponseWriter, r *http.Request) {
 			Meta: map[string]any{"service_id": dom.ServiceID, "hostname": dom.Hostname, "ssl_status": res.SSLStatus},
 		})
 	}
+	orgID := s.orgIDForService(r.Context(), dom.ServiceID)
+	if res.Status == "mismatch" || res.Status == "nxdomain" || res.Status == "caa_blocked" {
+		s.queueAlertEmails(r.Context(), orgID, email.EventDNSMismatch, "DNS check failed: "+dom.Hostname, email.TemplateData{
+			Title:   "DNS verification issue for " + dom.Hostname,
+			Summary: "The domain did not pass DNS or CAA verification.",
+			Details: []email.DetailRow{
+				{Label: "Domain", Value: dom.Hostname},
+				{Label: "DNS status", Value: res.Status},
+				{Label: "Error", Value: res.Error},
+			},
+			ActionLabel: "Open domains",
+			ActionURL:   s.uiOrigin(r.Context()),
+		}, s.recipientEmailsForOrg(r.Context(), orgID, "admin"))
+	} else if res.SSLStatus == "error" {
+		s.queueAlertEmails(r.Context(), orgID, email.EventTLSFailed, "TLS failure: "+dom.Hostname, email.TemplateData{
+			Title:   "TLS certificate error for " + dom.Hostname,
+			Summary: "Certificate issuance or renewal reported an error.",
+			Details: []email.DetailRow{
+				{Label: "Domain", Value: dom.Hostname},
+				{Label: "TLS status", Value: res.SSLStatus},
+			},
+			ActionLabel: "Open domains",
+			ActionURL:   s.uiOrigin(r.Context()),
+		}, s.recipientEmailsForOrg(r.Context(), orgID, "admin"))
+	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) enrichDNSResult(res dns.Result) dns.Result {
+	if s.d.Config != nil && s.d.Config.Hostname != "" {
+		res.TargetHostname = s.d.Config.Hostname
+	}
+	res.RequiredRecords = dns.BuildRequiredRecords(res.Hostname, res.ExpectedIPv4, res.ExpectedIPv6, res.TargetHostname, res.Wildcard)
+	res.Checks = dns.BuildChecks(res)
+	return res
 }
 
 func (s *Server) dnsCheck(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Hostname string `json:"hostname"`
 	}
-	if err := readJSON(w, r, &req); err != nil || req.Hostname == "" {
+	if err := readJSON(w, r, &req); err != nil || strings.TrimSpace(req.Hostname) == "" {
 		writeErr(w, http.StatusBadRequest, "hostname is required")
 		return
 	}
-	writeJSON(w, http.StatusOK, s.d.DNS.Check(r.Context(), req.Hostname))
+	raw := strings.TrimSpace(strings.ToLower(req.Hostname))
+	var res dns.Result
+	if strings.HasPrefix(raw, "*.") {
+		res = s.d.DNS.CheckWildcard(r.Context(), raw)
+	} else {
+		res = s.d.DNS.Check(r.Context(), raw)
+	}
+	writeJSON(w, http.StatusOK, s.enrichDNSResult(res))
 }
 
 func (s *Server) domainLogs(w http.ResponseWriter, r *http.Request) {

@@ -2,17 +2,23 @@
 
 import {
   Add01Icon,
+  ArrowDown01Icon,
+  ArrowRight01Icon,
   Delete02Icon,
   Globe02Icon,
   LockPasswordIcon,
-  RefreshIcon,
   Search01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { toast } from "sonner";
 
+import {
+  DnsInlineCheck,
+  isDomainFullyReady,
+  isValidDomainInput,
+} from "@/components/domains/check";
 import { PreviewPanel } from "@/components/domains/preview";
 import { RulesPanel } from "@/components/domains/rules";
 import { TlsDialog } from "@/components/domains/tls";
@@ -54,10 +60,8 @@ import type { components } from "@/lib/api/schema";
 import {
   useCreateDomain,
   useDeleteDomain,
-  useDNSCheck,
-  useDomains,
+  useDomainsWithTarget,
   useServices,
-  useVerifyDomain,
 } from "@/lib/api/workloads";
 
 type Domain = components["schemas"]["DomainDTO"];
@@ -67,49 +71,50 @@ export function DomainsView({ initialTab = "domains" }: { initialTab?: "domains"
   const { href } = useOrgContext();
   const { data: services = [] } = useServices();
   const [filterSvc, setFilterSvc] = useState("all");
-  const { data: domains = [], isLoading, error: domainsError } = useDomains(
+  const { data: domainMeta, isLoading, error: domainsError } = useDomainsWithTarget(
     filterSvc === "all" ? undefined : filterSvc,
   );
+  const domains = domainMeta?.domains ?? [];
+  const serverIpv4 = domainMeta?.serverIpv4;
+  const serverIpv6 = domainMeta?.serverIpv6;
+  const serverHostname = domainMeta?.serverHostname;
 
   const create = useCreateDomain();
   const del = useDeleteDomain();
-  const verify = useVerifyDomain();
-  const dnsCheck = useDNSCheck();
 
   const [addOpen, setAddOpen] = useState(false);
   const [probeOpen, setProbeOpen] = useState(false);
   const [probeHost, setProbeHost] = useState("");
-  const [probeStatus, setProbeStatus] = useState<string | null>(null);
+  const [expandedRows, setExpandedRows] = useState<Record<string, boolean>>({});
   const [newSvc, setNewSvc] = useState("");
   const [newHost, setNewHost] = useState("");
   const [newPort, setNewPort] = useState("");
   const [tlsTarget, setTlsTarget] = useState<Domain | null>(null);
   const [delTarget, setDelTarget] = useState<Domain | null>(null);
 
+  const toggleRow = (d: Domain) => {
+    const currentlyOpen =
+      d.id in expandedRows
+        ? Boolean(expandedRows[d.id])
+        : !isDomainFullyReady(d.dns_status, d.ssl_status);
+    setExpandedRows((prev) => ({ ...prev, [d.id]: !currentlyOpen }));
+  };
+
   const onCreate = async () => {
     const svcId = newSvc || services[0]?.id || "";
     if (!svcId || !newHost.trim()) return;
     try {
-      await create.mutateAsync({
+      const created = await create.mutateAsync({
         service_id: svcId,
         hostname: newHost.trim(),
         port: newPort ? Number.parseInt(newPort, 10) || undefined : undefined,
         https: true,
       });
+      setExpandedRows((prev) => ({ ...prev, [created.id]: true }));
       setNewHost("");
       setNewPort("");
       setAddOpen(false);
-      toast.success("Domain added.");
-    } catch (err) {
-      toast.error(errorMessage(err));
-    }
-  };
-
-  const onProbe = async () => {
-    if (!probeHost.trim()) return;
-    try {
-      const res = await dnsCheck.mutateAsync(probeHost.trim());
-      setProbeStatus(`${res.status} · ssl:${res.ssl_status}`);
+      toast.success("Domain added. Running DNS check.");
     } catch (err) {
       toast.error(errorMessage(err));
     }
@@ -129,16 +134,24 @@ export function DomainsView({ initialTab = "domains" }: { initialTab?: "domains"
   return (
     <FadeIn className="flex flex-col gap-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-lg font-semibold tracking-tight">Domains &amp; TLS</h1>
+        <h1 className="text-lg font-semibold tracking-tight">Domains</h1>
         <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm" onClick={() => setProbeOpen(true)}>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="text-muted-foreground hover:text-foreground"
+            title="Ad-hoc lookup for any external domain"
+            onClick={() => setProbeOpen(true)}
+          >
             <HugeiconsIcon icon={Search01Icon} data-icon="inline-start" className="size-3.5" strokeWidth={1.75} />
-            DNS check
+            Lookup
           </Button>
-          <Button size="sm" onClick={() => setAddOpen(true)} disabled={services.length === 0}>
-            <HugeiconsIcon icon={Add01Icon} data-icon="inline-start" className="size-4" strokeWidth={1.75} />
-            Add
-          </Button>
+          {initialTab === "domains" && (
+            <Button size="sm" onClick={() => setAddOpen(true)} disabled={services.length === 0}>
+              <HugeiconsIcon icon={Add01Icon} data-icon="inline-start" className="size-4" strokeWidth={1.75} />
+              Add domain
+            </Button>
+          )}
         </div>
       </div>
 
@@ -207,63 +220,91 @@ export function DomainsView({ initialTab = "domains" }: { initialTab?: "domains"
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {domains.map((d) => (
-                    <TableRow key={d.id}>
-                      <TableCell className="py-2.5 font-mono text-xs">{d.hostname}</TableCell>
-                      <TableCell className="py-2.5 font-mono text-xs text-muted-foreground">
-                        {d.port || "auto"}
-                      </TableCell>
-                      <TableCell className="py-2.5">
-                        <StateBadge state={d.dns_status || "pending"} />
-                      </TableCell>
-                      <TableCell className="py-2.5">
-                        <StateBadge state={d.ssl_status || "pending"} />
-                      </TableCell>
-                      <TableCell className="py-2.5 font-mono text-xs text-muted-foreground">
-                        {d.ssl_expiry ? d.ssl_expiry.slice(0, 10) : "—"}
-                      </TableCell>
-                      <TableCell className="py-2.5 font-mono text-xs text-muted-foreground">
-                        {d.tls_mode || "auto"}
-                      </TableCell>
-                      <TableCell className="py-2.5 text-right">
-                        <div className="inline-flex items-center gap-1">
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="size-7"
-                            aria-label="Verify DNS"
-                            disabled={verify.isPending}
-                            onClick={() => {
-                              void verify
-                                .mutateAsync(d.id)
-                                .then((res) => toast.success(`${res.hostname}: ${res.status}`))
-                                .catch((err) => toast.error(errorMessage(err)));
-                            }}
-                          >
-                            <HugeiconsIcon icon={RefreshIcon} className="size-3.5" strokeWidth={1.75} />
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="size-7"
-                            aria-label="TLS settings"
-                            onClick={() => setTlsTarget(d)}
-                          >
-                            <HugeiconsIcon icon={LockPasswordIcon} className="size-3.5" strokeWidth={1.75} />
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="size-7 text-destructive hover:text-destructive"
-                            aria-label="Delete domain"
-                            onClick={() => setDelTarget(d)}
-                          >
-                            <HugeiconsIcon icon={Delete02Icon} className="size-3.5" strokeWidth={1.75} />
-                          </Button>
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  ))}
+                  {domains.map((d) => {
+                    const needsAttention = !isDomainFullyReady(d.dns_status, d.ssl_status);
+                    const isExpanded =
+                      d.id in expandedRows ? Boolean(expandedRows[d.id]) : needsAttention;
+                    return (
+                      <Fragment key={d.id}>
+                        <TableRow className={isExpanded ? "border-b-0" : undefined}>
+                          <TableCell className="py-2.5">
+                            <button
+                              type="button"
+                              onClick={() => toggleRow(d)}
+                              className="flex min-w-0 items-center gap-2 text-left font-mono text-xs text-foreground hover:opacity-80"
+                              aria-expanded={isExpanded}
+                            >
+                              <HugeiconsIcon
+                                icon={isExpanded ? ArrowDown01Icon : ArrowRight01Icon}
+                                className="size-3.5 shrink-0 text-muted-foreground"
+                                strokeWidth={1.75}
+                              />
+                              <span className="truncate">{d.hostname}</span>
+                            </button>
+                          </TableCell>
+                          <TableCell className="py-2.5 font-mono text-xs text-muted-foreground">
+                            {d.port || "auto"}
+                          </TableCell>
+                          <TableCell className="py-2.5">
+                            <StateBadge
+                              state={d.dns_status || "pending"}
+                              label={(d.dns_status || "pending").replace(/_/g, " ")}
+                            />
+                          </TableCell>
+                          <TableCell className="py-2.5">
+                            <StateBadge state={d.ssl_status || "pending"} />
+                          </TableCell>
+                          <TableCell className="py-2.5 font-mono text-xs text-muted-foreground">
+                            {d.ssl_expiry ? d.ssl_expiry.slice(0, 10) : "—"}
+                          </TableCell>
+                          <TableCell className="py-2.5 font-mono text-xs text-muted-foreground">
+                            {d.tls_mode || "auto"}
+                          </TableCell>
+                          <TableCell className="py-2.5 text-right">
+                            <div className="inline-flex items-center gap-1">
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="size-7"
+                                aria-label="TLS settings"
+                                onClick={() => setTlsTarget(d)}
+                              >
+                                <HugeiconsIcon icon={LockPasswordIcon} className="size-3.5" strokeWidth={1.75} />
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="size-7 text-destructive hover:text-destructive"
+                                aria-label="Delete domain"
+                                onClick={() => setDelTarget(d)}
+                              >
+                                <HugeiconsIcon icon={Delete02Icon} className="size-3.5" strokeWidth={1.75} />
+                              </Button>
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                        {isExpanded && (
+                          <TableRow className="hover:bg-transparent">
+                            <TableCell colSpan={7} className="px-4 pt-0 pb-3.5">
+                              <DnsInlineCheck
+                                hostname={d.hostname}
+                                domainId={d.id}
+                                wildcard={d.hostname.startsWith("*.")}
+                                initialDnsStatus={d.dns_status}
+                                initialSslStatus={d.ssl_status}
+                                serverIpv4={serverIpv4}
+                                serverIpv6={serverIpv6}
+                                serverHostname={serverHostname}
+                                autoCheck={needsAttention}
+                                compact
+                                showRecords
+                              />
+                            </TableCell>
+                          </TableRow>
+                        )}
+                      </Fragment>
+                    );
+                  })}
                 </TableBody>
               </Table>
             </div>
@@ -271,16 +312,25 @@ export function DomainsView({ initialTab = "domains" }: { initialTab?: "domains"
         </TabsContent>
 
         <TabsContent value="rules" className="pt-4">
-          <RulesPanel domains={domains} />
+          <RulesPanel
+            domains={domains}
+            serverIpv4={serverIpv4}
+            serverIpv6={serverIpv6}
+            serverHostname={serverHostname}
+          />
         </TabsContent>
 
         <TabsContent value="preview" className="pt-4">
-          <PreviewPanel />
+          <PreviewPanel
+            serverIpv4={serverIpv4}
+            serverIpv6={serverIpv6}
+            serverHostname={serverHostname}
+          />
         </TabsContent>
       </Tabs>
 
       <Dialog open={addOpen} onOpenChange={setAddOpen}>
-        <DialogContent className="sm:max-w-sm">
+        <DialogContent className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle className="text-sm font-semibold">Add domain</DialogTitle>
           </DialogHeader>
@@ -302,31 +352,47 @@ export function DomainsView({ initialTab = "domains" }: { initialTab?: "domains"
                 </SelectContent>
               </Select>
             </div>
-            <div className="flex flex-col gap-1.5">
-              <Label className="text-xs">Hostname</Label>
-              <Input
-                placeholder="app.example.com"
-                value={newHost}
-                onChange={(e) => setNewHost(e.target.value)}
-                className="font-mono text-xs"
-              />
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1fr)_104px]">
+              <div className="flex flex-col gap-1.5">
+                <Label className="text-xs">Hostname</Label>
+                <Input
+                  placeholder="app.example.com"
+                  value={newHost}
+                  onChange={(e) => setNewHost(e.target.value)}
+                  className="font-mono text-xs"
+                />
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <Label className="text-xs">Port</Label>
+                <Input
+                  placeholder="auto"
+                  value={newPort}
+                  onChange={(e) => setNewPort(e.target.value)}
+                  className="font-mono text-xs"
+                />
+              </div>
             </div>
-            <div className="flex flex-col gap-1.5">
-              <Label className="text-xs">Port</Label>
-              <Input
-                placeholder="auto"
-                value={newPort}
-                onChange={(e) => setNewPort(e.target.value)}
-                className="font-mono text-xs"
+            {isValidDomainInput(newHost, newHost.trim().startsWith("*.")) && (
+              <DnsInlineCheck
+                hostname={newHost}
+                wildcard={newHost.trim().startsWith("*.")}
+                serverIpv4={serverIpv4}
+                serverIpv6={serverIpv6}
+                serverHostname={serverHostname}
+                autoCheck
+                debounceMs={550}
+                pollIntervalMs={0}
+                compact
+                showRecords
               />
-            </div>
+            )}
           </div>
           <DialogFooter>
             <Button variant="outline" size="sm" onClick={() => setAddOpen(false)}>
               Cancel
             </Button>
             <Button size="sm" disabled={!newHost.trim()} loading={create.isPending} onClick={() => void onCreate()}>
-              Add
+              Add domain
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -338,36 +404,38 @@ export function DomainsView({ initialTab = "domains" }: { initialTab?: "domains"
           setProbeOpen(next);
           if (!next) {
             setProbeHost("");
-            setProbeStatus(null);
           }
         }}
       >
-        <DialogContent className="sm:max-w-sm">
+        <DialogContent className="sm:max-w-lg">
           <DialogHeader>
-            <DialogTitle className="text-sm font-semibold">DNS / CAA check</DialogTitle>
+            <DialogTitle className="text-sm font-semibold">Ad-hoc DNS lookup</DialogTitle>
           </DialogHeader>
           <div className="flex flex-col gap-3">
             <Input
-              placeholder="app.example.com"
+              placeholder="app.example.com or *.preview.example.com"
               value={probeHost}
-              onChange={(e) => {
-                setProbeHost(e.target.value);
-                setProbeStatus(null);
-              }}
+              onChange={(e) => setProbeHost(e.target.value)}
               className="font-mono text-xs"
             />
-            {probeStatus && (
-              <div className="rounded-md border bg-muted/40 px-3 py-2 font-mono text-xs">
-                {probeStatus}
-              </div>
+            {isValidDomainInput(probeHost, probeHost.trim().startsWith("*.")) && (
+              <DnsInlineCheck
+                hostname={probeHost}
+                wildcard={probeHost.trim().startsWith("*.")}
+                serverIpv4={serverIpv4}
+                serverIpv6={serverIpv6}
+                serverHostname={serverHostname}
+                autoCheck
+                debounceMs={500}
+                pollIntervalMs={0}
+                compact
+                showRecords
+              />
             )}
           </div>
           <DialogFooter>
             <Button variant="outline" size="sm" onClick={() => setProbeOpen(false)}>
               Close
-            </Button>
-            <Button size="sm" disabled={!probeHost.trim()} loading={dnsCheck.isPending} onClick={() => void onProbe()}>
-              Check
             </Button>
           </DialogFooter>
         </DialogContent>

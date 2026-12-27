@@ -13,6 +13,7 @@ type User struct {
 	Email           string `json:"email"`
 	Username        string `json:"username"`
 	Name            string `json:"name"`
+	AvatarURL       string `json:"avatar_url,omitempty"`
 	PasswordHash    string `json:"-"`
 	Role            string `json:"role"` // owner | admin | member
 	TOTPEnc         string `json:"-"`
@@ -24,13 +25,13 @@ type User struct {
 	UpdatedAt       string `json:"updated_at"`
 }
 
-const userCols = `id, email, username, name, password_hash, role, totp_enc, totp_enabled, totp_last_step, password_enabled, disabled, created_at, updated_at`
+const userCols = `id, email, username, name, avatar_url, password_hash, role, totp_enc, totp_enabled, totp_last_step, password_enabled, disabled, created_at, updated_at`
 
 func scanUser(sc interface{ Scan(...any) error }) (*User, error) {
 	var u User
 	var totpEn, pwEn, dis int
 	if err := sc.Scan(
-		&u.ID, &u.Email, &u.Username, &u.Name, &u.PasswordHash, &u.Role,
+		&u.ID, &u.Email, &u.Username, &u.Name, &u.AvatarURL, &u.PasswordHash, &u.Role,
 		&u.TOTPEnc, &totpEn, &u.TOTPLastStep, &pwEn, &dis, &u.CreatedAt, &u.UpdatedAt,
 	); err != nil {
 		return nil, err
@@ -61,8 +62,8 @@ func (d *DB) CreateUser(ctx context.Context, u *User) error {
 		u.UpdatedAt = now
 	}
 	// Persist PasswordEnabled accurately (never hardcoded to 1).
-	_, err := d.sql.ExecContext(ctx, `INSERT INTO users (`+userCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		u.ID, u.Email, u.Username, u.Name, u.PasswordHash, u.Role,
+	_, err := d.sql.ExecContext(ctx, `INSERT INTO users (`+userCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		u.ID, u.Email, u.Username, u.Name, strings.TrimSpace(u.AvatarURL), u.PasswordHash, u.Role,
 		u.TOTPEnc, boolToInt(u.TOTPEnabled), u.TOTPLastStep, boolToInt(u.PasswordEnabled), boolToInt(u.Disabled),
 		u.CreatedAt, u.UpdatedAt,
 	)
@@ -119,10 +120,10 @@ func (d *DB) UpdateUser(ctx context.Context, u *User) error {
 	u.Email = strings.ToLower(strings.TrimSpace(u.Email))
 	u.Username = strings.ToLower(strings.TrimSpace(u.Username))
 	res, err := d.sql.ExecContext(ctx, `
-		UPDATE users SET email = ?, username = ?, name = ?, password_hash = ?, role = ?,
+		UPDATE users SET email = ?, username = ?, name = ?, avatar_url = ?, password_hash = ?, role = ?,
 		       totp_enc = ?, totp_enabled = ?, totp_last_step = ?, password_enabled = ?, disabled = ?, updated_at = ?
 		WHERE id = ?`,
-		u.Email, u.Username, u.Name, u.PasswordHash, u.Role,
+		u.Email, u.Username, u.Name, strings.TrimSpace(u.AvatarURL), u.PasswordHash, u.Role,
 		u.TOTPEnc, boolToInt(u.TOTPEnabled), u.TOTPLastStep, boolToInt(u.PasswordEnabled), boolToInt(u.Disabled),
 		u.UpdatedAt, u.ID,
 	)

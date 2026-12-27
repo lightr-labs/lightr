@@ -22,26 +22,44 @@ type ConnState = "idle" | "connecting" | "connected" | "closed" | "error";
 export function TerminalPanel({
   mode,
   initialServiceId,
+  nodeId,
+  hidePicker = false,
+  autoConnect = false,
 }: {
-  mode: "exec" | "console";
+  mode: "exec" | "console" | "node";
   initialServiceId?: string;
+  nodeId?: string;
+  hidePicker?: boolean;
+  autoConnect?: boolean;
 }) {
-  const { data: services = [] } = useServices(mode === "console" ? "database" : undefined);
+  const { data: services = [] } = useServices(
+    mode === "console" ? "database" : undefined,
+  );
   const [selectedId, setSelectedId] = useState(initialServiceId ?? "");
+  const [prevPropId, setPrevPropId] = useState(initialServiceId ?? "");
   const [connState, setConnState] = useState<ConnState>("idle");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [sessionKey, setSessionKey] = useState(0);
-  const [connected, setConnected] = useState(false);
+  const [connected, setConnected] = useState(autoConnect);
+
+  if ((initialServiceId ?? "") !== prevPropId) {
+    setPrevPropId(initialServiceId ?? "");
+    setSelectedId(initialServiceId ?? "");
+  }
 
   const hostRef = useRef<HTMLDivElement | null>(null);
-  const activeServiceId = selectedId || services[0]?.id || "";
+  const activeTargetId =
+    mode === "node"
+      ? nodeId || "local"
+      : selectedId || initialServiceId || services[0]?.id || "";
 
   useEffect(() => {
-    if (!connected || !activeServiceId || !hostRef.current) return;
+    if (!connected || !activeTargetId || !hostRef.current) return;
 
     let cancelled = false;
     let socket: WebSocket | null = null;
     let observer: ResizeObserver | null = null;
+    let resizeTimer: ReturnType<typeof setTimeout> | null = null;
     let disposeTerm: (() => void) | null = null;
     let disposeData: (() => void) | null = null;
 
@@ -55,7 +73,7 @@ export function TerminalPanel({
         const [{ Terminal }, { FitAddon }, target] = await Promise.all([
           import("@xterm/xterm"),
           import("@xterm/addon-fit"),
-          resolveWsTarget(mode, activeServiceId),
+          resolveWsTarget(mode, activeTargetId),
         ]);
 
         if (cancelled) return;
@@ -63,7 +81,8 @@ export function TerminalPanel({
         const term = new Terminal({
           cursorBlink: true,
           fontSize: 12,
-          fontFamily: "var(--font-geist-mono), ui-monospace, SFMono-Regular, monospace",
+          fontFamily:
+            "var(--font-geist-mono), ui-monospace, SFMono-Regular, monospace",
           theme: {
             background: "#09090b",
             foreground: "#fafafa",
@@ -76,7 +95,9 @@ export function TerminalPanel({
         const fit = new FitAddon();
         term.loadAddon(fit);
         term.open(container);
-        fit.fit();
+        if (container.clientWidth > 0 && container.clientHeight > 0) {
+          fit.fit();
+        }
 
         disposeTerm = () => term.dispose();
 
@@ -84,11 +105,24 @@ export function TerminalPanel({
         socket.binaryType = "arraybuffer";
 
         const sendResize = () => {
-          if (!socket || socket.readyState !== WebSocket.OPEN) return;
+          if (
+            !socket ||
+            socket.readyState !== WebSocket.OPEN ||
+            container.clientWidth <= 0 ||
+            container.clientHeight <= 0
+          ) {
+            return;
+          }
           fit.fit();
-          socket.send(
-            JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }),
-          );
+          if (term.cols > 0 && term.rows > 0) {
+            socket.send(
+              JSON.stringify({
+                type: "resize",
+                cols: term.cols,
+                rows: term.rows,
+              }),
+            );
+          }
         };
 
         socket.onopen = () => {
@@ -133,7 +167,8 @@ export function TerminalPanel({
         disposeData = () => dataSub.dispose();
 
         observer = new ResizeObserver(() => {
-          sendResize();
+          if (resizeTimer) clearTimeout(resizeTimer);
+          resizeTimer = setTimeout(sendResize, 60);
         });
         observer.observe(container);
       } catch (err) {
@@ -147,14 +182,19 @@ export function TerminalPanel({
 
     return () => {
       cancelled = true;
+      if (resizeTimer) clearTimeout(resizeTimer);
       observer?.disconnect();
       disposeData?.();
-      if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) {
+      if (
+        socket &&
+        (socket.readyState === WebSocket.OPEN ||
+          socket.readyState === WebSocket.CONNECTING)
+      ) {
         socket.close(1000, "closed");
       }
       disposeTerm?.();
     };
-  }, [connected, activeServiceId, mode, sessionKey]);
+  }, [connected, activeTargetId, mode, sessionKey]);
 
   const tone =
     connState === "connected"
@@ -169,30 +209,34 @@ export function TerminalPanel({
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <Select
-            value={activeServiceId}
-            onValueChange={(next) => {
-              setSelectedId(next);
-              setConnected(false);
-              setConnState("idle");
-              setErrorMsg(null);
-            }}
-          >
-            <SelectTrigger className="h-8 w-[220px] text-xs">
-              <SelectValue
-                placeholder={mode === "console" ? "Select database" : "Select service"}
-              />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectGroup>
-                {services.map((s) => (
-                  <SelectItem key={s.id} value={s.id}>
-                    {s.name} ({s.engine})
-                  </SelectItem>
-                ))}
-              </SelectGroup>
-            </SelectContent>
-          </Select>
+          {!hidePicker && mode !== "node" && (
+            <Select
+              value={activeTargetId}
+              onValueChange={(next) => {
+                setSelectedId(next);
+                setConnected(false);
+                setConnState("idle");
+                setErrorMsg(null);
+              }}
+            >
+              <SelectTrigger className="h-8 w-[220px] text-xs">
+                <SelectValue
+                  placeholder={
+                    mode === "console" ? "Select database" : "Select service"
+                  }
+                />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  {services.map((s) => (
+                    <SelectItem key={s.id} value={s.id}>
+                      {s.name} ({s.engine})
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+          )}
 
           <StateBadge state={tone} label={connState} />
         </div>
@@ -221,7 +265,7 @@ export function TerminalPanel({
           ) : (
             <Button
               size="sm"
-              disabled={!activeServiceId}
+              disabled={!activeTargetId}
               loading={connState === "connecting"}
               onClick={() => {
                 setConnected(true);
@@ -241,13 +285,14 @@ export function TerminalPanel({
       )}
 
       <div className="overflow-hidden rounded-lg border bg-[#09090b] shadow-card">
-        <div
-          ref={hostRef}
-          className="h-[440px] w-full p-2"
-        >
+        <div ref={hostRef} className="h-[440px] w-full p-2">
           {!connected && (
             <div className="flex h-full items-center justify-center font-mono text-xs text-zinc-400">
-              {mode === "console" ? "DB console idle" : "Terminal idle"}
+              {mode === "console"
+                ? "DB console idle"
+                : mode === "node"
+                  ? "Host shell idle"
+                  : "Terminal idle"}
             </div>
           )}
         </div>

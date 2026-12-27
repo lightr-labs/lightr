@@ -1,6 +1,6 @@
 # API
 
-All HTTP routes are registered in `install/api/server.go` using standard-library `net/http` (`ServeMux` pattern routing).
+All HTTP routes are registered in `engine/api/server.go` using standard-library `net/http` (`ServeMux` pattern routing).
 
 - Request bodies are capped at `2 MiB` via `http.MaxBytesReader` (webhooks cap at `5 MiB`).
 - Responses use `application/json` (except streaming/log endpoints) and return `{"error":"<message>"}` on failure.
@@ -20,6 +20,9 @@ All HTTP routes are registered in `install/api/server.go` using standard-library
 | `POST` | `/v1/auth/switch-org` | Switches active session organization after verifying live membership |
 | `POST` | `/v1/auth/logout` | Revokes current session and clears cookie |
 | `GET` | `/v1/auth/me` | Returns authenticated user or API key principal |
+| `POST` | `/v1/auth/me/avatar` | Uploads user avatar image (`avatar_url`) |
+| `DELETE` | `/v1/auth/me/avatar` | Removes user avatar image |
+| `POST` | `/v1/auth/ws-ticket` | Issues short-lived single-use WebSocket ticket for `/exec`, `/console`, or host node terminal (no `API_KEY` exposed to browsers) |
 | `GET` | `/v1/auth/sessions` | Lists caller sessions |
 | `DELETE` | `/v1/auth/sessions/{id}` | Revokes a session |
 | `POST` | `/v1/auth/password` | Changes password and revokes other sessions |
@@ -54,7 +57,9 @@ All HTTP routes are registered in `install/api/server.go` using standard-library
 | `GET` | `/v1/orgs` | Lists organizations where caller holds active membership (with exact role) |
 | `POST` | `/v1/orgs` | Creates organization and assigns caller as `owner` |
 | `GET` | `/v1/orgs/{id}` | Fetches organization metadata (member required) |
-| `PATCH` | `/v1/orgs/{id}` | Updates organization name/slug (`admin`/`owner`) |
+| `PATCH` | `/v1/orgs/{id}` | Updates organization name/slug/logo (`admin`/`owner`) |
+| `POST` | `/v1/orgs/{id}/logo` | Uploads organization logo image (`logo_url`) |
+| `DELETE` | `/v1/orgs/{id}/logo` | Removes organization logo image |
 | `DELETE` | `/v1/orgs/{id}` | Deletes organization (`409` if services exist unless `force=true`) |
 | `POST` | `/v1/orgs/{id}/transfer` | Transfers organization ownership |
 | `GET` | `/v1/orgs/{id}/audits` | Lists organization-scoped audit entries |
@@ -63,7 +68,8 @@ All HTTP routes are registered in `install/api/server.go` using standard-library
 | `DELETE` | `/v1/orgs/{id}/members/{uid}` | Removes member (protects last remaining owner with `409`) |
 | `POST` | `/v1/orgs/{id}/leave` | Leaves organization (`409` for last remaining owner) |
 | `GET` | `/v1/orgs/{id}/invites` | Lists active pending organization invites |
-| `POST` | `/v1/orgs/{id}/invites` | Creates single-use 24h org-scoped invite token |
+| `POST` | `/v1/orgs/{id}/invites` | Creates single-use 24h org-scoped invite token and queues invite email when Resend is enabled |
+| `POST` | `/v1/orgs/{id}/invites/{hash}/resend` | Re-sends invite email for an active pending invite |
 | `DELETE` | `/v1/orgs/{id}/invites/{hash}` | Revokes pending invite |
 | `POST` | `/v1/projects/{id}/move` | Moves project across orgs with dual-org auth, dry-run, and provider safety |
 | `POST` | `/v1/services/{id}/move` | Moves service across projects/orgs with dry-run, provider safety, code retention, network rewiring, and dual-org audits |
@@ -124,10 +130,15 @@ All HTTP routes are registered in `install/api/server.go` using standard-library
 | `POST` | `/v1/services/{id}/start` | Starts active container |
 | `POST` | `/v1/services/{id}/stop` | Stops active container (marked intentional for event watcher) |
 | `POST` | `/v1/services/{id}/restart` | Restarts active container |
+| `GET` | `/v1/databases/versions` | Returns cached official Docker Hub database tags (non-Alpine late-2026 defaults: PostgreSQL `19`, pgvector `pg19`, MySQL `9.7`, MariaDB `12.3`, Redis `8`, Valkey `9.2`, MongoDB `9.0`, ClickHouse `26`) |
+| `GET` | `/v1/services/{id}/connection` | Returns internal/external endpoint details, volume path, network, TLS state, `expose_external`, `external_port`, and (admin+) decrypted credentials + full `connection_url` |
+| `PATCH` | `/v1/services/{id}/access` | Updates database `expose_external` (default `false`), `external_port` (`1024-65535`), and `tls_enabled` |
 | `GET` | `/v1/services/{id}/logs` | Streams demuxed NDJSON container logs (`tail`, `follow`, `since`, `stream`, `search`) |
 | `GET` | `/v1/services/{id}/exec` | Upgrades to interactive WebSocket PTY exec session |
 | `GET` | `/v1/services/{id}/console` | Upgrades to interactive WebSocket native DB CLI console (`psql`, `mysql`, `mariadb`, `redis-cli`, `valkey-cli`, `mongosh`, `clickhouse-client`) |
+| `POST` | `/v1/services/{id}/query` | Admin+ bounded non-interactive database query execution (passwords passed strictly via env vars, `15s` timeout, max `500` rows, returns `{columns, rows, row_count, truncated, duration_ms, raw_output?, error?}`) |
 | `GET` | `/v1/services/{id}/stats` | One-shot Docker stats JSON |
+| `GET` | `/v1/services/{id}/metrics` | Historical per-service metrics series (`range`: `15m`, `1h`, `6h`, `24h`) |
 | `POST` | `/v1/services/{id}/backup` | Admin+ backup job (`provider_id`, `encrypt`, `include_key` requiring platform `owner` + `confirm_key_export: true`) |
 | `POST` | `/v1/services/{id}/rollback/{job}` | Redeploys using `image_tag` from a previous job |
 | `POST` | `/v1/services/{id}/hook` | Rotates per-service 64-char deploy webhook token (SHA-256 stored; raw returned once) |
@@ -147,9 +158,9 @@ All HTTP routes are registered in `install/api/server.go` using standard-library
 | `GET` | `/v1/domains` | Lists domains (optional `service_id`) |
 | `POST` | `/v1/domains` | Creates domain and syncs Caddy |
 | `DELETE` | `/v1/domains/{id}` | Deletes domain and syncs Caddy |
-| `POST` | `/v1/domains/{id}/verify` | Runs DNS/Cloudflare/CAA/TLS check, persists status, syncs Caddy if verified |
+| `POST` | `/v1/domains/{id}/verify` | Runs DNS/Cloudflare/RFC 8659 CAA/CNAME/TLS check, returns exact required records and server target IPs, persists status, syncs Caddy if verified |
 | `POST` | `/v1/domains/{id}/tls` | Sets `tls_mode` (`auto`, `custom` PEM validated + encrypted, or `dns01` with Cloudflare DNS provider) and syncs Caddy |
-| `POST` | `/v1/dns/check` | Checks arbitrary `hostname` without saving |
+| `POST` | `/v1/dns/check` | Inline live DNS/CNAME/CAA/wildcard check for any `hostname` without saving, returning exact required records |
 | `GET` | `/v1/domains/{id}/logs` | Streams Caddy JSON access logs filtered for that domain's hostname |
 | `GET` | `/v1/rules` | Lists rules (optional `domain_id`, encrypted configs masked) |
 | `POST` | `/v1/rules` | Creates rule, syncs `.htaccess` if `kind="htaccess"`, syncs Caddy |
@@ -208,6 +219,19 @@ All HTTP routes are registered in `install/api/server.go` using standard-library
 | `POST` | `/v1/jobs/{id}/verify` | Non-destructively downloads artifact, checks SHA-256, tests AES-256-GCM decrypt, and validates gzip stream |
 | `POST` | `/v1/backups/runs/{id}/restore` | Alias for `POST /v1/jobs/{id}/restore` |
 | `POST` | `/v1/backups/runs/{id}/verify` | Alias for `POST /v1/jobs/{id}/verify` |
+| `GET` | `/v1/backups/runs/{id}/download` | Admin+ downloads local backup archive safely with path-traversal confinement |
+
+## Transactional Email (Resend)
+
+| Method | Path | Behavior |
+| --- | --- | --- |
+| `GET` | `/v1/email/config` | Returns Resend email configuration with masked `api_key` (never plaintext) |
+| `PUT` | `/v1/email/config` | Creates or updates Resend config (keeps existing key if blank; encrypts `api_key_enc` via AES-256-GCM + AAD) |
+| `POST` | `/v1/email/test` | Validates recipient and sends an immediate live test email via Resend |
+| `GET` | `/v1/email/preferences` | Lists per-event workflow toggle settings |
+| `PUT` | `/v1/email/preferences` | Updates per-event email delivery preferences |
+| `GET` | `/v1/email/logs` | Paginated delivery outbox log (`queued`, `sent`, `failed`, `skipped`) with status, attempts, and sanitized error |
+| `POST` | `/v1/email/logs/{id}/retry` | Retries a failed delivery outbox entry |
 
 ## Event Bus, Pagination & Additional 1:1 Routes
 

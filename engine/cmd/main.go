@@ -33,6 +33,7 @@ import (
 	"engine/crypto"
 	"engine/dns"
 	"engine/docker"
+	"engine/email"
 	"engine/files"
 	"engine/jobs"
 	"engine/migrate"
@@ -601,6 +602,10 @@ func (c *ServeCmd) Run() error {
 	notif := notify.NewDispatcher(db, cipher)
 	defer notif.Close()
 
+	mailer := email.NewService(db, cipher)
+	mailer.Start(ctx)
+	defer mailer.Close()
+
 	var busPtr atomic.Pointer[api.EventBus]
 	dkr, err := docker.NewClient()
 	if err != nil {
@@ -667,7 +672,7 @@ func (c *ServeCmd) Run() error {
 
 	srv := api.NewServer(api.Deps{
 		Version: Version, Config: cfg, DB: db, Cipher: cipher, Runner: runner, Queue: q,
-		Docker: dkr, Caddy: cad, DNS: ver, Cron: cr, Notify: notif, Files: sb,
+		Docker: dkr, Caddy: cad, DNS: ver, Cron: cr, Notify: notif, Email: mailer, Files: sb,
 		Metrics: col, Monitor: mon, Janitor: jan, BuildSem: sem, Cluster: cpx, ConfigPath: c.Config,
 	})
 	busPtr.Store(srv.Bus())

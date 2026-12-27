@@ -12,6 +12,7 @@ import (
 	"engine/auth"
 	"engine/core"
 	"engine/crypto"
+	"engine/email"
 )
 
 var (
@@ -308,8 +309,9 @@ func (s *Server) updateOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Name string `json:"name"`
-		Slug string `json:"slug"`
+		Name    string  `json:"name"`
+		Slug    string  `json:"slug"`
+		LogoURL *string `json:"logo_url"`
 	}
 	if err := readJSON(w, r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json")
@@ -320,6 +322,17 @@ func (s *Server) updateOrg(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.TrimSpace(req.Slug) != "" {
 		o.Slug = strings.TrimSpace(req.Slug)
+	}
+	if req.LogoURL != nil {
+		cleaned, err := validateMediaURL(*req.LogoURL)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if cleaned == "" {
+			s.deleteMediaFiles("orgs", o.ID)
+		}
+		o.LogoURL = cleaned
 	}
 	if err := s.d.DB.UpdateOrg(r.Context(), o); err != nil {
 		writeErr(w, http.StatusConflict, err.Error())
@@ -474,6 +487,23 @@ func (s *Server) updateMemberRole(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, txErr.Error())
 		return
 	}
+	if u, uErr := s.d.DB.GetUser(r.Context(), uid); uErr == nil && u != nil && u.Email != "" {
+		orgName := orgID
+		if org, oErr := s.d.DB.GetOrg(r.Context(), orgID); oErr == nil && org != nil {
+			orgName = org.Name
+		}
+		s.queueAlertEmails(r.Context(), orgID, email.EventTeamRoleUpdated, "Your role changed in "+orgName, email.TemplateData{
+			OrgName: orgName,
+			Title:   "Organization role updated",
+			Summary: "Your membership role in " + orgName + " has been updated.",
+			Details: []email.DetailRow{
+				{Label: "Organization", Value: orgName},
+				{Label: "New role", Value: req.Role},
+			},
+			ActionLabel: "Open workspace",
+			ActionURL:   s.uiOrigin(r.Context()),
+		}, []string{u.Email})
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"org_id": orgID, "user_id": uid, "role": req.Role})
 }
 
@@ -516,6 +546,20 @@ func (s *Server) removeMember(w http.ResponseWriter, r *http.Request) {
 	if errors.Is(txErr, sql.ErrNoRows) {
 		delResp(w, core.ErrNotFound)
 		return
+	}
+	if txErr == nil {
+		if u, uErr := s.d.DB.GetUser(r.Context(), uid); uErr == nil && u != nil && u.Email != "" {
+			orgName := orgID
+			if org, oErr := s.d.DB.GetOrg(r.Context(), orgID); oErr == nil && org != nil {
+				orgName = org.Name
+			}
+			s.queueAlertEmails(r.Context(), orgID, email.EventTeamRemoved, "Removed from "+orgName, email.TemplateData{
+				OrgName: orgName,
+				Title:   "Membership removed",
+				Summary: "Your access to " + orgName + " on lightr has been removed.",
+				Details: []email.DetailRow{{Label: "Organization", Value: orgName}},
+			}, []string{u.Email})
+		}
 	}
 	delResp(w, txErr)
 }
@@ -592,7 +636,81 @@ func (s *Server) createOrgInvite(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"token": tok, "invite": inv})
+	inviterName := "An administrator"
+	if p.userID != "" {
+		if inviter, uErr := s.d.DB.GetUser(r.Context(), p.userID); uErr == nil && inviter != nil {
+			if inviter.Name != "" {
+				inviterName = inviter.Name
+			} else if inviter.Email != "" {
+				inviterName = inviter.Email
+			}
+		}
+	}
+	inviteURL := s.orgInviteURL(r.Context(), tok, inv.Email)
+	emailStatus, emailErr, emailLogID := s.sendOrgInviteEmail(r.Context(), orgID, inv.Email, inv.Role, inviterName, tok, inv.ExpiresAt)
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"token":        tok,
+		"invite":       inv,
+		"invite_url":   inviteURL,
+		"email_status": emailStatus,
+		"email_error":  emailErr,
+		"email_log_id": emailLogID,
+	})
+}
+
+func (s *Server) resendOrgInvite(w http.ResponseWriter, r *http.Request) {
+	p, _ := currentPrincipal(r.Context())
+	orgID, hash := r.PathValue("id"), r.PathValue("hash")
+	if !s.hasOrgAccess(r.Context(), p, orgID, "admin") {
+		writeErr(w, http.StatusForbidden, "admin role required")
+		return
+	}
+	list, err := auth.ListOrgInvites(r.Context(), s.d.DB, orgID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	var target *auth.Invite
+	for i := range list {
+		if list[i].Hash == hash {
+			target = &list[i]
+			break
+		}
+	}
+	if target == nil {
+		writeErr(w, http.StatusNotFound, "invite not found")
+		return
+	}
+	if strings.TrimSpace(target.Email) == "" {
+		writeErr(w, http.StatusBadRequest, "invite has no recipient email")
+		return
+	}
+	tok, inv, err := auth.CreateOrgInvite(r.Context(), s.d.DB, orgID, target.Email, target.Role, p.userID, 24*time.Hour)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	_ = auth.RevokeOrgInvite(r.Context(), s.d.DB, orgID, hash)
+	inviterName := "An administrator"
+	if p.userID != "" {
+		if inviter, uErr := s.d.DB.GetUser(r.Context(), p.userID); uErr == nil && inviter != nil {
+			if inviter.Name != "" {
+				inviterName = inviter.Name
+			} else if inviter.Email != "" {
+				inviterName = inviter.Email
+			}
+		}
+	}
+	inviteURL := s.orgInviteURL(r.Context(), tok, inv.Email)
+	emailStatus, emailErr, emailLogID := s.sendOrgInviteEmail(r.Context(), orgID, inv.Email, inv.Role, inviterName, tok, inv.ExpiresAt)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"token":        tok,
+		"invite":       inv,
+		"invite_url":   inviteURL,
+		"email_status": emailStatus,
+		"email_error":  emailErr,
+		"email_log_id": emailLogID,
+	})
 }
 
 func (s *Server) revokeOrgInvite(w http.ResponseWriter, r *http.Request) {

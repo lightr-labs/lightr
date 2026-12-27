@@ -91,7 +91,7 @@ export function LoginView({ panelVersion, capabilities }: LoginViewProps) {
     try {
       await loginMutation.mutateAsync(values);
       toast.success("Signed in.");
-      router.replace("/overview");
+      router.replace("/");
       router.refresh();
     } catch (err) {
       if (err instanceof ApiError && err.requiresTotp) {
@@ -118,7 +118,7 @@ export function LoginView({ panelVersion, capabilities }: LoginViewProps) {
           : { recovery_code: recoveryCode.trim() }),
       });
       toast.success("Signed in.");
-      router.replace("/overview");
+      router.replace("/");
       router.refresh();
     } catch (err) {
       handleAuthError(err, "Verification code rejected.");
@@ -130,7 +130,7 @@ export function LoginView({ panelVersion, capabilities }: LoginViewProps) {
     try {
       await passkeyMutation.mutateAsync();
       toast.success("Signed in with passkey.");
-      router.replace("/overview");
+      router.replace("/");
       router.refresh();
     } catch (err) {
       handleAuthError(err, "Passkey authentication failed.");

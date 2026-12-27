@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"engine/core"
+	"engine/email"
 	"engine/migrate"
 	"engine/shield"
 )
@@ -120,6 +121,11 @@ func (s *Server) migrateReceive(w http.ResponseWriter, r *http.Request) {
 	meta, err := migrate.Pull(pullCtx, req.Key, runtime.GOARCH, free, bundlePath)
 	if err != nil {
 		s.mig.set(false, "failed", err.Error())
+		s.queueAlertEmails(r.Context(), "", email.EventMigrationStatus, "Live migration failed", email.TemplateData{
+			Title:   "Live migration failed",
+			Summary: "Transferring data from the source server failed.",
+			Details: []email.DetailRow{{Label: "Error", Value: err.Error()}},
+		}, s.recipientEmailsForOrg(r.Context(), "", "owner"))
 		if s.guard != nil {
 			if dec := s.guard.RecordFailure(shield.SurfaceMigration, srcIP, ""); dec.Blocked {
 				writeThrottled(w, dec.RetryAfterSec)
@@ -134,6 +140,11 @@ func (s *Server) migrateReceive(w http.ResponseWriter, r *http.Request) {
 	restored, err := migrate.RestoreBundle(bundlePath, s.d.Config.DataDir, s.d.Config.DBPath(), s.d.Config.KeyPath, s.d.ConfigPath)
 	if err != nil {
 		s.mig.set(false, "failed", err.Error())
+		s.queueAlertEmails(r.Context(), "", email.EventMigrationStatus, "Live migration restore failed", email.TemplateData{
+			Title:   "Live migration restore failed",
+			Summary: "Restoring the migrated bundle failed.",
+			Details: []email.DetailRow{{Label: "Error", Value: err.Error()}},
+		}, s.recipientEmailsForOrg(r.Context(), "", "owner"))
 		writeErr(w, http.StatusConflict, err.Error())
 		return
 	}
@@ -155,6 +166,16 @@ func (s *Server) migrateReceive(w http.ResponseWriter, r *http.Request) {
 	if len(domains) == 0 {
 		domains = meta.Domains
 	}
+	s.queueAlertEmails(r.Context(), "", email.EventMigrationStatus, "Live migration completed", email.TemplateData{
+		Title:   "Live migration completed",
+		Summary: "Server migration finished successfully. Repoint domains if needed and verify running services.",
+		Details: []email.DetailRow{
+			{Label: "Source version", Value: restored.Version},
+			{Label: "Architecture", Value: restored.Arch},
+		},
+		ActionLabel: "Open panel",
+		ActionURL:   s.uiOrigin(r.Context()),
+	}, s.recipientEmailsForOrg(r.Context(), "", "owner"))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"migrated":           true,
 		"source_version":     restored.Version,

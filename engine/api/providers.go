@@ -261,6 +261,16 @@ func (s *Server) providerRepos(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
 	}
+	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
+	if q != "" {
+		filtered := make([]git.Repo, 0, len(repos))
+		for _, repo := range repos {
+			if strings.Contains(strings.ToLower(repo.FullName), q) {
+				filtered = append(filtered, repo)
+			}
+		}
+		repos = filtered
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"repos": repos})
 }
 

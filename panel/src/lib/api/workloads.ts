@@ -86,6 +86,8 @@ export function useCreateService() {
       port?: number;
       auto_port?: boolean;
       image?: string;
+      provider_id?: string;
+      registry_id?: string;
       spec_json?: string;
       magic_domain?: boolean;
     }
@@ -519,6 +521,13 @@ export function useUpgradeService() {
   });
 }
 
+export interface DomainsTargetData {
+  domains: S["DomainDTO"][];
+  serverIpv4?: string;
+  serverIpv6?: string;
+  serverHostname?: string;
+}
+
 export function useDomains(serviceId?: string) {
   return useQuery<S["DomainDTO"][], ApiError>({
     queryKey: WORKLOAD_KEYS.domains(serviceId),
@@ -529,6 +538,25 @@ export function useDomains(serviceId?: string) {
       if (error || !data) throw parseApiError(response.status, error, response.headers);
       return data.domains;
     },
+  });
+}
+
+export function useDomainsWithTarget(serviceId?: string) {
+  return useQuery<DomainsTargetData, ApiError>({
+    queryKey: ["domains-meta", serviceId ?? "all"],
+    queryFn: async () => {
+      const { data, error, response } = await engineClient.GET("/v1/domains", {
+        params: { query: { service_id: serviceId || undefined } },
+      });
+      if (error || !data) throw parseApiError(response.status, error, response.headers);
+      return {
+        domains: data.domains,
+        serverIpv4: data.server_ipv4,
+        serverIpv6: data.server_ipv6,
+        serverHostname: data.server_hostname,
+      };
+    },
+    staleTime: 15_000,
   });
 }
 
@@ -546,6 +574,7 @@ export function useCreateDomain() {
     },
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["domains"] });
+      void qc.invalidateQueries({ queryKey: ["domains-meta"] });
     },
   });
 }
@@ -563,18 +592,28 @@ export function useDeleteDomain() {
     },
     onMutate: async (id) => {
       await qc.cancelQueries({ queryKey: ["domains"] });
+      await qc.cancelQueries({ queryKey: ["domains-meta"] });
       const previous = qc.getQueriesData<S["DomainDTO"][]>({ queryKey: ["domains"] });
+      const previousMeta = qc.getQueriesData<DomainsTargetData>({ queryKey: ["domains-meta"] });
       qc.setQueriesData<S["DomainDTO"][]>({ queryKey: ["domains"] }, (old) =>
         old?.filter((d) => d.id !== id),
       );
-      return { previous };
+      qc.setQueriesData<DomainsTargetData>({ queryKey: ["domains-meta"] }, (old) =>
+        old ? { ...old, domains: old.domains.filter((d) => d.id !== id) } : old,
+      );
+      return { previous, previousMeta };
     },
     onError: (_, __, ctx) => {
-      const prev = (ctx as { previous?: Array<[readonly unknown[], S["DomainDTO"][] | undefined]> } | undefined)?.previous;
-      prev?.forEach(([key, data]) => qc.setQueryData(key, data));
+      const c = ctx as {
+        previous?: Array<[readonly unknown[], S["DomainDTO"][] | undefined]>;
+        previousMeta?: Array<[readonly unknown[], DomainsTargetData | undefined]>;
+      } | undefined;
+      c?.previous?.forEach(([key, data]) => qc.setQueryData(key, data));
+      c?.previousMeta?.forEach(([key, data]) => qc.setQueryData(key, data));
     },
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: ["domains"] });
+      void qc.invalidateQueries({ queryKey: ["domains-meta"] });
     },
   });
 }
@@ -591,6 +630,7 @@ export function useVerifyDomain() {
     },
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["domains"] });
+      void qc.invalidateQueries({ queryKey: ["domains-meta"] });
     },
   });
 }
@@ -618,6 +658,7 @@ export function useUpdateDomainTLS() {
     },
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["domains"] });
+      void qc.invalidateQueries({ queryKey: ["domains-meta"] });
     },
   });
 }
@@ -754,15 +795,18 @@ export function useDeleteRule() {
   });
 }
 
-export function usePreviewDomain() {
+export function usePreviewDomain(options?: { check?: boolean }) {
+  const wantCheck = Boolean(options?.check);
   return useQuery<S["PreviewDomain"], ApiError>({
-    queryKey: WORKLOAD_KEYS.previewDomain,
+    queryKey: wantCheck ? [...WORKLOAD_KEYS.previewDomain, "check"] : WORKLOAD_KEYS.previewDomain,
     queryFn: async () => {
-      const { data, error, response } = await engineClient.GET("/v1/preview/domain");
+      const { data, error, response } = await engineClient.GET("/v1/preview/domain", {
+        params: wantCheck ? { query: { check: "1" } } : undefined,
+      });
       if (error || !data) throw parseApiError(response.status, error, response.headers);
       return data;
     },
-    staleTime: 60_000,
+    staleTime: wantCheck ? 15_000 : 60_000,
   });
 }
 
@@ -778,7 +822,8 @@ export function useSetPreviewDomain() {
       if (error || !data) throw parseApiError(response.status, error, response.headers);
       return data;
     },
-    onSuccess: () => {
+    onSuccess: (data) => {
+      qc.setQueryData(WORKLOAD_KEYS.previewDomain, data);
       void qc.invalidateQueries({ queryKey: WORKLOAD_KEYS.previewDomain });
     },
   });

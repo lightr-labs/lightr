@@ -2,6 +2,7 @@ package docker
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/moby/moby/api/pkg/stdcopy"
 	"github.com/moby/moby/client"
 
 	"engine/jobs"
@@ -80,6 +82,78 @@ func (c *Client) Exec(ctx context.Context, containerID string, cmd []string, emi
 	return int64(insp.ExitCode), sc.Err()
 }
 
+type limitedWriter struct {
+	buf       bytes.Buffer
+	limit     int
+	truncated bool
+}
+
+func (w *limitedWriter) Write(p []byte) (int, error) {
+	if w.limit <= 0 {
+		return len(p), nil
+	}
+	remain := w.limit - w.buf.Len()
+	if remain <= 0 {
+		w.truncated = true
+		return len(p), nil
+	}
+	if len(p) > remain {
+		_, _ = w.buf.Write(p[:remain])
+		w.truncated = true
+		return len(p), nil
+	}
+	return w.buf.Write(p)
+}
+
+// ExecOutput runs a non-interactive command inside a container with separated stdout/stderr.
+// Output buffers are capped at maxBytes (default 1 MiB).
+func (c *Client) ExecOutput(ctx context.Context, containerID string, cmd, env []string, maxBytes int) (stdout, stderr string, exitCode int, truncated bool, err error) {
+	if maxBytes <= 0 {
+		maxBytes = 1 << 20
+	}
+	er, err := c.cli.ExecCreate(ctx, containerID, client.ExecCreateOptions{
+		AttachStdout: true,
+		AttachStderr: true,
+		TTY:          false,
+		Cmd:          cmd,
+		Env:          env,
+	})
+	if err != nil {
+		return "", "", -1, false, err
+	}
+	ar, err := c.cli.ExecAttach(ctx, er.ID, client.ExecAttachOptions{TTY: false})
+	if err != nil {
+		return "", "", -1, false, err
+	}
+	defer ar.Close()
+
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			ar.Close()
+		case <-done:
+		}
+	}()
+
+	outBuf := &limitedWriter{limit: maxBytes}
+	errBuf := &limitedWriter{limit: maxBytes}
+	_, copyErr := stdcopy.StdCopy(outBuf, errBuf, ar.Reader)
+	close(done)
+
+	if ctx.Err() != nil {
+		return outBuf.buf.String(), errBuf.buf.String(), -1, outBuf.truncated || errBuf.truncated, ctx.Err()
+	}
+	insp, inspErr := c.cli.ExecInspect(ctx, er.ID, client.ExecInspectOptions{})
+	if inspErr != nil {
+		return outBuf.buf.String(), errBuf.buf.String(), -1, outBuf.truncated || errBuf.truncated, inspErr
+	}
+	if copyErr != nil && !errors.Is(copyErr, io.EOF) {
+		return outBuf.buf.String(), errBuf.buf.String(), insp.ExitCode, outBuf.truncated || errBuf.truncated, copyErr
+	}
+	return outBuf.buf.String(), errBuf.buf.String(), insp.ExitCode, outBuf.truncated || errBuf.truncated, nil
+}
+
 func (c *Client) ExecWS(ctx context.Context, containerID string, cmd []string, w http.ResponseWriter, r *http.Request) error {
 	return c.ExecWSEnv(ctx, containerID, cmd, nil, w, r)
 }
@@ -105,16 +179,30 @@ func (c *Client) ExecWSOrigin(ctx context.Context, containerID string, cmd, env 
 
 	er, err := c.cli.ExecCreate(ctx, containerID, client.ExecCreateOptions{AttachStdin: true, AttachStdout: true, AttachStderr: true, TTY: true, Cmd: cmd, Env: env})
 	if err != nil {
+		_ = ws.Write(ctx, websocket.MessageText, []byte("\r\n[exec error] "+err.Error()+"\r\n"))
 		return err
 	}
 	ar, err := c.cli.ExecAttach(ctx, er.ID, client.ExecAttachOptions{TTY: true})
 	if err != nil {
+		_ = ws.Write(ctx, websocket.MessageText, []byte("\r\n[attach error] "+err.Error()+"\r\n"))
 		return err
 	}
 	defer ar.Close()
 
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	go func() {
+		tk := time.NewTicker(25 * time.Second)
+		defer tk.Stop()
+		for {
+			select {
+			case <-runCtx.Done():
+				return
+			case <-tk.C:
+				_ = ws.Ping(runCtx)
+			}
+		}
+	}()
 	var lastActive atomic.Int64
 	lastActive.Store(time.Now().UnixNano())
 	if ExecIdleTimeout > 0 {

@@ -1,14 +1,19 @@
 import {
+  Activity01Icon,
   ArrowDataTransferHorizontalIcon,
+  BlueprintIcon,
+  Clock01Icon,
   CloudUploadIcon,
-  ComputerTerminal01Icon,
   DashboardSquare01Icon,
   Database01Icon,
-  File01Icon,
+  Folder01Icon,
   Globe02Icon,
+  HardDriveIcon,
   Layers01Icon,
+  ServerStack01Icon,
   Settings02Icon,
   Shield01Icon,
+  UserGroupIcon,
 } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
 
@@ -31,46 +36,63 @@ export const NAV_HOME: NavItem = {
 
 export const NAV_SECTIONS: readonly NavSection[] = [
   {
-    title: "Core",
+    title: "Workspace",
     items: [
+      NAV_HOME,
+      { label: "Projects", href: "/projects", icon: Folder01Icon },
       { label: "Workloads", href: "/workloads", icon: Layers01Icon },
       { label: "Databases", href: "/databases", icon: Database01Icon },
-      { label: "Domains & TLS", href: "/domains", icon: Globe02Icon },
+      { label: "Domains", href: "/domains", icon: Globe02Icon },
+      { label: "Templates", href: "/blueprints", icon: BlueprintIcon },
     ],
   },
   {
-    title: "Runtime & Ops",
+    title: "Operations",
     items: [
-      { label: "Live", href: "/live", icon: ComputerTerminal01Icon },
+      { label: "Monitoring", href: "/monitor", icon: Activity01Icon },
       { label: "Backups", href: "/backups", icon: CloudUploadIcon },
+      { label: "Jobs", href: "/jobs", icon: Clock01Icon },
+      { label: "Storage", href: "/storage", icon: HardDriveIcon },
+      { label: "Nodes", href: "/nodes", icon: ServerStack01Icon },
       { label: "Firewall", href: "/firewall", icon: Shield01Icon },
       { label: "Migration", href: "/migration", icon: ArrowDataTransferHorizontalIcon },
     ],
   },
   {
-    title: "System",
+    title: "Admin",
     items: [
-      { label: "Audit", href: "/audit", icon: File01Icon },
+      { label: "Team", href: "/team", icon: UserGroupIcon },
       { label: "Settings", href: "/settings", icon: Settings02Icon },
     ],
   },
 ] as const;
 
-export const NAV_ITEMS: readonly NavItem[] = [
-  NAV_HOME,
-  ...NAV_SECTIONS.flatMap((section) => section.items),
-] as const;
+export const NAV_ITEMS: readonly NavItem[] = NAV_SECTIONS.flatMap(
+  (section) => section.items,
+);
 
 export const ROUTE_TITLES: Record<string, string> = {
   "/": "Overview",
   "/overview": "Overview",
+  "/projects": "Projects",
   "/workloads": "Workloads",
   "/databases": "Databases",
-  "/domains": "Domains & TLS",
-  "/live": "Live",
+  "/domains": "Domains",
+  "/blueprints": "Templates",
+  "/templates": "Templates",
+  "/git": "Git",
+  "/jobs": "Jobs",
+  "/nodes": "Nodes",
+  "/storage": "Storage",
+  "/live": "Monitoring",
+  "/monitor": "Monitoring",
+  "/notify": "Notifications",
+  "/notifications": "Notifications",
   "/backups": "Backups",
   "/firewall": "Firewall",
   "/migration": "Migration",
+  "/team": "Team",
+  "/security": "Security",
   "/audit": "Audit",
   "/settings": "Settings",
   "/connect": "Engine connection",

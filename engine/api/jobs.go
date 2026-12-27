@@ -2,7 +2,11 @@ package api
 
 import (
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -172,4 +176,64 @@ func (s *Server) verifyJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusAccepted, toJobDTO(*j))
+}
+
+func (s *Server) downloadBackupRun(w http.ResponseWriter, r *http.Request) {
+	orig, ok := s.requireJobAccess(w, r, r.PathValue("id"), "admin")
+	if !ok {
+		return
+	}
+	if orig.ArtifactKey == "" {
+		writeErr(w, http.StatusNotFound, "backup archive not available")
+		return
+	}
+	if orig.ProviderID != "" {
+		writeErr(w, http.StatusBadRequest, "remote backup archive download is not supported directly")
+		return
+	}
+	if s.d.Config == nil {
+		writeErr(w, http.StatusInternalServerError, "storage unavailable")
+		return
+	}
+	baseDir, err := filepath.Abs(s.d.Config.BackupsDir())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "storage unavailable")
+		return
+	}
+	target := orig.ArtifactKey
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(baseDir, target)
+	}
+	target, err = filepath.Abs(target)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid archive path")
+		return
+	}
+	rel, err := filepath.Rel(baseDir, target)
+	if err != nil || strings.HasPrefix(rel, "..") || rel == "." {
+		writeErr(w, http.StatusBadRequest, "invalid archive path")
+		return
+	}
+	f, err := os.Open(target)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			writeErr(w, http.StatusNotFound, "archive file not found")
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || info.IsDir() {
+		writeErr(w, http.StatusNotFound, "archive file not found")
+		return
+	}
+	name := filepath.Base(target)
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", name))
+	w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.Copy(w, f)
 }

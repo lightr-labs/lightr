@@ -7,6 +7,7 @@ import (
 	"engine/auth"
 	"engine/core"
 	"engine/crypto"
+	"engine/email"
 )
 
 func (s *Server) listPasskeys(w http.ResponseWriter, r *http.Request) {
@@ -83,6 +84,15 @@ func (s *Server) passkeyRegisterVerify(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, err.Error())
 		return
 	}
+	if u, uErr := s.d.DB.GetUser(r.Context(), p.userID); uErr == nil && u != nil && u.Email != "" {
+		s.queueAlertEmails(r.Context(), p.orgID, email.EventAuthMFAChanged, "Passkey added to your account", email.TemplateData{
+			Title:       "Passkey registered",
+			Summary:     "A new passkey was added to your lightr account.",
+			Details:     []email.DetailRow{{Label: "Passkey", Value: name}, {Label: "Account", Value: u.Email}},
+			ActionLabel: "Review security",
+			ActionURL:   s.uiOrigin(r.Context()),
+		}, []string{u.Email})
+	}
 	writeJSON(w, http.StatusCreated, pk)
 }
 
@@ -103,7 +113,17 @@ func (s *Server) deletePasskey(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, "cannot delete last remaining login method")
 		return
 	}
-	delResp(w, s.d.DB.DeletePasskey(r.Context(), pk.ID))
+	dErr := s.d.DB.DeletePasskey(r.Context(), pk.ID)
+	if dErr == nil && u.Email != "" {
+		s.queueAlertEmails(r.Context(), p.orgID, email.EventAuthMFAChanged, "Passkey removed from your account", email.TemplateData{
+			Title:       "Passkey removed",
+			Summary:     "A passkey was removed from your lightr account.",
+			Details:     []email.DetailRow{{Label: "Passkey", Value: pk.Name}, {Label: "Account", Value: u.Email}},
+			ActionLabel: "Review security",
+			ActionURL:   s.uiOrigin(r.Context()),
+		}, []string{u.Email})
+	}
+	delResp(w, dErr)
 }
 
 func (s *Server) passkeyLoginOptions(w http.ResponseWriter, r *http.Request) {

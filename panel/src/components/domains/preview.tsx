@@ -1,32 +1,113 @@
 "use client";
 
+import { Globe02Icon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
+import Link from "next/link";
 import { useState } from "react";
 import { toast } from "sonner";
 
+import {
+  DnsInlineCheck,
+  DnsRecordsTable,
+  buildFallbackRecords,
+  isDnsVerified,
+  isValidDomainInput,
+  normalizeHostname,
+} from "@/components/domains/check";
 import { StateBadge } from "@/components/shared/badge";
+import { ProviderMark } from "@/components/shared/marks";
+import { useOrgContext } from "@/components/shell/context";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardFooter,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { errorMessage } from "@/lib/api/errors";
+import { useProviders } from "@/lib/api/platform";
+import type { components } from "@/lib/api/schema";
 import { usePreviewDomain, useSetPreviewDomain } from "@/lib/api/workloads";
 
-export function PreviewPanel() {
-  const { data } = usePreviewDomain();
+type DNSResult = components["schemas"]["DNSResult"];
+
+export function PreviewPanel({
+  serverIpv4: fallbackIpv4,
+  serverIpv6: fallbackIpv6,
+  serverHostname: fallbackHost,
+}: {
+  serverIpv4?: string;
+  serverIpv6?: string;
+  serverHostname?: string;
+} = {}) {
+  const { activeOrg, href } = useOrgContext();
+  const { data } = usePreviewDomain({ check: true });
+  const { data: dnsProviders = [] } = useProviders("dns", activeOrg?.id);
   const save = useSetPreviewDomain();
 
-  const [domain, setDomain] = useState("");
-  const [providerId, setProviderId] = useState("");
+  const [domainDraft, setDomainDraft] = useState<string | null>(null);
+  const [providerDraft, setProviderDraft] = useState<string | null>(null);
+  const [liveResult, setLiveResult] = useState<DNSResult | null>(null);
+  const [saveSeq, setSaveSeq] = useState(0);
+
+  const savedDomain = normalizeHostname(data?.wildcard_domain ?? "", true);
+  const effectiveDomain = normalizeHostname(domainDraft ?? savedDomain, true);
+  const isEditing = domainDraft !== null && effectiveDomain !== savedDomain;
+  const effectiveProvider =
+    providerDraft ?? data?.dns_provider_id ?? "manual";
+
+  const serverIpv4 = data?.server_ipv4 || liveResult?.expected_ipv4 || fallbackIpv4;
+  const serverIpv6 = data?.server_ipv6 || liveResult?.expected_ipv6 || fallbackIpv6;
+  const serverHostname = data?.server_hostname || liveResult?.target_hostname || fallbackHost;
+
+  const activeCheck =
+    liveResult && normalizeHostname(liveResult.hostname, true) === effectiveDomain
+      ? liveResult
+      : !isEditing && data?.check
+        ? data.check
+        : null;
+
+  const verifiedState = activeCheck
+    ? isDnsVerified(activeCheck.status)
+    : !isEditing && Boolean(data?.verified);
+
+  const validDomain = isValidDomainInput(effectiveDomain, true);
+  const fallbackRecords =
+    !isEditing && data?.required_records && data.required_records.length > 0
+      ? data.required_records
+      : buildFallbackRecords(effectiveDomain, serverIpv4, serverIpv6, serverHostname, true);
 
   const onSave = async () => {
-    const val = (domain || data?.wildcard_domain || "").trim();
-    if (!val) return;
-    const nextProvider = (providerId || data?.dns_provider_id || "").trim();
+    const clean = normalizeHostname(effectiveDomain, true);
+    if (!clean) {
+      toast.error("Enter a base domain.");
+      return;
+    }
     try {
-      await save.mutateAsync({
-        wildcard_domain: val,
-        dns_provider_id: nextProvider || undefined,
+      const updated = await save.mutateAsync({
+        wildcard_domain: clean,
+        dns_provider_id:
+          effectiveProvider && effectiveProvider !== "manual"
+            ? effectiveProvider
+            : undefined,
       });
+      setDomainDraft(null);
+      if (updated.check) {
+        setLiveResult(updated.check);
+      }
+      setSaveSeq((s) => s + 1);
       toast.success("Preview domain saved.");
     } catch (err) {
       toast.error(errorMessage(err));
@@ -34,41 +115,130 @@ export function PreviewPanel() {
   };
 
   return (
-    <Card className="max-w-lg">
-      <CardHeader className="flex flex-row items-center justify-between gap-3 pb-3">
-        <CardTitle className="text-sm font-medium">Wildcard preview domain</CardTitle>
+    <Card className="w-full gap-0 py-0">
+      <CardHeader className="flex flex-row items-center justify-between gap-3 border-b py-4">
+        <div>
+          <CardTitle className="text-sm font-semibold">Wildcard preview domain</CardTitle>
+          <CardDescription className="mt-0.5 text-xs">
+            Assigns preview URLs automatically under one base domain.
+          </CardDescription>
+        </div>
         <StateBadge
-          state={data?.verified ? "verified" : "pending"}
-          label={data?.verified ? "verified" : "unverified"}
+          state={verifiedState ? "verified" : "pending"}
+          label={verifiedState ? "verified" : "unverified"}
         />
       </CardHeader>
-      <CardContent className="flex flex-col gap-3">
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor="wildcard-domain" className="text-xs">Base domain</Label>
-          <Input
-            id="wildcard-domain"
-            placeholder={data?.wildcard_domain || "preview.example.com"}
-            value={domain}
-            onChange={(e) => setDomain(e.target.value)}
-            className="font-mono text-xs"
+
+      <CardContent className="flex flex-col gap-4 py-4">
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="wildcard-domain" className="text-xs">Base domain</Label>
+            <div className="flex h-9 w-full items-stretch overflow-hidden rounded-md border border-input bg-card transition-[border-color,box-shadow] duration-150 focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/25">
+              <span className="flex shrink-0 items-center border-r border-input bg-muted/60 px-2.5 font-mono text-xs font-medium text-muted-foreground select-none">
+                *.
+              </span>
+              <Input
+                id="wildcard-domain"
+                placeholder="preview.example.com"
+                value={domainDraft !== null ? domainDraft : savedDomain}
+                onChange={(e) => setDomainDraft(normalizeHostname(e.target.value, true))}
+                onPaste={(e) => {
+                  const pasted = e.clipboardData.getData("text");
+                  if (pasted) {
+                    e.preventDefault();
+                    setDomainDraft(normalizeHostname(pasted, true));
+                  }
+                }}
+                className="h-full border-0 bg-transparent font-mono text-xs shadow-none focus-visible:ring-0"
+              />
+            </div>
+            {effectiveDomain && (
+              <div className="flex items-center justify-between gap-2 rounded-md border border-border/70 bg-muted/35 px-3 py-2 text-[11px]">
+                <span className="text-muted-foreground">Resulting wildcard</span>
+                <span className="font-mono font-medium text-foreground">
+                  *.{effectiveDomain}
+                </span>
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <Label className="text-xs">DNS provider</Label>
+              {dnsProviders.length === 0 && (
+                <Link
+                  href={href("/settings/system")}
+                  className="font-mono text-[10.5px] text-muted-foreground hover:text-foreground hover:underline"
+                >
+                  Configure DNS provider
+                </Link>
+              )}
+            </div>
+            <Select value={effectiveProvider} onValueChange={setProviderDraft}>
+              <SelectTrigger size="sm" className="w-full text-xs">
+                <SelectValue placeholder="Manual DNS (none)" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  <SelectItem value="manual" className="text-xs">
+                    <HugeiconsIcon icon={Globe02Icon} className="size-3.5 text-muted-foreground" strokeWidth={1.75} />
+                    <span className="flex min-w-0 flex-1 items-center justify-between gap-3">
+                      <span className="font-medium text-foreground">Manual DNS</span>
+                      <span className="font-mono text-[10.5px] text-muted-foreground">none</span>
+                    </span>
+                  </SelectItem>
+                  {dnsProviders.map((p) => (
+                    <SelectItem key={p.id} value={p.id} className="text-xs">
+                      <span className="flex min-w-0 flex-1 items-center gap-2">
+                        <ProviderMark provider={p.driver} size="xs" />
+                        <span className="truncate font-medium text-foreground">{p.name}</span>
+                        <span className="ml-auto font-mono text-[10.5px] text-muted-foreground">{p.driver}</span>
+                      </span>
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+          </div>
+        </div>
+
+        {validDomain ? (
+          <DnsInlineCheck
+            key={`${effectiveDomain}:${saveSeq}`}
+            hostname={effectiveDomain}
+            wildcard
+            initialResult={activeCheck}
+            initialDnsStatus={verifiedState ? "verified" : "pending"}
+            initialSslStatus={activeCheck?.ssl_status}
+            serverIpv4={serverIpv4}
+            serverIpv6={serverIpv6}
+            serverHostname={serverHostname}
+            autoCheck
+            debounceMs={isEditing ? 550 : 0}
+            pollIntervalMs={isEditing ? 0 : 15_000}
+            showRecords
+            onResult={(res) => setLiveResult(res)}
           />
-        </div>
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor="dns-provider" className="text-xs">DNS provider ID</Label>
-          <Input
-            id="dns-provider"
-            placeholder={data?.dns_provider_id || "optional"}
-            value={providerId}
-            onChange={(e) => setProviderId(e.target.value)}
-            className="font-mono text-xs"
-          />
-        </div>
-        <div className="flex justify-end pt-1">
-          <Button size="sm" loading={save.isPending} onClick={() => void onSave()}>
-            Save
-          </Button>
-        </div>
+        ) : (
+          <div className="flex flex-col gap-1.5">
+            <span className="text-[11px] font-medium text-muted-foreground">
+              Required wildcard DNS records
+            </span>
+            <DnsRecordsTable records={fallbackRecords} />
+          </div>
+        )}
       </CardContent>
+
+      <CardFooter className="justify-end border-t py-3">
+        <Button
+          size="sm"
+          disabled={!effectiveDomain}
+          loading={save.isPending}
+          onClick={() => void onSave()}
+        >
+          Save preview domain
+        </Button>
+      </CardFooter>
     </Card>
   );
 }

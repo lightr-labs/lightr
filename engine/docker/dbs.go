@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -22,57 +23,207 @@ func validateDBArg(name, val string) error {
 
 // DBEngine describes a managed database engine specification.
 type DBEngine struct {
-	Name        string   `json:"name"`
-	Image       string   `json:"image"`
-	DefaultVer  string   `json:"default_version"`
-	DefaultPort int      `json:"default_port"`
-	VolumePath  string   `json:"volume_path"`
-	Healthcheck []string `json:"healthcheck"`
-	TLSEnv      bool     `json:"tls_env"`
-	CLIBin      string   `json:"cli_bin"`
+	Name              string   `json:"name"`
+	Image             string   `json:"image"`
+	DefaultVer        string   `json:"default_version"`
+	SupportedVersions []string `json:"supported_versions"`
+	DefaultPort       int      `json:"default_port"`
+	VolumePath        string   `json:"volume_path"`
+	Healthcheck       []string `json:"healthcheck"`
+	TLSEnv            bool     `json:"tls_env"`
+	CLIBin            string   `json:"cli_bin"`
 }
 
 var dbEngines = map[string]DBEngine{
 	"postgres": {
-		Name: "postgres", Image: "postgres", DefaultVer: "17-alpine", DefaultPort: 5432,
-		VolumePath: "/var/lib/postgresql/data", Healthcheck: []string{"CMD-SHELL", "pg_isready"},
+		Name: "postgres", Image: "postgres", DefaultVer: "19",
+		SupportedVersions: []string{"19", "18", "17", "16", "15"},
+		DefaultPort: 5432,
+		VolumePath: "/var/lib/postgresql", Healthcheck: []string{"CMD-SHELL", "pg_isready"},
 		TLSEnv: true, CLIBin: "psql",
 	},
 	"pgvector": {
-		Name: "pgvector", Image: "pgvector/pgvector", DefaultVer: "pg17", DefaultPort: 5432,
-		VolumePath: "/var/lib/postgresql/data", Healthcheck: []string{"CMD-SHELL", "pg_isready"},
+		Name: "pgvector", Image: "pgvector/pgvector", DefaultVer: "pg19",
+		SupportedVersions: []string{"pg19", "pg18", "pg17", "pg16", "pg15"},
+		DefaultPort: 5432,
+		VolumePath: "/var/lib/postgresql", Healthcheck: []string{"CMD-SHELL", "pg_isready"},
 		TLSEnv: true, CLIBin: "psql",
 	},
 	"mysql": {
-		Name: "mysql", Image: "mysql", DefaultVer: "8.4", DefaultPort: 3306,
+		Name: "mysql", Image: "mysql", DefaultVer: "9.7",
+		SupportedVersions: []string{"9.7", "8.4"},
+		DefaultPort: 3306,
 		VolumePath: "/var/lib/mysql", Healthcheck: []string{"CMD", "mysqladmin", "ping", "-h", "localhost"},
 		TLSEnv: true, CLIBin: "mysql",
 	},
 	"mariadb": {
-		Name: "mariadb", Image: "mariadb", DefaultVer: "11", DefaultPort: 3306,
+		Name: "mariadb", Image: "mariadb", DefaultVer: "12.3",
+		SupportedVersions: []string{"12.3", "11.8", "11.4", "10.11"},
+		DefaultPort: 3306,
 		VolumePath: "/var/lib/mysql", Healthcheck: []string{"CMD", "healthcheck.sh", "--connect", "--innodb_initialized"},
 		TLSEnv: true, CLIBin: "mariadb",
 	},
 	"redis": {
-		Name: "redis", Image: "redis", DefaultVer: "7-alpine", DefaultPort: 6379,
+		Name: "redis", Image: "redis", DefaultVer: "8",
+		SupportedVersions: []string{"8.12", "8", "7.4"},
+		DefaultPort: 6379,
 		VolumePath: "/data", Healthcheck: []string{"CMD", "redis-cli", "ping"},
 		TLSEnv: true, CLIBin: "redis-cli",
 	},
 	"valkey": {
-		Name: "valkey", Image: "valkey/valkey", DefaultVer: "8-alpine", DefaultPort: 6379,
+		Name: "valkey", Image: "valkey/valkey", DefaultVer: "9.2",
+		SupportedVersions: []string{"9.2", "9.1", "9.0", "8.1"},
+		DefaultPort: 6379,
 		VolumePath: "/data", Healthcheck: []string{"CMD", "valkey-cli", "ping"},
 		TLSEnv: true, CLIBin: "valkey-cli",
 	},
 	"mongo": {
-		Name: "mongo", Image: "mongo", DefaultVer: "7", DefaultPort: 27017,
+		Name: "mongo", Image: "mongo", DefaultVer: "9.0",
+		SupportedVersions: []string{"9.0", "8.3", "8.0", "7.0"},
+		DefaultPort: 27017,
 		VolumePath: "/data/db", Healthcheck: []string{"CMD", "mongosh", "--eval", "db.adminCommand('ping')"},
 		TLSEnv: true, CLIBin: "mongosh",
 	},
 	"clickhouse": {
-		Name: "clickhouse", Image: "clickhouse/clickhouse-server", DefaultVer: "24-alpine", DefaultPort: 8123,
+		Name: "clickhouse", Image: "clickhouse/clickhouse-server", DefaultVer: "26",
+		SupportedVersions: []string{"26", "25"},
+		DefaultPort: 8123,
 		VolumePath: "/var/lib/clickhouse", Healthcheck: []string{"CMD", "wget", "--spider", "-q", "http://127.0.0.1:8123/ping"},
 		TLSEnv: true, CLIBin: "clickhouse-client",
 	},
+}
+
+var pgMajorRe = regexp.MustCompile(`^(?:pg)?(\d+)`)
+
+// DBMajorVersion extracts the leading major version integer from a database tag (0 if unknown).
+func DBMajorVersion(engine, version string) int {
+	v := strings.ToLower(strings.TrimSpace(version))
+	if v == "" {
+		if def, ok := LookupDB(engine); ok {
+			v = strings.ToLower(def.DefaultVer)
+		}
+	}
+	m := pgMajorRe.FindStringSubmatch(v)
+	if len(m) < 2 {
+		return 0
+	}
+	n, err := strconv.Atoi(m[1])
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
+// DBVolumePath returns the required container data mount path for an engine and version.
+// PostgreSQL and pgvector >= 18 mount /var/lib/postgresql; <= 17 mount /var/lib/postgresql/data.
+func DBVolumePath(engine, version string) string {
+	eng := strings.ToLower(strings.TrimSpace(engine))
+	if eng == "postgres" || eng == "pgvector" {
+		maj := DBMajorVersion(eng, version)
+		if maj > 0 && maj <= 17 {
+			return "/var/lib/postgresql/data"
+		}
+		return "/var/lib/postgresql"
+	}
+	if def, ok := LookupDB(eng); ok {
+		return def.VolumePath
+	}
+	return ""
+}
+
+// ValidateDBVersion returns a safe, validated database image tag (defaulting to the engine default).
+func ValidateDBVersion(engine, version string) (string, error) {
+	def, ok := LookupDB(engine)
+	if !ok {
+		return "", fmt.Errorf("unsupported database engine %q", engine)
+	}
+	v := strings.TrimSpace(version)
+	if v == "" {
+		return def.DefaultVer, nil
+	}
+	if !validDBArgRe.MatchString(v) || strings.HasPrefix(v, "-") {
+		return "", fmt.Errorf("invalid database version tag %q", v)
+	}
+	return v, nil
+}
+
+// DBInitEnv returns container initialization environment variables for all supported DB engines.
+func DBInitEnv(engine, user, dbName, password string) []string {
+	switch strings.ToLower(strings.TrimSpace(engine)) {
+	case "postgres", "pgvector":
+		var out []string
+		if user != "" {
+			out = append(out, "POSTGRES_USER="+user)
+		}
+		if dbName != "" {
+			out = append(out, "POSTGRES_DB="+dbName)
+		}
+		if password != "" {
+			out = append(out, "POSTGRES_PASSWORD="+password)
+		}
+		return out
+	case "mysql":
+		var out []string
+		if password != "" {
+			out = append(out, "MYSQL_ROOT_PASSWORD="+password)
+		}
+		if dbName != "" {
+			out = append(out, "MYSQL_DATABASE="+dbName)
+		}
+		if user != "" && user != "root" {
+			out = append(out, "MYSQL_USER="+user)
+			if password != "" {
+				out = append(out, "MYSQL_PASSWORD="+password)
+			}
+		}
+		return out
+	case "mariadb":
+		var out []string
+		if password != "" {
+			out = append(out, "MARIADB_ROOT_PASSWORD="+password)
+		}
+		if dbName != "" {
+			out = append(out, "MARIADB_DATABASE="+dbName)
+		}
+		if user != "" && user != "root" {
+			out = append(out, "MARIADB_USER="+user)
+			if password != "" {
+				out = append(out, "MARIADB_PASSWORD="+password)
+			}
+		}
+		return out
+	case "mongo":
+		var out []string
+		if user != "" {
+			out = append(out, "MONGO_INITDB_ROOT_USERNAME="+user)
+		}
+		if password != "" {
+			out = append(out, "MONGO_INITDB_ROOT_PASSWORD="+password)
+		}
+		if dbName != "" {
+			out = append(out, "MONGO_INITDB_DATABASE="+dbName)
+		}
+		return out
+	case "clickhouse":
+		var out []string
+		if user != "" {
+			out = append(out, "CLICKHOUSE_USER="+user)
+		}
+		if password != "" {
+			out = append(out, "CLICKHOUSE_PASSWORD="+password)
+		}
+		if dbName != "" {
+			out = append(out, "CLICKHOUSE_DB="+dbName)
+		}
+		return out
+	case "redis", "valkey":
+		if password != "" {
+			return []string{"REDISCLI_AUTH=" + password}
+		}
+		return nil
+	default:
+		return nil
+	}
 }
 
 // DBConnURL builds an internal database connection string using the service's permanent
@@ -264,4 +415,159 @@ func DBConsoleCmd(engine, user, dbName, password string) (cmd []string, env []st
 	default:
 		return nil, nil, fmt.Errorf("unsupported database engine %q", engine)
 	}
+}
+
+// DBQueryCmd builds a non-interactive CLI invocation for executing a single query against a database container.
+// Passwords are passed strictly via process environment variables and query text is never shell-interpolated.
+func DBQueryCmd(engine, user, dbName, password, query string) (cmd []string, env []string, format string, err error) {
+	if err := validateDBArg("username", user); err != nil {
+		return nil, nil, "", err
+	}
+	if err := validateDBArg("database", dbName); err != nil {
+		return nil, nil, "", err
+	}
+	q := strings.TrimSpace(query)
+	if q == "" {
+		return nil, nil, "", fmt.Errorf("query is required")
+	}
+	switch strings.ToLower(strings.TrimSpace(engine)) {
+	case "postgres", "pgvector":
+		if user == "" {
+			user = "postgres"
+		}
+		if dbName == "" {
+			dbName = user
+		}
+		cmd = []string{"psql", "-U", user, "-d", dbName, "--no-psqlrc", "-v", "ON_ERROR_STOP=1", "-P", "pager=off", "-A", "-F", "\t", "-c", q}
+		if password != "" {
+			env = append(env, "PGPASSWORD="+password)
+		}
+		return cmd, env, "tsv", nil
+	case "mysql":
+		if user == "" {
+			user = "root"
+		}
+		cmd = []string{"mysql", "-u", user, "--batch", "--raw"}
+		if dbName != "" {
+			cmd = append(cmd, "-D", dbName)
+		}
+		cmd = append(cmd, "-e", q)
+		if password != "" {
+			env = append(env, "MYSQL_PWD="+password)
+		}
+		return cmd, env, "tsv", nil
+	case "mariadb":
+		if user == "" {
+			user = "root"
+		}
+		cmd = []string{"mariadb", "-u", user, "--batch", "--raw"}
+		if dbName != "" {
+			cmd = append(cmd, "-D", dbName)
+		}
+		cmd = append(cmd, "-e", q)
+		if password != "" {
+			env = append(env, "MYSQL_PWD="+password)
+		}
+		return cmd, env, "tsv", nil
+	case "clickhouse":
+		if user == "" {
+			user = "default"
+		}
+		if dbName == "" {
+			dbName = "default"
+		}
+		if password != "" {
+			env = append(env, "CLICKHOUSE_PASSWORD="+password)
+			cmd = []string{"sh", "-c", `exec clickhouse-client --user "$1" --database "$2" --password "$CLICKHOUSE_PASSWORD" --format TSVWithNames --query "$3"`, "_", user, dbName, q}
+		} else {
+			cmd = []string{"clickhouse-client", "--user", user, "--database", dbName, "--format", "TSVWithNames", "--query", q}
+		}
+		return cmd, env, "tsv", nil
+	case "redis":
+		args := splitSimpleArgs(q)
+		if len(args) == 0 {
+			return nil, nil, "", fmt.Errorf("query is required")
+		}
+		cmd = append([]string{"redis-cli", "--no-auth-warning"}, args...)
+		if password != "" {
+			env = append(env, "REDISCLI_AUTH="+password)
+		}
+		return cmd, env, "raw", nil
+	case "valkey":
+		args := splitSimpleArgs(q)
+		if len(args) == 0 {
+			return nil, nil, "", fmt.Errorf("query is required")
+		}
+		cmd = append([]string{"valkey-cli", "--no-auth-warning"}, args...)
+		if password != "" {
+			env = append(env, "REDISCLI_AUTH="+password)
+		}
+		return cmd, env, "raw", nil
+	case "mongo":
+		if password != "" {
+			env = append(env, "MDB_PASS="+password)
+			cmd = []string{"sh", "-c", `exec mongosh --quiet -u "$1" --authenticationDatabase admin -p "$MDB_PASS" "$2" --eval "$3"`, "_", user, dbName, q}
+		} else {
+			cmd = []string{"mongosh", "--quiet"}
+			if user != "" {
+				cmd = append(cmd, "-u", user, "--authenticationDatabase", "admin")
+			}
+			if dbName != "" {
+				cmd = append(cmd, dbName)
+			}
+			cmd = append(cmd, "--eval", q)
+		}
+		return cmd, env, "raw", nil
+	default:
+		return nil, nil, "", fmt.Errorf("unsupported database engine %q", engine)
+	}
+}
+
+func splitSimpleArgs(input string) []string {
+	var out []string
+	var cur strings.Builder
+	var quote rune
+	escaped := false
+	inToken := false
+	for _, r := range input {
+		if escaped {
+			cur.WriteRune(r)
+			escaped = false
+			inToken = true
+			continue
+		}
+		if r == '\\' && quote != '\'' {
+			escaped = true
+			inToken = true
+			continue
+		}
+		if quote != 0 {
+			if r == quote {
+				quote = 0
+			} else {
+				cur.WriteRune(r)
+			}
+			inToken = true
+			continue
+		}
+		if r == '\'' || r == '"' {
+			quote = r
+			inToken = true
+			continue
+		}
+		if r == ' ' || r == '\t' || r == '\n' || r == '\r' {
+			if inToken {
+				out = append(out, cur.String())
+				cur.Reset()
+				inToken = false
+			}
+			continue
+		}
+		cur.WriteRune(r)
+		inToken = true
+	}
+	if inToken {
+		out = append(out, cur.String())
+	}
+	return out
 }

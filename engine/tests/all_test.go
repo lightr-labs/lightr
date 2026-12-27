@@ -92,15 +92,16 @@ func TestExact13TablesAndRealFKCascade(t *testing.T) {
 	}
 	want := []string{
 		"audits", "auth_providers", "auth_tokens", "domain_dns_checks", "domain_dns_records",
-		"domains", "envs", "identities", "jobs", "keys", "members", "metrics", "mounts",
+		"domains", "email_configs", "email_logs", "email_preferences", "envs", "identities",
+		"jobs", "keys", "members", "metrics", "mounts",
 		"nodes", "orgs", "passkey_transports", "passkeys", "projects", "provider_events",
 		"providers", "rules", "scans", "schedules", "service_apps", "service_composes", "service_databases",
 		"service_dependencies", "service_labels", "service_list_items", "service_previews",
 		"service_replicas", "service_thresholds", "services", "sessions", "settings",
 		"user_recovery_codes", "users", "warnings",
 	}
-	if strings.Join(got, ",") != strings.Join(want, ",") || len(got) != 38 {
-		t.Fatalf("expected exact 38 tables %v, got %d: %v", want, len(got), got)
+	if strings.Join(got, ",") != strings.Join(want, ",") || len(got) != 41 {
+		t.Fatalf("expected exact 41 tables %v, got %d: %v", want, len(got), got)
 	}
 	fkRows, err := db.SQL().QueryContext(ctx, "PRAGMA foreign_key_check;")
 	if err != nil {
@@ -3454,13 +3455,13 @@ func TestBatch3HardeningSuite(t *testing.T) {
 	}
 	wg.Wait()
 
-	// Confirm strictly 38 application tables remain after Batch 3.
+	// Confirm strictly 41 application tables remain after Batch 3.
 	var tblCnt int
 	if err := db.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != 'goose_db_version'`).Scan(&tblCnt); err != nil {
 		t.Fatalf("table count: %v", err)
 	}
-	if tblCnt != 38 {
-		t.Fatalf("expected strictly 38 application tables, got %d", tblCnt)
+	if tblCnt != 41 {
+		t.Fatalf("expected strictly 41 application tables, got %d", tblCnt)
 	}
 }
 
@@ -3682,13 +3683,13 @@ func TestEventBusStreamsOpenAPIAndPagination(t *testing.T) {
 		}
 	}
 
-	// Confirm strictly 38 application tables remain.
+	// Confirm strictly 41 application tables remain.
 	var tblCnt int
 	if err := db.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != 'goose_db_version'`).Scan(&tblCnt); err != nil {
 		t.Fatalf("table count: %v", err)
 	}
-	if tblCnt != 38 {
-		t.Fatalf("expected strictly 38 application tables, got %d", tblCnt)
+	if tblCnt != 41 {
+		t.Fatalf("expected strictly 41 application tables, got %d", tblCnt)
 	}
 }
 
@@ -4976,20 +4977,20 @@ func TestSchemaModelAndWorkflowGate(t *testing.T) {
 	}
 	defer db.Close()
 
-	// 1. Canonical baseline schema verification: 38 tables, WAL, FK=1, integrity ok, version 1.
+	// 1. Canonical baseline schema verification: 41 tables, WAL, FK=1, integrity ok.
 	var tblCount, fkOn, migVer int
 	var jMode, integ string
 	if err := db.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != 'goose_db_version'`).Scan(&tblCount); err != nil {
 		t.Fatal(err)
 	}
-	if tblCount != 38 {
-		t.Fatalf("expected exactly 38 normalized application tables, got %d", tblCount)
+	if tblCount != 41 {
+		t.Fatalf("expected exactly 41 normalized application tables, got %d", tblCount)
 	}
 	_ = db.SQL().QueryRowContext(ctx, `PRAGMA journal_mode;`).Scan(&jMode)
 	_ = db.SQL().QueryRowContext(ctx, `PRAGMA foreign_keys;`).Scan(&fkOn)
 	_ = db.SQL().QueryRowContext(ctx, `PRAGMA integrity_check;`).Scan(&integ)
 	_ = db.SQL().QueryRowContext(ctx, `SELECT MAX(version_id) FROM goose_db_version WHERE is_applied = 1;`).Scan(&migVer)
-	if strings.ToLower(jMode) != "wal" || fkOn != 1 || strings.ToLower(integ) != "ok" || migVer != 1 {
+	if strings.ToLower(jMode) != "wal" || fkOn != 1 || strings.ToLower(integ) != "ok" || migVer < 1 {
 		t.Fatalf("unexpected baseline db pragmas: wal=%s fk=%d integrity=%s version=%d", jMode, fkOn, integ, migVer)
 	}
 	fkRows, err := db.SQL().QueryContext(ctx, `PRAGMA foreign_key_check;`)

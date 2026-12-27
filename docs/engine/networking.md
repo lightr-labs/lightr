@@ -1,6 +1,6 @@
 # Networking
 
-## Docker Isolation & Zero-IP Service Codes (`install/docker/`, `install/core/code.go`)
+## Docker Isolation & Zero-IP Service Codes (`engine/docker/`, `engine/core/code.go`)
 
 - Each project uses a dedicated bridge network named `lightr_net_<project-id>` (`network.go`).
 - Every service receives an immutable, collision-checked internal DNS code formatted as `<sanitized_name>-<6_alnum>` (`services.code`), preserved across restarts, redeployments, and reboots.
@@ -10,14 +10,14 @@
 - Default env injection sets `PORT=8080` and `HOST=0.0.0.0` during deployment when omitted by the service's env vars (`api/services.go`).
 - Optional `extra_networks` from `AppSpec` connect the container after creation.
 
-## Production vs. Wildcard Preview Domains (`install/caddy/preview.go`, `install/api/preview.go`)
+## Production vs. Wildcard Preview Domains (`engine/caddy/preview.go`, `engine/api/preview.go`)
 
 - Production domains (`domains.kind="prod"`) attach per service via verified DNS and automatic/custom/DNS-01 HTTPS.
 - Preview deployments (`domains.kind="preview"`) require a DNS-verified wildcard preview base domain (`preview_wildcard_domain`, `preview_wildcard_verified` in `settings`). Preview creation fails cleanly if none is verified.
 - Each preview receives a random subdomain (`<slug>-<6_alnum>.<wildcard_base>`), protected by either Cloudflare DNS-01 wildcard certs or Caddy On-Demand TLS gated by `GET /v1/preview/ask` (approving active preview hostnames only).
 - Every preview route compiles Caddy `forward_auth` pointing to `GET /v1/preview/auth` and bypasses `forward_auth` only for `/__lightr/callback`. Unauthenticated browser requests redirect through `GET /v1/preview/handoff` for a single-use 30-second HMAC-signed ticket exchanged for a preview-scoped `HttpOnly; Secure; SameSite=Lax` cookie (`lightr_preview`) tied to the live `sessions` row. Non-HTML requests receive `401 Unauthorized`.
 
-## Live `/proc` Port Discovery (`install/docker/port.go`)
+## Live `/proc` Port Discovery (`engine/docker/port.go`)
 
 `DiscoverPort` polls every `250ms` (default timeout `45s`) using the container's host PID from Docker inspect:
 
@@ -28,7 +28,7 @@
 5. When multiple reachable ports exist, selection priority is: OCI `ExposedPorts` match -> `PORT` env match -> lowest non-ephemeral port (`< 32768`).
 6. Verifies live reachability with a TCP dial and HTTP `GET` probe (`2xx-3xx` if `healthcheck_path` is set; `100-599` otherwise).
 
-## Caddy Reverse Proxy & Rules (`install/caddy/`)
+## Caddy Reverse Proxy & Rules (`engine/caddy/`)
 
 `lightr` manages native Caddy strictly through its loopback Admin API (`POST /load` with JSON config). Invalid configs are rejected atomically by Caddy so the previous live configuration remains active.
 
@@ -48,7 +48,7 @@ Supported `rules.kind` values compiled to Caddy handlers:
 
 JSON access logs are written to `<data-dir>/logs/caddy-access.log` with rotation (`roll_size_mb: 10`, `roll_keep: 5`).
 
-## DNS Verifier (`install/dns/`)
+## DNS Verifier (`engine/dns/`)
 
 - Queries public DNS resolvers on UDP port `53` with primary/secondary fallback (`verify.go`).
 - Auto-detects host public IPv4/IPv6 with a 15-minute cache unless overridden via `public_ipv4`/`public_ipv6` in config.

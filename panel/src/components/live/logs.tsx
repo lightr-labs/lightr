@@ -193,7 +193,7 @@ export function LogsPanel({
             { value: "stderr", label: "stderr" },
           ]}
         />
-        <div className="relative min-w-[200px] flex-1 max-w-xs">
+        <div className="relative min-w-[200px] flex-1">
           <HugeiconsIcon
             icon={Search01Icon}
             className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"

@@ -7,6 +7,7 @@ import {
   Search01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
@@ -16,6 +17,7 @@ import { DatabaseDetail } from "@/components/databases/detail";
 import { UpgradeDialog } from "@/components/databases/upgrade";
 import { FadeIn } from "@/components/motion/motion";
 import { StateBadge } from "@/components/shared/badge";
+import { DatabaseMark } from "@/components/shared/marks";
 import { ConfirmDialog } from "@/components/shared/confirm";
 import { EmptyState } from "@/components/shared/empty";
 import { useOrgContext } from "@/components/shell/context";
@@ -86,14 +88,23 @@ export function DatabasesView() {
     <FadeIn className="flex flex-col gap-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-lg font-semibold tracking-tight">Databases</h1>
-        <Button size="sm" onClick={() => setCreateOpen(true)} disabled={projects.length === 0}>
-          <HugeiconsIcon icon={Add01Icon} data-icon="inline-start" className="size-4" strokeWidth={1.75} />
-          New
+        <Button size="sm" asChild={projects.length > 0} disabled={projects.length === 0}>
+          {projects.length > 0 ? (
+            <Link href={href("/databases/new")}>
+              <HugeiconsIcon icon={Add01Icon} data-icon="inline-start" className="size-4" strokeWidth={1.75} />
+              New
+            </Link>
+          ) : (
+            <>
+              <HugeiconsIcon icon={Add01Icon} data-icon="inline-start" className="size-4" strokeWidth={1.75} />
+              New
+            </>
+          )}
         </Button>
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
-        <div className="relative min-w-[200px] flex-1 max-w-xs">
+        <div className="relative min-w-[200px] flex-1">
           <HugeiconsIcon
             icon={Search01Icon}
             className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
@@ -134,8 +145,8 @@ export function DatabasesView() {
           title="No databases"
           action={
             projects.length > 0 ? (
-              <Button size="sm" variant="outline" onClick={() => setCreateOpen(true)}>
-                New database
+              <Button size="sm" variant="outline" asChild>
+                <Link href={href("/databases/new")}>New database</Link>
               </Button>
             ) : undefined
           }
@@ -155,8 +166,17 @@ export function DatabasesView() {
             </TableHeader>
             <TableBody>
               {dbs.map((db) => (
-                <TableRow key={db.id} className="cursor-pointer" onClick={() => setSelected(db)}>
-                  <TableCell className="py-2.5 text-sm font-medium">{db.name}</TableCell>
+                <TableRow
+                  key={db.id}
+                  className="cursor-pointer"
+                  onClick={() => router.push(href(`/databases/${db.id}`))}
+                >
+                  <TableCell className="py-2.5 text-sm font-medium">
+                    <span className="inline-flex items-center gap-2.5">
+                      <DatabaseMark engine={db.engine} size="sm" />
+                      <span>{db.name}</span>
+                    </span>
+                  </TableCell>
                   <TableCell className="py-2.5 font-mono text-xs">{db.engine}</TableCell>
                   <TableCell className="py-2.5 font-mono text-xs text-muted-foreground">
                     {db.port > 0 ? `${db.code}:${db.port}` : db.code}

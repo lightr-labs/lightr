@@ -42,9 +42,14 @@ type Dispatcher struct {
 	http            *http.Client
 	customTransport bool
 	queue           chan Event
+	onEmit          func(Event)
 	ctx             context.Context
 	cancel          context.CancelFunc
 	wg              sync.WaitGroup
+}
+
+func (d *Dispatcher) SetEventHook(fn func(Event)) {
+	d.onEmit = fn
 }
 
 func NewDispatcher(db *core.DB, cipher *crypto.Cipher) *Dispatcher {
@@ -82,8 +87,12 @@ func (d *Dispatcher) SetTransport(rt http.RoundTripper) {
 }
 
 func (d *Dispatcher) Emit(evtType, title, msg string, meta map[string]any) {
+	evt := Event{Type: evtType, Title: title, Message: msg, Meta: meta, TS: core.NowUTC()}
+	if d.onEmit != nil {
+		d.onEmit(evt)
+	}
 	select {
-	case d.queue <- Event{Type: evtType, Title: title, Message: msg, Meta: meta, TS: core.NowUTC()}:
+	case d.queue <- evt:
 	default:
 		slog.Warn("notify queue full; dropping", "event", evtType)
 	}

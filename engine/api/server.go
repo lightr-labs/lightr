@@ -18,6 +18,7 @@ import (
 	"engine/crypto"
 	"engine/dns"
 	"engine/docker"
+	"engine/email"
 	"engine/enterprise"
 	"engine/files"
 	"engine/jobs"
@@ -40,6 +41,7 @@ type Deps struct {
 	DNS        *dns.Verifier
 	Cron       *cron.Engine
 	Notify     *notify.Dispatcher
+	Email      *email.Service
 	Files      *files.Sandbox
 	Metrics    *system.Collector
 	Monitor    *monitor.Engine
@@ -63,6 +65,7 @@ type Server struct {
 	started    time.Time
 	hookLim    *Limiter
 	tickets    *ticketStore
+	wsTickets  *wsTicketStore
 	challenges *auth.Challenges
 	oauth      *auth.OAuthManager
 	bus        *EventBus
@@ -95,7 +98,7 @@ func NewServer(d Deps) *Server {
 	}
 	s := &Server{
 		d: d, started: time.Now().UTC(), hookLim: NewLimiter(rpm),
-		tickets: newTicketStore(d.Cipher), challenges: auth.NewChallenges(), oauth: oa, bus: bus,
+		tickets: newTicketStore(d.Cipher), wsTickets: newWSTicketStore(), challenges: auth.NewChallenges(), oauth: oa, bus: bus,
 		jail: jail, guard: guard, license: lic, mig: &migrateState{}, mux: http.NewServeMux(),
 	}
 	lic.SetEventHook(func(kind, msg string, meta map[string]any) {
@@ -134,7 +137,15 @@ func NewServer(d Deps) *Server {
 			s.jail.SetPolicy(prev)
 		}
 		s.publishShieldEvent(context.Background(), "shield.revert", "reverted", "unconfirmed firewall policy reverted automatically", nil)
+		s.queueAlertEmails(context.Background(), "", email.EventFirewallRollback, "Firewall policy rolled back automatically", email.TemplateData{
+			Title:   "Firewall deadman rollback triggered",
+			Summary: "An unconfirmed firewall policy change expired and was automatically reverted to the last known-good policy.",
+			Details: []email.DetailRow{{Label: "Action", Value: "automatic revert"}},
+		}, s.recipientEmailsForOrg(context.Background(), "", "owner"))
 	})
+	if d.Notify != nil {
+		d.Notify.SetEventHook(s.handleNotifyForEmail)
+	}
 	jail.SetEventHook(func(kind, ip, reason string) {
 		s.publishShieldEvent(context.Background(), "shield."+kind, kind, reason, map[string]any{"ip": ip})
 	})
@@ -214,6 +225,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/auth/login", s.rateLimit(s.authLogin))
 	s.mux.HandleFunc("POST /v1/auth/logout", s.auth(s.authLogout))
 	s.mux.HandleFunc("GET /v1/auth/me", s.auth(s.authMe))
+	s.mux.HandleFunc("PATCH /v1/auth/me", s.auth(s.updateMe))
+	s.mux.HandleFunc("POST /v1/auth/me/avatar", s.auth(s.uploadMyAvatar))
+	s.mux.HandleFunc("DELETE /v1/auth/me/avatar", s.auth(s.deleteMyAvatar))
+	s.mux.HandleFunc("POST /v1/auth/ws-ticket", s.auth(s.issueWSTicket))
+	s.mux.HandleFunc("GET /v1/media/{kind}/{id}", s.serveMedia)
 	s.mux.HandleFunc("GET /v1/auth/sessions", s.auth(s.listSessions))
 	s.mux.HandleFunc("DELETE /v1/auth/sessions/{id}", s.auth(s.deleteSession))
 	s.mux.HandleFunc("POST /v1/auth/password", s.auth(s.authChangePassword))
@@ -255,6 +271,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/auth/switch-org", s.auth(s.switchOrg))
 	s.mux.HandleFunc("GET /v1/orgs/{id}", s.auth(s.getOrg))
 	s.mux.HandleFunc("PATCH /v1/orgs/{id}", s.auth(s.updateOrg))
+	s.mux.HandleFunc("POST /v1/orgs/{id}/logo", s.auth(s.uploadOrgLogo))
+	s.mux.HandleFunc("DELETE /v1/orgs/{id}/logo", s.auth(s.deleteOrgLogo))
 	s.mux.HandleFunc("DELETE /v1/orgs/{id}", s.auth(s.deleteOrg))
 	s.mux.HandleFunc("POST /v1/orgs/{id}/transfer", s.auth(s.transferOrg))
 	s.mux.HandleFunc("GET /v1/orgs/{id}/audits", s.auth(s.listOrgAudits))
@@ -264,6 +282,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/orgs/{id}/leave", s.auth(s.leaveOrg))
 	s.mux.HandleFunc("GET /v1/orgs/{id}/invites", s.auth(s.listOrgInvites))
 	s.mux.HandleFunc("POST /v1/orgs/{id}/invites", s.auth(s.createOrgInvite))
+	s.mux.HandleFunc("POST /v1/orgs/{id}/invites/{hash}/resend", s.auth(s.resendOrgInvite))
 	s.mux.HandleFunc("DELETE /v1/orgs/{id}/invites/{hash}", s.auth(s.revokeOrgInvite))
 
 	s.mux.HandleFunc("GET /v1/nodes", s.requireRole("admin", s.listNodes))
@@ -272,6 +291,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /v1/nodes/join-command", s.requireRole("admin", s.joinCommand))
 	s.mux.HandleFunc("POST /v1/nodes/{id}/test", s.requireRole("admin", s.testNode))
 	s.mux.HandleFunc("POST /v1/nodes/{id}/doctor", s.requireRole("admin", s.doctorNode))
+	s.mux.HandleFunc("GET /v1/nodes/{id}/exec", s.wsAuth("node", "id", s.nodeExec))
 	s.mux.HandleFunc("DELETE /v1/nodes/{id}", s.requireRole("owner", s.deleteNode))
 
 	s.mux.HandleFunc("GET /v1/system/info", s.requireRole("admin", s.systemInfo))
@@ -388,10 +408,15 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/services/{id}/start", s.auth(s.serviceAction("start")))
 	s.mux.HandleFunc("POST /v1/services/{id}/stop", s.auth(s.serviceAction("stop")))
 	s.mux.HandleFunc("POST /v1/services/{id}/restart", s.auth(s.serviceAction("restart")))
+	s.mux.HandleFunc("GET /v1/databases/versions", s.auth(s.listDatabaseVersions))
+	s.mux.HandleFunc("GET /v1/services/{id}/connection", s.auth(s.serviceConnection))
+	s.mux.HandleFunc("PATCH /v1/services/{id}/access", s.auth(s.updateServiceAccess))
 	s.mux.HandleFunc("GET /v1/services/{id}/logs", s.auth(s.serviceLogs))
-	s.mux.HandleFunc("GET /v1/services/{id}/exec", s.auth(s.serviceExec))
-	s.mux.HandleFunc("GET /v1/services/{id}/console", s.auth(s.serviceConsole))
+	s.mux.HandleFunc("GET /v1/services/{id}/exec", s.wsAuth("exec", "id", s.serviceExec))
+	s.mux.HandleFunc("GET /v1/services/{id}/console", s.wsAuth("console", "id", s.serviceConsole))
 	s.mux.HandleFunc("GET /v1/services/{id}/stats", s.auth(s.serviceStats))
+	s.mux.HandleFunc("GET /v1/services/{id}/metrics", s.auth(s.serviceMetrics))
+	s.mux.HandleFunc("POST /v1/services/{id}/query", s.auth(s.serviceQuery))
 	s.mux.HandleFunc("POST /v1/services/{id}/backup", s.auth(s.backupService))
 	s.mux.HandleFunc("POST /v1/services/{id}/rollback/{job}", s.auth(s.rollbackService))
 	s.mux.HandleFunc("GET /v1/services/{id}/builds", s.auth(s.listServiceBuilds))
@@ -478,6 +503,15 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/jobs/{id}/verify", s.auth(s.verifyJob))
 	s.mux.HandleFunc("POST /v1/backups/runs/{id}/restore", s.auth(s.restoreJob))
 	s.mux.HandleFunc("POST /v1/backups/runs/{id}/verify", s.auth(s.verifyJob))
+	s.mux.HandleFunc("GET /v1/backups/runs/{id}/download", s.auth(s.downloadBackupRun))
+
+	s.mux.HandleFunc("GET /v1/email/config", s.auth(s.getEmailConfig))
+	s.mux.HandleFunc("PUT /v1/email/config", s.auth(s.putEmailConfig))
+	s.mux.HandleFunc("POST /v1/email/test", s.auth(s.sendTestEmail))
+	s.mux.HandleFunc("GET /v1/email/preferences", s.auth(s.getEmailPreferences))
+	s.mux.HandleFunc("PUT /v1/email/preferences", s.auth(s.putEmailPreferences))
+	s.mux.HandleFunc("GET /v1/email/logs", s.auth(s.listEmailLogs))
+	s.mux.HandleFunc("POST /v1/email/logs/{id}/retry", s.auth(s.retryEmailLog))
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {

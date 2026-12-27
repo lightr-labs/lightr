@@ -126,9 +126,10 @@ export function SetupView({ panelVersion, initialized }: SetupViewProps) {
   const onSubmit = async (values: SetupValues) => {
     setServerError(null);
     try {
-      await setup.mutateAsync(values);
+      const res = await setup.mutateAsync(values);
       toast.success("Workspace created.");
-      router.replace("/overview");
+      const target = res.org?.slug ? `/${encodeURIComponent(res.org.slug)}` : "/";
+      router.replace(target);
       router.refresh();
     } catch (err) {
       if (err instanceof ApiError && err.isSetupLocked) {

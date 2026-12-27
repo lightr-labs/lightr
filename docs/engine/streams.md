@@ -4,31 +4,31 @@ All unidirectional live streams send non-buffering headers (`Cache-Control: no-c
 
 ## 1. Live Deployment & Job Stream (`GET /v1/jobs/{id}/stream`)
 
-- Implemented in `install/jobs/`. Replays persisted NDJSON lines from `seq: 1`, deduplicates live pushes by `seq`, parses `[stage:<name>]` markers with automatic per-stage `duration_ms` timing, redacts active secrets before persisting or streaming, supports mid-stream cancellation (`POST /v1/jobs/{id}/cancel`), and forwards transparently to remote worker nodes.
+- Implemented in `engine/jobs/`. Replays persisted NDJSON lines from `seq: 1`, deduplicates live pushes by `seq`, parses `[stage:<name>]` markers with automatic per-stage `duration_ms` timing, redacts active secrets before persisting or streaming, supports mid-stream cancellation (`POST /v1/jobs/{id}/cancel`), and forwards transparently to remote worker nodes.
 - Ends cleanly with `{"event":"done","status":"...","exit_code":...}`.
 
 ## 2. Live Container Runtime Logs Stream (`GET /v1/services/{id}/logs`)
 
-- Implemented in `install/docker/logs.go` (`StreamServiceLogs`). Demuxes non-TTY Docker streams with `stdcopy.StdCopy`, compiles `search` regex once per stream, guards writes with a mutex, redacts service secrets, and performs seamless zero-downtime handoff when a deployment replaces the active container (emitting `{"event":"container_switched","old_id":"...","new_id":"...","ts":"..."}` without disconnecting the client).
+- Implemented in `engine/docker/logs.go` (`StreamServiceLogs`). Demuxes non-TTY Docker streams with `stdcopy.StdCopy`, compiles `search` regex once per stream, guards writes with a mutex, redacts service secrets, and performs seamless zero-downtime handoff when a deployment replaces the active container (emitting `{"event":"container_switched","old_id":"...","new_id":"...","ts":"..."}` without disconnecting the client).
 - Query parameters: `tail` (default `200`), `follow` (default `true`), `since`, `stream` (`all`/`stdout`/`stderr`), `search`. Forwards transparently for remote worker services.
 
 ## 3. Live Domain Access Logs Stream (`GET /v1/domains/{id}/logs`)
 
-- Implemented in `install/system/logs.go` (`StreamAccessLogs`). Tails `<data-dir>/logs/caddy-access.log` incrementally from a bounded tail window, detects file rotation/truncation, scrubs sensitive tokens, filters strictly to the authorized domain `hostname`, and forwards transparently for remote worker services.
+- Implemented in `engine/system/logs.go` (`StreamAccessLogs`). Tails `<data-dir>/logs/caddy-access.log` incrementally from a bounded tail window, detects file rotation/truncation, scrubs sensitive tokens, filters strictly to the authorized domain `hostname`, and forwards transparently for remote worker services.
 
 ## 4. Live Telemetry & Monitoring Stream (`GET /v1/system/stream`)
 
-- Implemented in `install/system/metrics.go` and `install/api/system.go`. Pushes `2s` NDJSON snapshots including CPU, memory, disk, network bytes and throughput rates (`rx_rate`, `tx_rate`), active jobs, container states, probes, and alerts.
+- Implemented in `engine/system/metrics.go` and `engine/api/system.go`. Pushes `2s` NDJSON snapshots including CPU, memory, disk, network bytes and throughput rates (`rx_rate`, `tx_rate`), active jobs, container states, probes, and alerts.
 - Platform `admin`/`owner` callers receive host-wide snapshots; org-scoped callers receive strictly filtered telemetry containing only their authorized organizations' services and active jobs.
 
 ## 5. Live Workspace State Bus Stream (`GET /v1/events/stream`)
 
-- Implemented in `install/api/events.go`. Organization-isolated in-memory pub/sub (`EventBus`) with bounded per-subscriber buffers (dropping slow consumers cleanly without blocking publishers) and guaranteed cleanup on disconnect.
+- Implemented in `engine/api/events.go`. Organization-isolated in-memory pub/sub (`EventBus`) with bounded per-subscriber buffers (dropping slow consumers cleanly without blocking publishers) and guaranteed cleanup on disconnect.
 - Publishes typed events (`service.state`, `job.started`, `job.finished`, `container.event`, `domain.dns`, `backup.finished`, `schedule.finished`, `node.status`).
 
 ## 6. Interactive Container Terminal WebSocket (`GET /v1/services/{id}/exec`)
 
-- Implemented in `install/docker/exec.go`. Full-duplex PTY shell with strict frontend `Origin` matching (`WSOriginPatterns`), JSON terminal resize control messages (`{"type":"resize","cols":N,"rows":M}`), idle timeout (`ExecIdleTimeout`), guaranteed process cleanup on disconnect, and transparent remote worker proxying.
+- Implemented in `engine/docker/exec.go`. Full-duplex PTY shell with strict frontend `Origin` matching (`WSOriginPatterns`), short-lived one-time ticket auth (`POST /v1/auth/ws-ticket` via panel `/api/ws`), JSON terminal resize control messages (`{"type":"resize","cols":N,"rows":M}`), idle timeout (`ExecIdleTimeout`), guaranteed process cleanup on disconnect, and transparent remote worker proxying.
 
 ## 7. Interactive Database Console WebSocket (`GET /v1/services/{id}/console`)
 
@@ -37,3 +37,8 @@ All unidirectional live streams send non-buffering headers (`Cache-Control: no-c
 ## 8. Host System & Reverse Proxy Logs Stream (`GET /v1/system/logs`)
 
 - Platform-owner-only read-only text stream (`lightr` or `caddy` unit allowlist only) with `15s` keepalive heartbeats, write-mutex safety, and secret redaction.
+
+## 9. Per-Resource Historical Metrics & Query Execution
+
+- **Historical Container Metrics (`GET /v1/services/{id}/metrics`)**: Queries SQLite `metrics` scoped by `service_id` for `15m`, `1h`, `6h`, or `24h` windows, returning `{service_id, range, points}` (`cpu_pct`, `mem_used`, `mem_limit`, `net_rx`, `net_tx`, `net_rx_rate`, `net_tx_rate`, `block_read`, `block_write`, `pids`, `healthy`). Live single-shot snapshots are served from `GET /v1/services/{id}/stats`.
+- **Bounded Database Query Execution (`POST /v1/services/{id}/query`)**: Non-interactive SQL/CLI execution via `docker.ExecOutput` with passwords strictly in env vars, `15s` timeout, `1 MiB` output cap, and `500`-row cap returning structured `{columns, rows, row_count, truncated, duration_ms, raw_output?, error?}`.

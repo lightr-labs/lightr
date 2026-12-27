@@ -196,7 +196,7 @@ export function FirewallView({ initialTab = "rules" }: { initialTab?: "rules" | 
       >
         <TabsList>
           <TabsTrigger value="rules">Rules</TabsTrigger>
-          <TabsTrigger value="lockouts">Lockouts &amp; bans</TabsTrigger>
+          <TabsTrigger value="lockouts">Lockouts</TabsTrigger>
         </TabsList>
 
         <TabsContent value="rules" className="flex flex-col gap-4 pt-4">

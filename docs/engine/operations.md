@@ -1,8 +1,11 @@
 # Operations
 
-## Backups & S3 Storage (`install/backup/`)
+## Backups & S3 Storage (`engine/backup/`)
 
-- Supports S3-compatible providers stored in `providers` (`kind="storage"`, drivers `r2`, `s3`, `minio`, `b2`). Cloudflare R2 defaults `region="auto"`; MinIO forces path-style addressing (`s3.go`).
+- Supports **Cloudflare R2**, **Amazon S3 / S3-compatible** (including MinIO and B2), and **Local** disk targets stored in `providers` (`kind="storage"`). Cloudflare R2 defaults `region="auto"`; MinIO forces path-style addressing (`s3.go`).
+- `GET /v1/backups/runs/{id}/download` allows `admin`+ download of local backup archives with path traversal confinement and `Cache-Control: no-store`.
+- PostgreSQL and pgvector volume mounts (`engine/docker/dbs.go`, `DBVolumePath`) automatically use `/var/lib/postgresql` for major version **>= 18** (`postgres:18`, `postgres:19`, `pgvector:pg18`, `pgvector:pg19`) and `/var/lib/postgresql/data` for major version **<= 17**.
+- Live database version catalog (`engine/docker/dbtags.go`) caches official Docker Hub non-Alpine tags for `18h` and falls back cleanly to late-2026 defaults when offline or rate-limited.
 - `TestStorage` verifies credentials using `HeadBucket` plus a temporary `PutObject`/`DeleteObject` probe.
 - `SnapshotState` uses SQLite `VACUUM INTO` for a hot, crash-consistent copy of `state.db` packaged with `config.yaml` (excluding `master.key` unless explicitly requested).
 - `DumpDB` supports `postgres`/`pgvector` (`pg_dump`), `mysql` (`mysqldump`), `mariadb` (`mariadb-dump`), `mongo` (`mongodump --archive`), `redis` (`redis-cli --rdb`), `valkey` (`valkey-cli --rdb`), and `clickhouse` (`clickhouse-client`).
@@ -11,46 +14,46 @@
 - `Restore` downloads from object storage or local disk, verifies SHA-256 strictly, decrypts if `.enc`, and restores into the target database container.
 - `Prune` retains the newest `retention` succeeded backup jobs per schedule and removes older remote/local artifacts and DB rows.
 
-## Cron Schedules (`install/cron/`)
+## Cron Schedules (`engine/cron/`)
 
 - Powered by `gocron/v2` with `WithSingletonMode(gocron.LimitModeReschedule)` so overlapping runs never stack (`engine.go`).
 - `Validate` enforces 5-field cron expressions.
 - Supports `backup`, `state`, `exec` (inside active container), and `oneoff` (`AutoRemove: true` ephemeral container with `256 MiB` RAM, `0.5` CPU, `128` PIDs) (`runner.go`).
 - Fires `cron.failed` notifications on failure or non-zero exit.
 
-## Notifications (`install/notify/`)
+## Notifications & Transactional Email (`engine/notify/`, `engine/email/`)
 
 - Non-blocking bounded async queue (`256` events, `2` workers) with 3-attempt quadratic backoff retry (`dispatch.go`).
-- Supports `discord`, `slack`, `telegram`, `email` (Resend API when `api_key` is set, otherwise SMTP), and HMAC-SHA256 signed `webhook` (`X-Lightr-Event`, `X-Lightr-Signature-256`) (`channels.go`).
-- Event constants: `deploy.success`, `deploy.failed`, `backup.success`, `backup.failed`, `container.crashed`, `container.oom`, `disk.high`, `system.boot`, `cron.failed`.
+- Supports `discord`, `slack`, `telegram`, `email` (dedicated Resend HTTP API subsystem with encrypted `email_configs`, per-event `email_preferences`, and durable `email_logs` retry outbox; SMTP fallback via notify), and HMAC-SHA256 signed `webhook` (`X-Lightr-Event`, `X-Lightr-Signature-256`) (`channels.go`).
+- Event constants: `deploy.success`, `deploy.failed`, `backup.success`, `backup.failed`, `container.crashed`, `container.oom`, `disk.high`, `system.boot`, `cron.failed`, plus email workflow events (`team.invite`, `team.role_updated`, `team.member_removed`, `auth.password_reset`, `auth.verification`, `auth.mfa_changed`, `auth.bruteforce`, `deploy.succeeded`, `database.lifecycle`, `tls.failed`, `tls.expiring`, `dns.mismatch`, `host.resource_high`, `firewall.rollback`, `migration.status`).
 
-## Monitoring (`install/monitor/`)
+## Monitoring (`engine/monitor/`)
 
 - Active HTTP/TCP probing checks running services and verified domains (HTTPS status, latency ms, TLS expiry days remaining).
 - Tracks sustained threshold breaches (`breach_window`), hysteresis recovery margin, cooldown deduplication, consecutive probe failures (`service.down` / `service.recovered`), and SSL expiry milestones (`14`, `7`, and `3` days).
 - Retains `raw` 60s metrics for `24h`, rolls older raw rows hourly into 15-minute `rollup` rows retained for `7d`, and prunes expired rows automatically.
 
-## Metrics & Reconciler (`install/system/`)
+## Metrics & Reconciler (`engine/system/`)
 
 - `Collector` samples host metrics every `60s` into `metrics`, prunes samples older than `24h` hourly, and emits `disk.high` (30-minute cooldown) when root or `data_dir` disk usage exceeds `85%`.
 - `Reconciler` runs an initial non-blocking `caddy.Sync`, waits asynchronously for Docker to respond, starts stopped containers with `state="running"`, and repeats every `5m`.
 - Docker event watcher (`docker/events.go`) monitors `die` and `oom` events, skipping intentional stops recorded by `lightr`.
 
-## Systemd Unit (`install/deploy/lightr.service`)
+## Systemd Unit (`engine/deploy/lightr.service`)
 
 - `ExecStart=/usr/local/bin/lightr serve --config /etc/lightr/config.yaml`
 - `Type=notify`, `WatchdogSec=30s`
 - `After=network-online.target`, `Wants=network-online.target docker.service caddy.service`
 - `Restart=always`, `RestartSec=1s`, `StartLimitIntervalSec=0`, `OOMScoreAdjust=-900`, `LimitNOFILE=65536`
 
-## Installer & Bundle (`install/scripts/`)
+## Installer & Bundle (`setup/`)
 
 - `install.sh`: Hardened Bash script (`set -euo pipefail`) checking root, Linux (`amd64`/`arm64`), and systemd; waits for Ubuntu/Debian `apt`/`dpkg` locks; installs Docker + Compose plugin, `railpack`, and native Caddy (bootstrapped with loopback admin API on port `2019`); prompts via `/dev/tty` (with `LIGHTR_HOST`, `LIGHTR_EMAIL`, `LIGHTR_UI_ORIGIN`, `LIGHTR_SKIP_DNS_CHECK` overrides) with zero Git config prompts; installs binary and unit, runs `lightr init`, starts services, and checks `/healthz`.
 - `bundle.sh`: Cross-compiles `CGO_ENABLED=0 GOOS=linux GOARCH=<arch> go build -trimpath -ldflags="-s -w -X main.Version=<version>" ./cmd` and packs `lightr`, `lightr.service`, and `install.sh` into a self-extracting Bash script (`install/dist/lightr-linux-<arch>.run`) using a single-quoted base64 `tar.gz` heredoc.
 
-## Tests (`install/tests/`)
+## Tests (`engine/tests/`)
 
-All Go tests live exclusively inside `install/tests/` (`all_test.go`) and run via `go test -race -timeout 60s -v ./tests/...`. Verified coverage spans the 36-table normalized schema, FK cascades, strict DTO redaction, HKDF subkeys and streaming AES-256-GCM backup encryption, Argon2id/TOTP/WebAuthn/OIDC/BYOK auth flows, multi-org teams and atomic moves, canonical bind allowlists, gzip bomb caps, sandbox `O_NOFOLLOW`/mode guards, WebSocket origin locking, live secret redaction, expanded SSRF/SMTP/CAA/cluster proxy hardening, CSRF Origin enforcement, fail-closed `rate_limit`, and concurrent job streaming.
+All Go tests live exclusively inside `engine/tests/` and run via `go test -race -timeout 150s ./tests/...`. Verified coverage spans the **41-table** normalized schema, FK cascades, transactional Resend email outbox and retry logic, official Docker Hub DB tag resolver and PG 18+ mount paths, bounded query command security and TSV parsing, strict DTO redaction, HKDF subkeys and streaming AES-256-GCM backup encryption, Argon2id/TOTP/WebAuthn/OIDC/BYOK auth flows, multi-org teams and atomic moves, canonical bind allowlists, gzip bomb caps, sandbox `O_NOFOLLOW`/mode guards, WebSocket origin locking, live secret redaction, expanded SSRF/SMTP/CAA/cluster proxy hardening, CSRF Origin enforcement, fail-closed `rate_limit`, and concurrent job streaming.
 
 ## Operational Reliability Guards
 

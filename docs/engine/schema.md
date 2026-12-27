@@ -1,8 +1,8 @@
 # Schema
 
-`install/core/migrations/001.sql` through `008.sql` define **36 normalized application tables** in SQLite with WAL mode, `busy_timeout=5000`, `synchronous=NORMAL`, and `foreign_keys=ON` enabled on every connection (`install/core/db.go`).
+`engine/core/migrations/001.sql`, `002_avatars.sql`, and `003_email.sql` define **41 normalized application tables** in SQLite with WAL mode, `busy_timeout=5000`, `synchronous=NORMAL`, and `foreign_keys=ON` enabled on every connection (`engine/core/db.go`).
 
-Migrations are embedded via `//go:embed migrations/001.sql`–`008.sql` and executed through `install/core/migrate.go`, which records version state in `goose_db_version`. Migration `008.sql` normalizes the schema from 21 to exactly **36** application tables inside a single atomic `BEGIN IMMEDIATE` transaction (recording version `8` inside the same transaction and running `PRAGMA foreign_key_check;` before `COMMIT`).
+Migrations are embedded via `//go:embed migrations/*.sql` and executed through `engine/core/migrate.go`, which records version state in `goose_db_version`. Baseline `001.sql` creates 38 core tables (including security scan tables), `002_avatars.sql` adds `orgs.logo_url` and `users.avatar_url`, and `003_email.sql` adds 3 normalized transactional email tables (`email_configs`, `email_preferences`, `email_logs`), bringing the schema to **41 application tables**.
 
 `core.DB.WithImmediateTx` provides explicit `BEGIN IMMEDIATE` transactions on pinned connections for race-sensitive writes. Polymorphic `scope_type`/`scope_id` columns are not used; all ownership uses explicit foreign keys.
 
@@ -66,8 +66,8 @@ erDiagram
 
 | Table | Primary Key | Foreign Keys & Delete Behavior | Key Columns |
 | --- | --- | --- | --- |
-| `orgs` | `id` | none | `name`, `slug` (UNIQUE NOCASE) |
-| `users` | `id` | none | `email` (UNIQUE), `username` (UNIQUE NOCASE), `name`, `password_hash`, `role`, `totp_enc`, `totp_enabled`, `totp_last_step`, `password_enabled`, `disabled` |
+| `orgs` | `id` | none | `name`, `slug` (UNIQUE NOCASE), `logo_url` |
+| `users` | `id` | none | `email` (UNIQUE), `username` (UNIQUE NOCASE), `name`, `avatar_url`, `password_hash`, `role`, `totp_enc`, `totp_enabled`, `totp_last_step`, `password_enabled`, `disabled` |
 | `user_recovery_codes` | `id` | `user_id` CASCADE | `code_hash` (UNIQUE), `used_at`, `created_at` |
 | `members` | `id` | `org_id` CASCADE, `user_id` CASCADE | `role` (`owner`, `admin`, `developer`, `viewer`), UNIQUE(`org_id`, `user_id`) |
 | `sessions` | `id` | `user_id` CASCADE, `org_id` SET NULL | `token_hash` (UNIQUE SHA-256), `ip`, `user_agent`, `expires_at` |
@@ -123,7 +123,17 @@ erDiagram
 | `audits` | `id` | `key_id` SET NULL, `user_id` SET NULL, `org_id` SET NULL | `method`, `path`, `resource`, `target_id`, `status`, `ip`, `created_at` |
 | `settings` | `key` | none | `value`, `secret` (`1` excluded from general reads/exports), `updated_at` |
 
-## Security Audit Tables (Migration `009.sql` — 38 Total Tables)
+## Security Audit Tables (38 Cumulative Tables)
 
 - `scans` (`id` PK, `mode` [`local`|`ai`], `provider`, `model`, `status`, `summary`, severity counts, `error`, `created_at`, `finished_at`).
 - `warnings` (`id` PK, `scan_id` FK -> `scans(id)` ON DELETE CASCADE, nullable `service_id` FK -> `services(id)` ON DELETE CASCADE, `severity`, `category`, `title`, `impact`, `remediation`, `fingerprint`, `source` [`local`|`ai`], `status` [`active`|`acknowledged`|`dismissed`], `created_at`, `updated_at`).
+
+## Transactional Email & Outbox Tables (`003_email.sql` — 41 Total Tables)
+
+| Table | Primary Key | Foreign Keys & Delete Behavior | Key Columns |
+| --- | --- | --- | --- |
+| `email_configs` | `id` | `org_id` CASCADE (UNIQUE nullable; NULL = platform default) | `provider` (`resend`), `api_key_enc` (AES-256-GCM + AAD), `from_name`, `from_email`, `reply_to`, `endpoint`, `enabled`, `created_at`, `updated_at` |
+| `email_preferences` | `id` | `config_id` CASCADE | `event_type`, `enabled`, `updated_at`, UNIQUE(`config_id`, `event_type`) |
+| `email_logs` | `id` | `org_id` SET NULL | `event_type`, `recipient`, `subject`, `body_text`, `body_html`, `idempotency_key` (UNIQUE), `status` (`queued`/`sent`/`failed`/`skipped`), `provider_message_id`, `attempts`, `last_error`, `next_attempt_at`, `created_at`, `sent_at` |
+
+Indexes: `idx_email_logs_status_next (status, next_attempt_at)` and `idx_email_logs_org_created (org_id, created_at DESC)`.

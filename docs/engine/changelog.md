@@ -1,5 +1,37 @@
 # Changelog
 
+## 1.0.0-beta
+
+Release Date: 2026-12-27
+Protocol Compatibility: Revision 1 (paired `engine/` + `panel/` 1.0.0 release candidate)
+Channel: `beta` (promoted from `test`; pre-release only — production installs accept only `v1.0.0` with `"channel": "light"`)
+
+### New Capabilities
+- **First Synchronized 1.0.0 Beta Release (`engine/` + `panel/`)**: Both-sides major milestone bumping root `VERSION`, `engine/VERSION`, and `panel/VERSION` in exact parity to `1.0.0`.
+- **Resend Transactional Email Subsystem**: Added normalized SQLite tables (`email_configs`, `email_preferences`, `email_logs`), Go HTTP API driver (`engine/email/`), encrypted API key storage (HKDF + AES-256-GCM AAD), masked config reads, live test send, bounded async retry outbox, per-event workflow toggles, automatic hooks across team invites/role changes/removals/auth/deploys/backups/TLS/firewall, and dedicated panel configuration and delivery log UI.
+- **Live Official Database Version Catalog**: Added cached Docker Hub tag resolver (`engine/docker/dbtags.go`, `GET /v1/databases/versions`) defaulting to current non-Alpine releases (PostgreSQL `19`, pgvector `pg19`, MySQL `9.7`, MariaDB `12.3`, Redis `8`, Valkey `9.2`, MongoDB `9.0`, ClickHouse `26`), custom tag override, automatic blank-field credential generation, and PostgreSQL/pgvector 18+ `/var/lib/postgresql` volume path handling (`/var/lib/postgresql/data` for `<= 17`).
+- **Inline Automatic DNS, CNAME & RFC 8659 CAA Verification**: Upgraded `engine/dns/verify.go` with exact required record tables, server target IPs, wildcard checks, and automatic inline verification across Domains, Rules, Wildcard Preview, and Workload/Database domain tabs.
+- **Per-Resource Metrics, Bounded Query Console & Archive Download**: Added `GET /v1/services/{id}/metrics`, `POST /v1/services/{id}/query`, `GET /v1/services/{id}/connection`, `PATCH /v1/services/{id}/access` (default-off external DB TCP access), and `GET /v1/backups/runs/{id}/download`.
+- **Decoupled Next.js 16 Panel**: Complete org-scoped workspace (`/[slug]/*`) with uniform full-width layout (`shell.tsx` `<main>`), permanent sidebar navigation, unified Settings tabs, HugeIcons only, bundled local brand SVG logos under `panel/public/logos/`, user avatar and org logo uploads (`002_avatars.sql`), connected Git repository/branch pickers, cohesive database and workload workspaces, `@xterm/xterm` terminal, dark log viewer, and server-side `/api/engine/[...path]` + `/api/ws` proxy boundaries.
+
+### Improvements and Optimizations
+- Fixed proxy timeouts (`300s`), buffered request body forwarding with exact `Content-Length`, persistent HTTP connection reuse, and actionable non-JSON error propagation in `/api/engine/[...path]`.
+- Standardized full-width page geometry across every org route, form, and Settings tab by removing all page-level `max-w-*` and `mx-auto` caps.
+- Updated `README.md` and `docs/` to reflect exact `engine/` paths, **41** normalized SQLite tables, implemented `panel/` status, and the `test → beta → rc → light` promotion flow.
+
+### Security Hardening
+- Kept `API_KEY`, `API_URL`, and `PANEL_URL` strictly server-side behind `/api/engine/[...path]` and short-lived WebSocket tickets (`POST /v1/auth/ws-ticket`).
+- Encrypted Resend API keys with HKDF + AES-256-GCM AAD, redacted secrets from logs and responses, enforced non-shell-interpolated env-var password passing for `POST /v1/services/{id}/query`, confined backup archive downloads to `BackupsDir()`, and kept database external TCP access disabled by default.
+
+### Bug Fixes
+- Fixed database auto-deploy on creation and auto-deploy on `start` when no container exists yet.
+- Fixed blank database title fallbacks on detail pages and removed raw `"Failed to fetch"` errors across mutations.
+- Cleaned up stale `install/` path references and outdated table counts across documentation.
+
+### Schema, Migration, or Upgrade Notes
+- Applies `002_avatars.sql` (`orgs.logo_url`, `users.avatar_url`) and `003_email.sql` (`email_configs`, `email_preferences`, `email_logs`), bringing the schema from 38 to **41 normalized application tables**.
+- Existing `0.3.x` remote engine binaries must be upgraded to `1.0.0` to serve `/v1/databases/versions`, `/v1/services/{id}/connection`, `/v1/services/{id}/access`, `/v1/services/{id}/metrics`, `/v1/services/{id}/query`, `/v1/backups/runs/{id}/download`, and `/v1/email/*`.
+
 ## 0.1.1
 
 Release Date: 2026-12-27
@@ -214,7 +246,7 @@ Multi-organization hierarchy, org-scoped teams/invites, preview org enforcement,
 
 ## 1.5.0
 
-Zero-IP internal service codes, mandatory wildcard preview domains, and Vercel-style logged-in-only preview protection inside `install/` (strictly 16 tables via additive `migrations/005.sql`):
+Zero-IP internal service codes, mandatory wildcard preview domains, and logged-in-only preview protection inside `install/` (strictly 16 tables via additive `migrations/005.sql`):
 
 - **Permanent Internal Service Codes (`core/code.go`, `docker/network.go`, `docker/dbs.go`)**: Added immutable `services.code` (`<sanitized_name>-<6_alnum>`, unique index), zero public host port guardrail (`ValidateInternalSpec`), atomic `SwapAlias` cutover after healthcheck, and code-based `DBConnURL` + env interpolation (never raw IPs).
 - **Production vs. Wildcard Preview Domains (`caddy/preview.go`, `caddy/compile.go`)**: Added `domains.kind` (`prod`/`preview`), mandatory verified wildcard preview domain check (`settings`), random `<slug>-<6_alnum>.<wildcard_base>` preview URLs, Cloudflare DNS-01 wildcard policy support, and Caddy On-Demand TLS `GET /v1/preview/ask` validation.

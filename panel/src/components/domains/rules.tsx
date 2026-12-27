@@ -11,6 +11,8 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { useState } from "react";
 import { toast } from "sonner";
 
+import { DnsInlineCheck, isDomainFullyReady } from "@/components/domains/check";
+import { StateBadge } from "@/components/shared/badge";
 import { ConfirmDialog } from "@/components/shared/confirm";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -47,9 +49,20 @@ import { RULE_KINDS } from "@/lib/learning";
 
 type Domain = components["schemas"]["DomainDTO"];
 
-export function RulesPanel({ domains = [] }: { domains?: Domain[] }) {
+export function RulesPanel({
+  domains = [],
+  serverIpv4,
+  serverIpv6,
+  serverHostname,
+}: {
+  domains?: Domain[];
+  serverIpv4?: string;
+  serverIpv6?: string;
+  serverHostname?: string;
+}) {
   const [selectedDomain, setSelectedDomain] = useState("global");
   const domainId = selectedDomain === "global" ? undefined : selectedDomain;
+  const boundDomain = domainId ? domains.find((d) => d.id === domainId) : undefined;
   const { data: rules = [], isLoading, error } = useRules(domainId);
   const create = useCreateRule();
   const update = useUpdateRule();
@@ -113,12 +126,35 @@ export function RulesPanel({ domains = [] }: { domains?: Domain[] }) {
               <SelectItem value="global" className="font-mono text-xs">global</SelectItem>
               {domains.map((d) => (
                 <SelectItem key={d.id} value={d.id} className="font-mono text-xs">
-                  {d.hostname}
+                  <span className="flex min-w-0 flex-1 items-center justify-between gap-2">
+                    <span className="truncate">{d.hostname}</span>
+                    <StateBadge
+                      state={d.dns_status || "pending"}
+                      label={(d.dns_status || "pending").replace(/_/g, " ")}
+                    />
+                  </span>
                 </SelectItem>
               ))}
             </SelectGroup>
           </SelectContent>
         </Select>
+      )}
+
+      {boundDomain && (
+        <DnsInlineCheck
+          key={boundDomain.id}
+          hostname={boundDomain.hostname}
+          domainId={boundDomain.id}
+          wildcard={boundDomain.hostname.startsWith("*.")}
+          initialDnsStatus={boundDomain.dns_status}
+          initialSslStatus={boundDomain.ssl_status}
+          serverIpv4={serverIpv4}
+          serverIpv6={serverIpv6}
+          serverHostname={serverHostname}
+          autoCheck={!isDomainFullyReady(boundDomain.dns_status, boundDomain.ssl_status)}
+          compact
+          showRecords
+        />
       )}
 
       <div className="flex flex-col gap-2.5 rounded-lg border bg-card p-3 shadow-card">
@@ -216,7 +252,7 @@ export function RulesPanel({ domains = [] }: { domains?: Domain[] }) {
                       </div>
                     </TableCell>
                     <TableCell className="py-2 font-mono text-xs text-muted-foreground">{r.kind}</TableCell>
-                    <TableCell className="max-w-[160px] truncate py-2 font-mono text-xs text-muted-foreground">
+                    <TableCell className="truncate py-2 font-mono text-xs text-muted-foreground">
                       {isOpen ? revealed[r.id] : r.config}
                     </TableCell>
                     <TableCell className="py-2 font-mono text-xs">{r.priority}</TableCell>

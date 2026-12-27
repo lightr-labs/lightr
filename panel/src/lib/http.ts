@@ -16,7 +16,7 @@ const AGENT_OPTIONS: https.AgentOptions = {
   maxSockets: 64,
   maxFreeSockets: 16,
   scheduling: "lifo",
-  timeout: 60_000,
+  timeout: 300_000,
 };
 
 function getAgent(protocol: string): http.Agent | https.Agent {
@@ -83,9 +83,10 @@ export function pooledRequest(
   init: {
     method?: string;
     headers?: HeadersInit;
-    body?: ReadableStream<Uint8Array> | null;
+    body?: Buffer | ReadableStream<Uint8Array> | null;
     signal?: AbortSignal;
     stream?: boolean;
+    timeoutMs?: number;
   } = {},
 ): Promise<UpstreamResponse> {
   const target = new URL(rawUrl);
@@ -155,6 +156,10 @@ export function pooledRequest(
       }
     }
 
+    req.setTimeout(init.timeoutMs ?? 300_000, () => {
+      req.destroy(new Error("Upstream engine request timed out."));
+    });
+
     req.on("error", (err) => {
       if (settled) return;
       settled = true;
@@ -162,11 +167,15 @@ export function pooledRequest(
     });
 
     if (init.body && method !== "GET" && method !== "HEAD") {
-      const nodeBody = Readable.fromWeb(
-        init.body as unknown as Parameters<typeof Readable.fromWeb>[0],
-      );
-      nodeBody.on("error", (err) => req.destroy(err));
-      nodeBody.pipe(req);
+      if (Buffer.isBuffer(init.body)) {
+        req.end(init.body);
+      } else {
+        const nodeBody = Readable.fromWeb(
+          init.body as unknown as Parameters<typeof Readable.fromWeb>[0],
+        );
+        nodeBody.on("error", (err) => req.destroy(err));
+        nodeBody.pipe(req);
+      }
     } else {
       req.end();
     }

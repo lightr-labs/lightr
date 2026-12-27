@@ -224,7 +224,7 @@ export function EnvEditor({
                         )}
                       </div>
                     </TableCell>
-                    <TableCell className="max-w-[180px] truncate py-2 font-mono text-xs text-muted-foreground">
+                    <TableCell className="truncate py-2 font-mono text-xs text-muted-foreground">
                       {isOpen ? revealed[env.id] : env.value}
                     </TableCell>
                     <TableCell className="py-2 text-right">

@@ -146,7 +146,7 @@ export function EventsPanel() {
                   <TableCell className="py-2">
                     {evt.status ? <StateBadge state={evt.status} /> : "—"}
                   </TableCell>
-                  <TableCell className="max-w-[360px] truncate py-2 font-mono text-xs text-muted-foreground">
+                  <TableCell className="truncate py-2 font-mono text-xs text-muted-foreground">
                     {evt.message ?? "—"}
                   </TableCell>
                 </TableRow>

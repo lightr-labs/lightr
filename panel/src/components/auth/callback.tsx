@@ -52,7 +52,7 @@ export function CallbackView({ panelVersion }: { panelVersion: string }) {
         sessionStorage.removeItem("lightr_oauth_kind");
         sessionStorage.removeItem("lightr_oauth_state");
         toast.success("Signed in.");
-        router.replace("/overview");
+        router.replace("/");
         router.refresh();
       })
       .catch((err) => {

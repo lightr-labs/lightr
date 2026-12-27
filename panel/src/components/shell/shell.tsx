@@ -3,8 +3,6 @@
 import {
   Alert02Icon,
   ArrowDown01Icon,
-  Building02Icon,
-  ChevronsDownUpIcon,
   Logout01Icon,
   Menu01Icon,
   Moon02Icon,
@@ -14,7 +12,7 @@ import {
   SidebarLeft01Icon,
   Sun03Icon,
   Tick02Icon,
-  UserCircleIcon,
+  UnfoldMoreIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import Link from "next/link";
@@ -30,27 +28,18 @@ import {
 } from "react";
 import { toast } from "sonner";
 
+import { MediaAvatar } from "@/components/shared/avatar";
 import { BrandMark } from "@/components/shell/brand";
 import { OrgProvider } from "@/components/shell/context";
 import { StatusDot, getStatusLabel } from "@/components/shell/dot";
 import {
   NAV_HOME,
-  NAV_ITEMS,
   NAV_SECTIONS,
   ROUTE_TITLES,
   type NavItem,
 } from "@/components/shell/nav";
+import { GlobalPalette } from "@/components/shell/palette";
 import { Button } from "@/components/ui/button";
-import {
-  CommandDialog,
-  CommandEmpty,
-  CommandGroup,
-  CommandInput,
-  CommandItem,
-  CommandList,
-  CommandSeparator,
-  CommandShortcut,
-} from "@/components/ui/command";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -140,6 +129,14 @@ function isRouteActive(logicalPath: string, href: string): boolean {
   if (href === "/overview") {
     return logicalPath === "/" || logicalPath === "/overview";
   }
+  if (href === "/blueprints") {
+    return (
+      logicalPath === "/blueprints" ||
+      logicalPath.startsWith("/blueprints/") ||
+      logicalPath === "/templates" ||
+      logicalPath.startsWith("/templates/")
+    );
+  }
   return logicalPath === href || logicalPath.startsWith(`${href}/`);
 }
 
@@ -157,40 +154,44 @@ function NavRow({
   active,
   collapsed,
   onNavigate,
+  onHover,
 }: {
   item: NavItem;
   href: string;
   active: boolean;
   collapsed: boolean;
   onNavigate?: () => void;
+  onHover?: () => void;
 }) {
   const linkEl = (
     <Link
       href={href}
       prefetch={item.href === "/overview"}
+      onMouseEnter={onHover}
       onClick={onNavigate}
       aria-current={active ? "page" : undefined}
+      title={collapsed ? item.label : undefined}
       className={cn(
-        "flex h-9 w-full min-w-0 items-center overflow-hidden rounded-lg transition-[color,background-color] duration-150 ease-[var(--ease-out-ui)]",
+        "flex h-9 w-full min-w-0 items-center overflow-hidden rounded-lg text-left transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/25",
         active
-          ? "bg-sidebar-accent font-medium text-sidebar-accent-foreground shadow-[inset_0_0_0_1px_var(--sidebar-border)]"
-          : "text-sidebar-foreground/75 hover:bg-sidebar-accent/65 hover:text-sidebar-foreground",
+          ? "bg-neutral-100 text-black dark:bg-neutral-800 dark:text-white"
+          : "text-neutral-700 hover:bg-neutral-100/70 hover:text-black active:bg-neutral-100 active:text-black dark:text-neutral-300 dark:hover:bg-neutral-800/70 dark:hover:text-white dark:active:bg-neutral-800 dark:active:text-white",
       )}
     >
       <span className="flex size-9 shrink-0 items-center justify-center">
         <HugeiconsIcon
           icon={item.icon}
-          className={cn(
-            "size-[17px] shrink-0 transition-colors duration-150",
-            active ? "text-sidebar-accent-foreground" : "text-muted-foreground",
-          )}
-          strokeWidth={1.85}
+          size={18}
+          strokeWidth={2}
+          className="size-[18px] shrink-0 transition-colors duration-150"
         />
       </span>
       <span
         className={cn(
-          "min-w-0 truncate whitespace-nowrap pr-2.5 text-[13.5px] font-medium leading-none transition-opacity duration-150",
-          collapsed ? "w-0 opacity-0 pointer-events-none pr-0" : "flex-1 opacity-100",
+          "overflow-hidden whitespace-nowrap text-[14.5px] font-medium leading-normal transition-all duration-200 ease-in-out",
+          collapsed
+            ? "pointer-events-none m-0 w-0 max-w-0 flex-none p-0 opacity-0"
+            : "max-w-[155px] flex-1 pl-1 opacity-100",
         )}
       >
         {item.label}
@@ -210,6 +211,38 @@ function NavRow({
   return linkEl;
 }
 
+function SidebarSectionHeader({
+  label,
+  collapsed,
+}: {
+  label: string;
+  collapsed: boolean;
+}) {
+  return (
+    <div className="relative my-1 flex h-5 shrink-0 items-center overflow-hidden">
+      <span
+        className={cn(
+          "truncate px-2 text-[11px] font-semibold uppercase tracking-wider text-neutral-600 transition-all duration-200 ease-in-out dark:text-neutral-400",
+          collapsed
+            ? "pointer-events-none m-0 w-0 max-w-0 flex-none p-0 opacity-0"
+            : "max-w-[160px] opacity-100",
+        )}
+      >
+        {label}
+      </span>
+      <div
+        aria-hidden="true"
+        className={cn(
+          "absolute inset-0 flex items-center justify-center transition-opacity duration-200 ease-in-out",
+          collapsed ? "opacity-100" : "pointer-events-none opacity-0",
+        )}
+      >
+        <div className="w-5 border-t border-neutral-200/80 dark:border-neutral-800" />
+      </div>
+    </div>
+  );
+}
+
 function SidebarNav({
   collapsed,
   logicalPath,
@@ -221,75 +254,71 @@ function SidebarNav({
   orgSlug: string | null;
   onNavigate?: () => void;
 }) {
+  const router = useRouter();
+  const homeTarget = orgHref(orgSlug, NAV_HOME.href);
+
   return (
-    <nav className="flex flex-col gap-3 px-1.5 py-2.5" aria-label="Primary">
+    <div className="space-y-3 px-1.5 py-2">
       <div>
         <NavRow
           item={NAV_HOME}
-          href={orgHref(orgSlug, NAV_HOME.href)}
+          href={homeTarget}
           active={isRouteActive(logicalPath, NAV_HOME.href)}
           collapsed={collapsed}
           onNavigate={onNavigate}
+          onHover={() => router.prefetch(homeTarget)}
         />
       </div>
 
-      {NAV_SECTIONS.map((section) => (
-        <div key={section.title} className="flex flex-col gap-1">
-          <div className="relative flex h-5 shrink-0 items-center overflow-hidden">
-            <span
-              className={cn(
-                "truncate px-2.5 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-muted-foreground transition-opacity duration-150",
-                collapsed ? "w-0 opacity-0 pointer-events-none px-0" : "opacity-100",
-              )}
-            >
-              {section.title}
-            </span>
-            <div
-              className={cn(
-                "pointer-events-none absolute inset-0 flex items-center justify-center transition-opacity duration-150",
-                collapsed ? "opacity-100" : "opacity-0",
-              )}
-              aria-hidden="true"
-            >
-              <div className="w-5 border-t border-sidebar-border" />
-            </div>
+      {NAV_SECTIONS.map((section) => {
+        const items = section.items.filter((i) => i.href !== NAV_HOME.href);
+        if (items.length === 0) return null;
+        return (
+          <div key={section.title} className="space-y-1">
+            <SidebarSectionHeader label={section.title} collapsed={collapsed} />
+            <nav className="space-y-1" aria-label={section.title}>
+              {items.map((item) => {
+                const target = orgHref(orgSlug, item.href);
+                return (
+                  <NavRow
+                    key={item.href}
+                    item={item}
+                    href={target}
+                    active={isRouteActive(logicalPath, item.href)}
+                    collapsed={collapsed}
+                    onNavigate={onNavigate}
+                    onHover={() => router.prefetch(target)}
+                  />
+                );
+              })}
+            </nav>
           </div>
-
-          <div className="flex flex-col gap-0.5">
-            {section.items.map((item) => (
-              <NavRow
-                key={item.href}
-                item={item}
-                href={orgHref(orgSlug, item.href)}
-                active={isRouteActive(logicalPath, item.href)}
-                collapsed={collapsed}
-                onNavigate={onNavigate}
-              />
-            ))}
-          </div>
-        </div>
-      ))}
-    </nav>
+        );
+      })}
+    </div>
   );
 }
 
 function SidebarFooter({
   collapsed,
   status,
-  panelVersion,
+  user,
+  orgSlug,
+  onLogout,
   onNavigate,
 }: {
   collapsed: boolean;
   status: EngineStatus;
-  panelVersion: string;
+  user: Principal | null;
+  orgSlug: string | null;
+  onLogout: () => void;
   onNavigate?: () => void;
 }) {
   const statusLabel = getStatusLabel(status.state);
-  const hostLabel = status.engineHost ?? "No engine";
-  const versionLine = status.engineVersion
-    ? `v${panelVersion} · eng ${status.engineVersion}`
-    : `v${panelVersion}`;
   const needsAttention = status.state !== "connected";
+  const displayName = user?.name || user?.username || user?.role || "Account";
+  const handle = user?.email || user?.username || user?.role || "";
+  const avatarUrl = (user as (Principal & { avatar_url?: string }) | null)?.avatar_url;
 
   const alertEl = needsAttention ? (
     <div className="shrink-0 px-1.5 pb-2">
@@ -300,14 +329,9 @@ function SidebarFooter({
               href="/connect"
               onClick={onNavigate}
               aria-label={statusLabel}
-              className={cn(
-                "mx-auto flex size-9 items-center justify-center rounded-lg border transition-colors",
-                status.state === "unreachable"
-                  ? "border-status-unreachable/30 bg-status-unreachable/10 text-status-unreachable hover:bg-status-unreachable/15"
-                  : "border-status-unconfigured/30 bg-status-unconfigured/10 text-status-unconfigured hover:bg-status-unconfigured/15",
-              )}
+              className="mx-auto flex size-9 items-center justify-center rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-600 transition-colors hover:bg-amber-500/20 dark:border-amber-400/30 dark:bg-amber-400/10 dark:text-amber-400 dark:hover:bg-amber-400/20"
             >
-              <HugeiconsIcon icon={Alert02Icon} className="size-4" strokeWidth={1.85} />
+              <HugeiconsIcon icon={Alert02Icon} size={15} className="size-3.5" strokeWidth={2} />
             </Link>
           </TooltipTrigger>
           <TooltipContent side="right">
@@ -318,28 +342,16 @@ function SidebarFooter({
         <Link
           href="/connect"
           onClick={onNavigate}
-          className={cn(
-            "flex items-center gap-2.5 rounded-lg border p-2 transition-colors",
-            status.state === "unreachable"
-              ? "border-status-unreachable/25 bg-status-unreachable/8 hover:bg-status-unreachable/12"
-              : "border-status-unconfigured/25 bg-status-unconfigured/8 hover:bg-status-unconfigured/12",
-          )}
+          className="flex w-full items-center gap-2.5 rounded-xl border border-amber-500/25 bg-amber-500/10 p-2.5 transition-colors hover:bg-amber-500/15 dark:border-amber-400/25 dark:bg-amber-400/10 dark:hover:bg-amber-400/15"
         >
-          <span
-            className={cn(
-              "flex size-7 shrink-0 items-center justify-center rounded-md",
-              status.state === "unreachable"
-                ? "bg-status-unreachable/15 text-status-unreachable"
-                : "bg-status-unconfigured/15 text-status-unconfigured",
-            )}
-          >
-            <HugeiconsIcon icon={Alert02Icon} className="size-3.5" strokeWidth={1.85} />
+          <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-amber-500/20 text-amber-700 dark:bg-amber-400/20 dark:text-amber-300">
+            <HugeiconsIcon icon={Alert02Icon} size={15} className="size-3.5" strokeWidth={2} />
           </span>
           <span className="min-w-0 flex-1">
-            <span className="block truncate text-[12px] font-semibold leading-tight text-foreground">
+            <span className="block truncate text-[13px] font-semibold leading-tight text-neutral-800 dark:text-neutral-200">
               Engine {statusLabel.toLowerCase()}
             </span>
-            <span className="mt-0.5 block truncate font-mono text-[10.5px] leading-tight text-muted-foreground">
+            <span className="mt-0.5 block truncate text-xs leading-tight text-neutral-500 dark:text-neutral-400">
               Check connection
             </span>
           </span>
@@ -348,57 +360,144 @@ function SidebarFooter({
     </div>
   ) : null;
 
-  const footerLink = (
-    <Link
-      href="/connect"
-      onClick={onNavigate}
-      aria-label={`Engine status: ${statusLabel}`}
-      className="flex h-9 w-full min-w-0 items-center overflow-hidden rounded-lg transition-colors duration-150 hover:bg-sidebar-accent/70"
+  if (!user) {
+    return alertEl ? <div className="shrink-0">{alertEl}</div> : null;
+  }
+
+  const profileTrigger = (
+    <button
+      type="button"
+      aria-label="Account menu"
+      title={collapsed ? displayName : undefined}
+      className="flex h-9 w-full min-w-0 items-center overflow-hidden rounded-lg text-left text-black transition-colors duration-150 hover:bg-neutral-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/25 data-[state=open]:bg-neutral-100 dark:text-white dark:hover:bg-neutral-800 dark:data-[state=open]:bg-neutral-800"
     >
       <span className="flex size-9 shrink-0 items-center justify-center">
-        <StatusDot state={status.state} />
+        <MediaAvatar
+          src={avatarUrl}
+          alt={displayName}
+          fallback={displayName}
+          size="sm"
+        />
       </span>
       <span
         className={cn(
-          "flex min-w-0 flex-col overflow-hidden transition-opacity duration-150",
-          collapsed ? "w-0 opacity-0 pointer-events-none" : "flex-1 opacity-100 pr-1",
+          "min-w-0 overflow-hidden whitespace-nowrap transition-all duration-200 ease-in-out",
+          collapsed
+            ? "pointer-events-none m-0 w-0 max-w-0 flex-none p-0 opacity-0"
+            : "max-w-[150px] flex-1 pl-1 opacity-100",
         )}
       >
-        <span className="truncate font-mono text-[11.5px] font-medium leading-tight text-sidebar-foreground">
-          {hostLabel}
+        <span className="block truncate text-[13px] font-semibold leading-tight text-neutral-800 dark:text-neutral-200">
+          {displayName}
         </span>
-        <span className="mt-0.5 truncate whitespace-nowrap font-mono text-[10px] leading-tight text-muted-foreground">
-          {versionLine}
-        </span>
+        {handle && (
+          <span className="mt-0.5 block truncate text-xs leading-tight text-neutral-600 dark:text-neutral-400">
+            {handle}
+          </span>
+        )}
       </span>
       <span
         className={cn(
-          "flex shrink-0 items-center justify-center text-muted-foreground transition-opacity duration-150",
-          collapsed ? "w-0 opacity-0 pointer-events-none" : "pr-1.5 opacity-100",
+          "flex shrink-0 items-center overflow-hidden transition-all duration-200 ease-in-out",
+          collapsed
+            ? "pointer-events-none m-0 w-0 max-w-0 flex-none p-0 opacity-0"
+            : "mr-1 ml-auto size-4 max-w-4 opacity-100",
         )}
-        aria-hidden="true"
       >
-        <HugeiconsIcon icon={ChevronsDownUpIcon} className="size-3.5" strokeWidth={1.75} />
+        <HugeiconsIcon
+          icon={UnfoldMoreIcon}
+          size={14}
+          strokeWidth={2}
+          className="size-3.5 shrink-0 text-neutral-400"
+        />
       </span>
-    </Link>
+    </button>
   );
 
   return (
     <div className="shrink-0">
       {alertEl}
-      <div className="flex h-14 items-center border-t border-sidebar-border px-1.5">
-        {collapsed ? (
-          <Tooltip>
-            <TooltipTrigger asChild>{footerLink}</TooltipTrigger>
-            <TooltipContent side="right">
-              {statusLabel}
-              {status.engineHost ? ` · ${status.engineHost}` : ""}
-              {` · v${panelVersion}`}
-            </TooltipContent>
-          </Tooltip>
-        ) : (
-          footerLink
-        )}
+      <div className="flex h-14 shrink-0 items-center border-t border-neutral-100 px-1.5 dark:border-neutral-800">
+        <DropdownMenu>
+          {collapsed ? (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <DropdownMenuTrigger asChild>{profileTrigger}</DropdownMenuTrigger>
+              </TooltipTrigger>
+              <TooltipContent side="right">{displayName}</TooltipContent>
+            </Tooltip>
+          ) : (
+            <DropdownMenuTrigger asChild>{profileTrigger}</DropdownMenuTrigger>
+          )}
+          <DropdownMenuContent
+            side={collapsed ? "right" : "top"}
+            align="start"
+            sideOffset={8}
+            collisionPadding={8}
+            className="w-56 rounded-xl shadow-xl"
+          >
+            <DropdownMenuLabel className="flex flex-col gap-0.5 font-normal">
+              <div className="flex items-center justify-between gap-2">
+                <span className="truncate text-xs font-medium text-foreground">
+                  {displayName}
+                </span>
+                {user.role && (
+                  <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
+                    {user.role}
+                  </span>
+                )}
+              </div>
+              {user.email && (
+                <span className="truncate text-[11px] text-muted-foreground">
+                  {user.email}
+                </span>
+              )}
+            </DropdownMenuLabel>
+            <DropdownMenuSeparator />
+            <DropdownMenuGroup>
+              <DropdownMenuItem asChild onClick={onNavigate}>
+                <Link href={orgHref(orgSlug, "/settings/general")}>
+                  <HugeiconsIcon
+                    icon={Settings02Icon}
+                    className="size-4"
+                    strokeWidth={1.75}
+                  />
+                  Profile and settings
+                </Link>
+              </DropdownMenuItem>
+              <DropdownMenuItem asChild onClick={onNavigate}>
+                <Link
+                  href={
+                    status.state === "connected"
+                      ? orgHref(orgSlug, "/settings/engine")
+                      : "/connect"
+                  }
+                >
+                  <HugeiconsIcon
+                    icon={PlugSocketIcon}
+                    className="size-4"
+                    strokeWidth={1.75}
+                  />
+                  Engine settings
+                </Link>
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                variant="destructive"
+                onSelect={() => {
+                  onNavigate?.();
+                  onLogout();
+                }}
+              >
+                <HugeiconsIcon
+                  icon={Logout01Icon}
+                  className="size-4"
+                  strokeWidth={1.75}
+                />
+                Sign out
+              </DropdownMenuItem>
+            </DropdownMenuGroup>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
     </div>
   );
@@ -532,29 +631,34 @@ export function AppShell({
         {/* Desktop collapsible sidebar */}
         <aside
           className={cn(
-            "hidden h-full shrink-0 flex-col overflow-hidden border-r border-sidebar-border bg-sidebar transition-[width] duration-200 ease-[var(--ease-out-ui)] md:flex",
+            "box-content hidden h-full shrink-0 flex-col overflow-hidden border-r border-neutral-200/80 bg-white transition-[width] duration-200 ease-in-out dark:border-neutral-800 dark:bg-neutral-900 md:flex",
             collapsed ? "w-12" : "w-60",
           )}
         >
-          <div className="flex h-14 shrink-0 items-center overflow-hidden border-b border-sidebar-border px-1.5">
+          <div className="flex h-14 shrink-0 items-center overflow-hidden px-1.5">
             <Link
               href={orgHref(activeSlug, "/overview")}
-              className="flex h-9 w-full min-w-0 items-center overflow-hidden rounded-lg transition-opacity hover:opacity-80"
+              title={collapsed ? BRAND_NAME : undefined}
+              className="flex h-9 w-full min-w-0 items-center overflow-hidden rounded-lg text-left"
               aria-label={BRAND_NAME}
             >
-              {collapsed ? (
-                <span className="flex size-9 shrink-0 items-center justify-center">
-                  <BrandMark collapsed />
-                </span>
-              ) : (
-                <span className="flex items-center px-2">
-                  <BrandMark />
-                </span>
-              )}
+              <span className="flex size-9 shrink-0 items-center justify-center">
+                <BrandMark collapsed />
+              </span>
+              <span
+                className={cn(
+                  "min-w-0 overflow-hidden whitespace-nowrap text-[16px] font-semibold tracking-tight text-neutral-950 transition-all duration-200 ease-in-out dark:text-white",
+                  collapsed
+                    ? "pointer-events-none m-0 w-0 max-w-0 flex-none p-0 opacity-0"
+                    : "max-w-[165px] flex-1 pl-0.5 opacity-100",
+                )}
+              >
+                {BRAND_NAME}
+              </span>
             </Link>
           </div>
 
-          <div className="flex-1 overflow-x-hidden overflow-y-auto overscroll-contain">
+          <div className="flex-1 overflow-x-hidden overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             <SidebarNav
               collapsed={collapsed}
               logicalPath={logicalPath}
@@ -565,13 +669,15 @@ export function AppShell({
           <SidebarFooter
             collapsed={collapsed}
             status={status}
-            panelVersion={panelVersion}
+            user={user}
+            orgSlug={activeSlug}
+            onLogout={() => void handleLogout()}
           />
         </aside>
 
         {/* Main area */}
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-          <header className="z-10 flex h-14 shrink-0 items-center justify-between gap-3 border-b bg-background/85 px-3 backdrop-blur-md sm:px-5">
+          <header className="z-10 flex h-14 shrink-0 items-center justify-between gap-3 border-b border-neutral-200 bg-white/80 px-3 backdrop-blur-md dark:border-neutral-800 dark:bg-neutral-900/80 sm:px-6">
             <div className="flex min-w-0 items-center gap-2 sm:gap-2.5">
               {/* Mobile drawer trigger */}
               <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
@@ -589,15 +695,22 @@ export function AppShell({
                     />
                   </Button>
                 </SheetTrigger>
-                <SheetContent side="left" className="w-60 gap-0 bg-sidebar p-0">
-                  <SheetHeader className="flex h-14 shrink-0 flex-row items-center justify-between border-b border-sidebar-border py-0 pr-12 pl-3.5">
+                <SheetContent side="left" className="w-60 gap-0 border-r border-neutral-200/80 bg-white p-0 dark:border-neutral-800 dark:bg-neutral-900">
+                  <SheetHeader className="flex h-14 shrink-0 flex-row items-center justify-between py-0 pr-12 pl-1.5">
                     <SheetTitle className="sr-only">{BRAND_NAME}</SheetTitle>
                     <SheetDescription className="sr-only">
                       Primary navigation
                     </SheetDescription>
-                    <BrandMark />
+                    <span className="flex h-9 items-center">
+                      <span className="flex size-9 shrink-0 items-center justify-center">
+                        <BrandMark collapsed />
+                      </span>
+                      <span className="pl-0.5 text-[16px] font-semibold tracking-tight text-neutral-950 dark:text-white">
+                        {BRAND_NAME}
+                      </span>
+                    </span>
                   </SheetHeader>
-                  <div className="flex-1 overflow-x-hidden overflow-y-auto overscroll-contain">
+                  <div className="flex-1 overflow-x-hidden overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
                     <SidebarNav
                       collapsed={false}
                       logicalPath={logicalPath}
@@ -608,7 +721,9 @@ export function AppShell({
                   <SidebarFooter
                     collapsed={false}
                     status={status}
-                    panelVersion={panelVersion}
+                    user={user}
+                    orgSlug={activeSlug}
+                    onLogout={() => void handleLogout()}
                     onNavigate={() => setMobileOpen(false)}
                   />
                 </SheetContent>
@@ -646,12 +761,14 @@ export function AppShell({
                     <DropdownMenuTrigger asChild>
                       <button
                         type="button"
-                        className="inline-flex h-7 max-w-[160px] items-center gap-1.5 rounded-md px-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/25"
+                        className="inline-flex h-7 max-w-[168px] items-center gap-1.5 rounded-md px-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/25"
                       >
-                        <HugeiconsIcon
-                          icon={Building02Icon}
-                          className="size-3.5 shrink-0"
-                          strokeWidth={1.75}
+                        <MediaAvatar
+                          src={(activeOrg as typeof activeOrg & { logo_url?: string }).logo_url}
+                          alt={activeOrg.name}
+                          fallback={activeOrg.name}
+                          size="xs"
+                          rounded="md"
                         />
                         <span className="truncate">{activeOrg.name}</span>
                         <HugeiconsIcon
@@ -706,7 +823,7 @@ export function AppShell({
                   </DropdownMenu>
                 ) : (
                   <Link
-                    href="/overview"
+                    href="/"
                     className="hidden shrink-0 px-1 text-muted-foreground transition-colors hover:text-foreground sm:inline"
                   >
                     {BRAND_NAME}
@@ -745,20 +862,71 @@ export function AppShell({
 
             <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
               {/* Live engine status indicator */}
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Link
-                    href="/connect"
-                    className="hidden h-7 min-w-0 items-center gap-2 rounded-md border border-border/80 bg-card px-2.5 text-xs transition-colors hover:bg-accent lg:inline-flex"
-                  >
-                    <StatusDot state={status.state} />
-                    <span className="shrink-0 font-mono text-[11px] font-medium text-foreground">
-                      {statusLabel.toLowerCase()}
-                    </span>
-                  </Link>
-                </TooltipTrigger>
-                <TooltipContent side="bottom">{statusTooltip}</TooltipContent>
-              </Tooltip>
+              {status.state === "connected" ? (
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <button
+                      type="button"
+                      className="hidden h-7 min-w-0 items-center gap-2 rounded-md border border-border/80 bg-card px-2.5 text-xs transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/25 sm:inline-flex"
+                    >
+                      <StatusDot state={status.state} />
+                      <span className="shrink-0 font-mono text-[11px] font-medium text-foreground">
+                        {statusLabel.toLowerCase()}
+                      </span>
+                    </button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" collisionPadding={8} className="w-60">
+                    <DropdownMenuLabel className="flex items-center justify-between gap-2 text-xs font-medium">
+                      <span className="truncate font-mono">{status.engineHost ?? "Engine"}</span>
+                      <span className="inline-flex items-center gap-1 font-mono text-[10.5px] font-normal text-muted-foreground">
+                        <StatusDot state={status.state} />
+                        {statusLabel.toLowerCase()}
+                      </span>
+                    </DropdownMenuLabel>
+                    <DropdownMenuSeparator />
+                    <div className="flex flex-col gap-1 px-2 py-1.5 font-mono text-[11px] text-muted-foreground">
+                      <div className="flex justify-between">
+                        <span>Panel</span>
+                        <span className="text-foreground">v{panelVersion}</span>
+                      </div>
+                      {status.engineVersion && (
+                        <div className="flex justify-between">
+                          <span>Engine</span>
+                          <span className="text-foreground">v{status.engineVersion}</span>
+                        </div>
+                      )}
+                      {typeof status.uptimeSec === "number" && (
+                        <div className="flex justify-between">
+                          <span>Uptime</span>
+                          <span className="text-foreground">{status.uptimeSec}s</span>
+                        </div>
+                      )}
+                    </div>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem asChild>
+                      <Link href={orgHref(activeSlug, "/settings/engine")}>
+                        <HugeiconsIcon icon={Settings02Icon} className="size-3.5" strokeWidth={1.75} />
+                        Engine settings
+                      </Link>
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              ) : (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Link
+                      href="/connect"
+                      className="hidden h-7 min-w-0 items-center gap-2 rounded-md border border-border/80 bg-card px-2.5 text-xs transition-colors hover:bg-accent sm:inline-flex"
+                    >
+                      <StatusDot state={status.state} />
+                      <span className="shrink-0 font-mono text-[11px] font-medium text-foreground">
+                        {statusLabel.toLowerCase()}
+                      </span>
+                    </Link>
+                  </TooltipTrigger>
+                  <TooltipContent side="bottom">{statusTooltip}</TooltipContent>
+                </Tooltip>
+              )}
 
               {/* Command palette trigger */}
               <Button
@@ -816,194 +984,27 @@ export function AppShell({
                   {mounted && resolvedTheme === "dark" ? "Light mode" : "Dark mode"}
                 </TooltipContent>
               </Tooltip>
-
-              {/* Account menu */}
-              {user && (
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label="Account menu"
-                    >
-                      <HugeiconsIcon
-                        icon={UserCircleIcon}
-                        className="size-4"
-                        strokeWidth={1.85}
-                      />
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end" className="w-56">
-                    <DropdownMenuLabel className="flex flex-col gap-0.5 font-normal">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="truncate text-xs font-medium text-foreground">
-                          {user.name || user.username || user.role}
-                        </span>
-                        {user.role && (
-                          <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
-                            {user.role}
-                          </span>
-                        )}
-                      </div>
-                      {user.email && (
-                        <span className="truncate text-[11px] text-muted-foreground">
-                          {user.email}
-                        </span>
-                      )}
-                    </DropdownMenuLabel>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuGroup>
-                      <DropdownMenuItem asChild>
-                        <Link href={orgHref(activeSlug, "/settings")}>
-                          <HugeiconsIcon
-                            icon={Settings02Icon}
-                            className="size-4"
-                            strokeWidth={1.75}
-                          />
-                          Settings
-                        </Link>
-                      </DropdownMenuItem>
-                      <DropdownMenuItem asChild>
-                        <Link href="/connect">
-                          <HugeiconsIcon
-                            icon={PlugSocketIcon}
-                            className="size-4"
-                            strokeWidth={1.75}
-                          />
-                          Engine connection
-                        </Link>
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        variant="destructive"
-                        onSelect={() => {
-                          void handleLogout();
-                        }}
-                      >
-                        <HugeiconsIcon
-                          icon={Logout01Icon}
-                          className="size-4"
-                          strokeWidth={1.75}
-                        />
-                        Sign out
-                      </DropdownMenuItem>
-                    </DropdownMenuGroup>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              )}
             </div>
           </header>
 
-          <main className="flex-1 overflow-y-auto overscroll-contain p-5 sm:p-6">
+          <main className="flex-1 overflow-y-auto overscroll-contain bg-neutral-50/80 p-5 dark:bg-[#08090C] sm:p-6">
             {children}
           </main>
         </div>
 
-        {/* Command palette */}
-        <CommandDialog
+        <GlobalPalette
           open={cmdOpen}
           onOpenChange={setCmdOpen}
-          title="Command Palette"
-          description="Jump to a section or switch organization."
-        >
-          <CommandInput placeholder="Type a command or section..." />
-          <CommandList>
-            <CommandEmpty>No matching commands.</CommandEmpty>
-            <CommandGroup heading="Navigation">
-              {NAV_ITEMS.map((item) => (
-                <CommandItem
-                  key={item.href}
-                  value={item.label}
-                  onSelect={() => {
-                    setCmdOpen(false);
-                    router.push(orgHref(activeSlug, item.href));
-                  }}
-                >
-                  <HugeiconsIcon
-                    icon={item.icon}
-                    className="size-4"
-                    strokeWidth={1.75}
-                  />
-                  <span>{item.label}</span>
-                </CommandItem>
-              ))}
-              <CommandItem
-                value="Engine connection"
-                onSelect={() => {
-                  setCmdOpen(false);
-                  router.push("/connect");
-                }}
-              >
-                <HugeiconsIcon
-                  icon={PlugSocketIcon}
-                  className="size-4"
-                  strokeWidth={1.75}
-                />
-                <span>Engine connection</span>
-              </CommandItem>
-            </CommandGroup>
-            {orgs.length > 1 && (
-              <>
-                <CommandSeparator />
-                <CommandGroup heading="Organizations">
-                  {orgs.map((org) => (
-                    <CommandItem
-                      key={org.id}
-                      value={`org ${org.name} ${org.slug}`}
-                      onSelect={() => {
-                        setCmdOpen(false);
-                        switchOrg(org);
-                      }}
-                    >
-                      <HugeiconsIcon
-                        icon={Building02Icon}
-                        className="size-4"
-                        strokeWidth={1.75}
-                      />
-                      <span>{org.name}</span>
-                      <CommandShortcut>{org.slug}</CommandShortcut>
-                    </CommandItem>
-                  ))}
-                </CommandGroup>
-              </>
-            )}
-            <CommandSeparator />
-            <CommandGroup heading="Preferences">
-              <CommandItem
-                value="Toggle theme"
-                onSelect={() => {
-                  toggleTheme();
-                  setCmdOpen(false);
-                }}
-              >
-                <HugeiconsIcon
-                  icon={mounted && resolvedTheme === "dark" ? Sun03Icon : Moon02Icon}
-                  className="size-4"
-                  strokeWidth={1.75}
-                />
-                <span>Toggle theme</span>
-                <CommandShortcut>
-                  {mounted && resolvedTheme === "dark" ? "Light" : "Dark"}
-                </CommandShortcut>
-              </CommandItem>
-              {user && (
-                <CommandItem
-                  value="Sign out"
-                  onSelect={() => {
-                    setCmdOpen(false);
-                    void handleLogout();
-                  }}
-                >
-                  <HugeiconsIcon
-                    icon={Logout01Icon}
-                    className="size-4"
-                    strokeWidth={1.75}
-                  />
-                  <span>Sign out</span>
-                </CommandItem>
-              )}
-            </CommandGroup>
-          </CommandList>
-        </CommandDialog>
+          activeSlug={activeSlug}
+          orgs={orgs}
+          connected={status.state === "connected"}
+          hasUser={Boolean(user)}
+          resolvedTheme={resolvedTheme}
+          mounted={mounted}
+          onSwitchOrg={switchOrg}
+          onToggleTheme={toggleTheme}
+          onLogout={() => void handleLogout()}
+        />
       </div>
     </OrgProvider>
   );

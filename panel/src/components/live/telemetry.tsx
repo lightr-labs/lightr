@@ -238,7 +238,7 @@ export function TelemetryPanel() {
                   <TableRow key={c.id}>
                     <TableCell className="py-2 font-mono text-xs">{c.id.slice(0, 12)}</TableCell>
                     <TableCell className="py-2"><StateBadge state={c.state} /></TableCell>
-                    <TableCell className="max-w-[160px] truncate py-2 font-mono text-xs text-muted-foreground">
+                    <TableCell className="truncate py-2 font-mono text-xs text-muted-foreground">
                       {c.status}
                     </TableCell>
                   </TableRow>

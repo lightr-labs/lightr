@@ -15,6 +15,7 @@ type Member struct {
 	Email     string `json:"email,omitempty"`
 	Username  string `json:"username,omitempty"`
 	Name      string `json:"name,omitempty"`
+	AvatarURL string `json:"avatar_url,omitempty"`
 	CreatedAt string `json:"created_at"`
 	UpdatedAt string `json:"updated_at"`
 }
@@ -40,10 +41,10 @@ func (d *DB) CreateMember(ctx context.Context, m *Member) error {
 func (d *DB) GetMember(ctx context.Context, orgID, userID string) (*Member, error) {
 	var m Member
 	err := d.sql.QueryRowContext(ctx, `
-		SELECT m.id, m.org_id, m.user_id, m.role, u.email, u.username, u.name, m.created_at, m.updated_at
+		SELECT m.id, m.org_id, m.user_id, m.role, u.email, u.username, u.name, u.avatar_url, m.created_at, m.updated_at
 		FROM members m INNER JOIN users u ON u.id = m.user_id
 		WHERE m.org_id = ? AND m.user_id = ?`, orgID, userID).
-		Scan(&m.ID, &m.OrgID, &m.UserID, &m.Role, &m.Email, &m.Username, &m.Name, &m.CreatedAt, &m.UpdatedAt)
+		Scan(&m.ID, &m.OrgID, &m.UserID, &m.Role, &m.Email, &m.Username, &m.Name, &m.AvatarURL, &m.CreatedAt, &m.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -52,7 +53,7 @@ func (d *DB) GetMember(ctx context.Context, orgID, userID string) (*Member, erro
 
 func (d *DB) ListMembers(ctx context.Context, orgID string) ([]Member, error) {
 	rows, err := d.sql.QueryContext(ctx, `
-		SELECT m.id, m.org_id, m.user_id, m.role, u.email, u.username, u.name, m.created_at, m.updated_at
+		SELECT m.id, m.org_id, m.user_id, m.role, u.email, u.username, u.name, u.avatar_url, m.created_at, m.updated_at
 		FROM members m INNER JOIN users u ON u.id = m.user_id
 		WHERE m.org_id = ?
 		ORDER BY m.created_at ASC`, orgID)
@@ -63,7 +64,7 @@ func (d *DB) ListMembers(ctx context.Context, orgID string) ([]Member, error) {
 	out := []Member{}
 	for rows.Next() {
 		var m Member
-		if err := rows.Scan(&m.ID, &m.OrgID, &m.UserID, &m.Role, &m.Email, &m.Username, &m.Name, &m.CreatedAt, &m.UpdatedAt); err != nil {
+		if err := rows.Scan(&m.ID, &m.OrgID, &m.UserID, &m.Role, &m.Email, &m.Username, &m.Name, &m.AvatarURL, &m.CreatedAt, &m.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, m)

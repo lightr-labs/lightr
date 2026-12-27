@@ -14,6 +14,7 @@ type Org struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
 	Slug      string `json:"slug"`
+	LogoURL   string `json:"logo_url,omitempty"`
 	Role      string `json:"role,omitempty"` // Populated by ListUserOrgs
 	CreatedAt string `json:"created_at"`
 	UpdatedAt string `json:"updated_at"`
@@ -31,8 +32,8 @@ func (d *DB) CreateOrg(ctx context.Context, o *Org) error {
 	if o.UpdatedAt == "" {
 		o.UpdatedAt = now
 	}
-	_, err := d.sql.ExecContext(ctx, `INSERT INTO orgs (id, name, slug, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
-		o.ID, strings.TrimSpace(o.Name), o.Slug, o.CreatedAt, o.UpdatedAt,
+	_, err := d.sql.ExecContext(ctx, `INSERT INTO orgs (id, name, slug, logo_url, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		o.ID, strings.TrimSpace(o.Name), o.Slug, strings.TrimSpace(o.LogoURL), o.CreatedAt, o.UpdatedAt,
 	)
 	if err != nil {
 		return fmt.Errorf("create org: %w", err)
@@ -42,8 +43,8 @@ func (d *DB) CreateOrg(ctx context.Context, o *Org) error {
 
 func (d *DB) GetOrg(ctx context.Context, id string) (*Org, error) {
 	var o Org
-	err := d.sql.QueryRowContext(ctx, `SELECT id, name, slug, created_at, updated_at FROM orgs WHERE id = ?`, id).
-		Scan(&o.ID, &o.Name, &o.Slug, &o.CreatedAt, &o.UpdatedAt)
+	err := d.sql.QueryRowContext(ctx, `SELECT id, name, slug, logo_url, created_at, updated_at FROM orgs WHERE id = ?`, id).
+		Scan(&o.ID, &o.Name, &o.Slug, &o.LogoURL, &o.CreatedAt, &o.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -51,7 +52,7 @@ func (d *DB) GetOrg(ctx context.Context, id string) (*Org, error) {
 }
 
 func (d *DB) ListOrgs(ctx context.Context) ([]Org, error) {
-	rows, err := d.sql.QueryContext(ctx, `SELECT id, name, slug, created_at, updated_at FROM orgs ORDER BY created_at ASC`)
+	rows, err := d.sql.QueryContext(ctx, `SELECT id, name, slug, logo_url, created_at, updated_at FROM orgs ORDER BY created_at ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -59,7 +60,7 @@ func (d *DB) ListOrgs(ctx context.Context) ([]Org, error) {
 	out := []Org{}
 	for rows.Next() {
 		var o Org
-		if err := rows.Scan(&o.ID, &o.Name, &o.Slug, &o.CreatedAt, &o.UpdatedAt); err != nil {
+		if err := rows.Scan(&o.ID, &o.Name, &o.Slug, &o.LogoURL, &o.CreatedAt, &o.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, o)
@@ -69,7 +70,7 @@ func (d *DB) ListOrgs(ctx context.Context) ([]Org, error) {
 
 func (d *DB) ListUserOrgs(ctx context.Context, userID string) ([]Org, error) {
 	rows, err := d.sql.QueryContext(ctx, `
-		SELECT o.id, o.name, o.slug, m.role, o.created_at, o.updated_at
+		SELECT o.id, o.name, o.slug, o.logo_url, m.role, o.created_at, o.updated_at
 		FROM orgs o
 		INNER JOIN members m ON m.org_id = o.id
 		WHERE m.user_id = ?
@@ -81,7 +82,7 @@ func (d *DB) ListUserOrgs(ctx context.Context, userID string) ([]Org, error) {
 	out := []Org{}
 	for rows.Next() {
 		var o Org
-		if err := rows.Scan(&o.ID, &o.Name, &o.Slug, &o.Role, &o.CreatedAt, &o.UpdatedAt); err != nil {
+		if err := rows.Scan(&o.ID, &o.Name, &o.Slug, &o.LogoURL, &o.Role, &o.CreatedAt, &o.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, o)
@@ -92,8 +93,8 @@ func (d *DB) ListUserOrgs(ctx context.Context, userID string) ([]Org, error) {
 func (d *DB) UpdateOrg(ctx context.Context, o *Org) error {
 	o.UpdatedAt = NowUTC()
 	o.Slug = strings.ToLower(strings.TrimSpace(o.Slug))
-	res, err := d.sql.ExecContext(ctx, `UPDATE orgs SET name = ?, slug = ?, updated_at = ? WHERE id = ?`,
-		strings.TrimSpace(o.Name), o.Slug, o.UpdatedAt, o.ID,
+	res, err := d.sql.ExecContext(ctx, `UPDATE orgs SET name = ?, slug = ?, logo_url = ?, updated_at = ? WHERE id = ?`,
+		strings.TrimSpace(o.Name), o.Slug, strings.TrimSpace(o.LogoURL), o.UpdatedAt, o.ID,
 	)
 	if err != nil {
 		return err

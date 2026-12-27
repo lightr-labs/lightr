@@ -136,7 +136,7 @@ export function AuditView() {
                   <TableCell className="py-2 font-mono text-xs font-medium">
                     {row.method}
                   </TableCell>
-                  <TableCell className="max-w-[320px] truncate py-2 font-mono text-xs text-muted-foreground">
+                  <TableCell className="truncate py-2 font-mono text-xs text-muted-foreground">
                     {row.path}
                   </TableCell>
                   <TableCell className="py-2">

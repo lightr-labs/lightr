@@ -231,14 +231,33 @@ export interface components {
       build_cmd?: string;
       start_cmd?: string;
     };
+    DNSRecordHint: {
+      type: string;
+      name: string;
+      value: string;
+      purpose?: string;
+    };
+    DNSCheckItem: {
+      id: string;
+      label: string;
+      status: string;
+      detail: string;
+    };
     DNSResult: {
       hostname: string;
       status: string;
       expected_ipv4?: string;
       expected_ipv6?: string;
+      target_hostname?: string;
       actual_ips?: string[];
       cname?: string;
       caa_records?: string[];
+      caa_allowed?: boolean;
+      cloudflare_proxied?: boolean;
+      is_wildcard?: boolean;
+      wildcard_probe_host?: string;
+      required_records?: components["schemas"]["DNSRecordHint"][];
+      checks?: components["schemas"]["DNSCheckItem"][];
       ssl_status: string;
       ssl_issuer?: string;
       ssl_expiry?: string;
@@ -272,6 +291,11 @@ export interface components {
       wildcard_domain: string;
       verified: boolean;
       dns_provider_id: string;
+      server_ipv4?: string;
+      server_ipv6?: string;
+      server_hostname?: string;
+      required_records?: components["schemas"]["DNSRecordHint"][];
+      check?: components["schemas"]["DNSResult"];
     };
     PreviewResult: {
       preview: components["schemas"]["ServiceDTO"];
@@ -601,6 +625,8 @@ export interface paths {
             port?: number;
             auto_port?: boolean;
             image?: string;
+            provider_id?: string;
+            registry_id?: string;
             spec_json?: string;
             magic_domain?: boolean;
           };
@@ -640,6 +666,8 @@ export interface paths {
             port?: number;
             auto_port?: boolean;
             image?: string;
+            provider_id?: string;
+            registry_id?: string;
             spec_json?: string;
           };
         };
@@ -936,6 +964,9 @@ export interface paths {
             "application/json": {
               domains: components["schemas"]["DomainDTO"][];
               pagination: components["schemas"]["Pagination"];
+              server_ipv4?: string;
+              server_ipv6?: string;
+              server_hostname?: string;
             };
           };
         };
@@ -1087,6 +1118,7 @@ export interface paths {
   };
   "/v1/preview/domain": {
     get: {
+      parameters: { query?: { check?: string } };
       responses: {
         200: { content: { "application/json": components["schemas"]["PreviewDomain"] } };
         403: { content: { "application/json": components["schemas"]["ErrorResponse"] } };

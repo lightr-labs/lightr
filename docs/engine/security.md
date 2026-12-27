@@ -1,13 +1,13 @@
 # Security
 
-## Identifiers, Tokens & Encryption (`install/crypto/`)
+## Identifiers, Tokens & Encryption (`engine/crypto/`)
 
 - **Primary Keys**: `NewID()` generates 16-character lowercase hex IDs from 8 random bytes (`crypto/rand`).
 - **API Tokens**: `NewToken()` generates 64-character lowercase hex bearer tokens from 32 random bytes. Only SHA-256 hex digests (`HashToken`) are stored in `keys.hash`.
-- **Master Key & HKDF Subkeys (`install/crypto/aes.go`, `hkdf.go`)**: 32-byte raw master key stored at `key_path` (default `/etc/lightr/master.key`). `GenerateKeyFile` uses `O_CREATE|O_EXCL|O_NOFOLLOW` with mode `0600`. `LoadCipher` opens with `O_NOFOLLOW`, requires a regular file, and rejects any permission other than exactly `0600`. Distinct 32-byte subkeys are derived via RFC 5869 HKDF-SHA256 for database column encryption (`lightr/db/v1`), backup archive encryption (`lightr/backup/v1`), preview cookies (`lightr/preview-cookie/v1`), and preview handoff tickets (`lightr/preview-ticket/v1`).
+- **Master Key & HKDF Subkeys (`engine/crypto/aes.go`, `hkdf.go`)**: 32-byte raw master key stored at `key_path` (default `/etc/lightr/master.key`). `GenerateKeyFile` uses `O_CREATE|O_EXCL|O_NOFOLLOW` with mode `0600`. `LoadCipher` opens with `O_NOFOLLOW`, requires a regular file, and rejects any permission other than exactly `0600`. Distinct 32-byte subkeys are derived via RFC 5869 HKDF-SHA256 for database column encryption (`lightr/db/v1`), backup archive encryption (`lightr/backup/v1`), preview cookies (`lightr/preview-cookie/v1`), and preview handoff tickets (`lightr/preview-ticket/v1`).
 - **AES-256-GCM Cipher (`aes.go`)**: Envelope format is `v1:<base64(nonce|ciphertext)>`. `AAD(table, column, row_id)` rejects empty or colon-containing components. `Encrypt` rejects already `v1:`-prefixed plaintexts (`ErrDoubleEncrypt`) to prevent double encryption. Malformed envelopes, wrong versions, tampered bytes, or mismatched AAD fail closed.
 - **Chunked Streaming Backup Encryption (`stream.go`, `backup/dump.go`)**: Backup archives encrypt/decrypt in constant low memory using 64 KiB chunks under the HKDF backup subkey + per-stream random salt (`LENC` 53-byte authenticated header, `baseNonce XOR seq`, chunk AAD binding header hash, sequence counter, final-chunk flag, and label). Rejects modified, reordered, spliced, trailing, or truncated chunks.
-- **Crash-Safe Atomic Master Key Rotation (`crypto/rekey.go`)**: `lightr rekey` writes `.new` and `.bak` with `O_CREATE|O_EXCL|O_NOFOLLOW` (`0600`), fsyncs before committing a single `BEGIN IMMEDIATE` transaction across all encrypted columns in the 36-table schema (`providers`, `envs`, `rules`, `mounts`, `domains`, `users`, `nodes`, `auth_providers`, `service_databases`), checks all SQL row errors, disables temp cleanup before `os.Rename`, and fsyncs the parent directory afterward.
+- **Crash-Safe Atomic Master Key Rotation (`crypto/rekey.go`)**: `lightr rekey` writes `.new` and `.bak` with `O_CREATE|O_EXCL|O_NOFOLLOW` (`0600`), fsyncs before committing a single `BEGIN IMMEDIATE` transaction across all encrypted columns in the 41-table schema (`providers`, `envs`, `rules`, `mounts`, `domains`, `users`, `nodes`, `auth_providers`, `service_databases`, `email_configs`), checks all SQL row errors, disables temp cleanup before `os.Rename`, and fsyncs the parent directory afterward.
 - **Auth Cryptography, Replay Guards & Memory Caps (`auth/`)**:
   - Argon2id (`password.go`): bounded concurrency semaphore (`3` slots), max password length `1024` bytes, strict PHC parser enforcing `v=19`, rejecting unknown/duplicate params, and bounding `m`/`t`/`p`/salt/hash lengths.
   - TOTP & Recovery (`totp.go`, `core/users.go`): `VerifyTOTP` returns matched step index locked atomically via `totp_last_step`; resetting active 2FA requires password or valid current TOTP; recovery codes carry 80 bits CSPRNG entropy stored in `user_recovery_codes` and burned atomically.
@@ -16,7 +16,7 @@
 - **Strict Response DTOs & Reveal Audits (`api/dto.go`, `api/audit.go`)**: `ServiceDTO`, `JobDTO`, `MountDTO`, and `RedactCaddyConfig` strip DB passwords, hook hashes, raw `spec_json`/`replicas_json`, `log_path`, `host_path`, `secret=1` settings, and embedded DNS API tokens. Every `/reveal` read (`envs`, `rules`, `providers`) writes an immutable audit log entry. Internal 5xx errors are logged server-side and sanitized in HTTP responses.
 - **Explicit Encryption Toggle**: `providers`, `envs`, `rules`, `mounts`, and `DBSpec` expose an `encrypted` boolean. When `true`, values are encrypted at rest and masked as `••••••••` on list/get responses until explicitly fetched via `/reveal`. When `false`, values are stored and returned in plain text.
 
-## HTTP Auth, CORS & Auditing (`install/api/`)
+## HTTP Auth, CORS & Auditing (`engine/api/`)
 
 - **Bearer Auth (`auth.go`)**: Compares SHA-256 token hash across all stored keys using `crypto/subtle.ConstantTimeCompare` and updates `keys.used_at`.
 - **CORS (`cors.go`)**: Allows only the exact configured `ui_origin` (never wildcard `*`). Preflight `OPTIONS` requests from disallowed origins return `403 Forbidden`.
@@ -46,13 +46,13 @@
   - Enforces container log rotation (`json-file`, `max-size=10m`, `max-file=3`).
   - Build secrets in `railpack` are passed via process env and BuildKit `--secret id=<key>,env=<key>`, never embedded in command arguments.
 
-## Diagnostics & Updates (`install/system/`)
+## Diagnostics & Updates (`engine/system/`)
 
 - **Service Logs (`logs.go`)**: `ValidateUnit` enforces a strict allowlist accepting only `lightr` (`lightr.service`) and `caddy` (`caddy.service`).
 - **Self-Update (`system/update.go`)**: Requires a pinned Ed25519 public key (`ReleasePublicKeyHex`), detached signature verification over the downloaded binary, 64-char expected `sha256`, HTTPS-only pinned release origins (`AllowedUpdateOrigins`), version downgrade rejection, SSRF-safe transport with redirects disabled, `200 MiB` max download size, and ELF/Mach-O architecture validation before atomic temp+rename swap (with streamed `.prev` backup).
 - **State Backups (`backup/dump.go`)**: `SnapshotState` excludes `master.key` by default unless explicitly opted in (`include_key=true`).
 
-## BYOK External Auth & Anti-Lockout (`install/auth/oauth.go`, `install/api/sso.go`)
+## BYOK External Auth & Anti-Lockout (`engine/auth/oauth.go`, `engine/api/sso.go`)
 
 - **Zero Default Credentials**: No default Client IDs, Client Secrets, or external OAuth credentials ship in the binary, installer, or config defaults. Google, GitHub, and generic OIDC SSO remain disabled until explicitly configured and enabled by the instance owner.
 - **Secret Encryption & Masking**: Owner-supplied client secrets are encrypted at rest with AES-256-GCM using row/column AAD (`auths:client_secret_enc:<id>`) and returned masked (`••••••••`) on all read responses.
@@ -81,3 +81,11 @@
 - **Zero-Knowledge Full-System Backup Protection**: Remote and default full-system backups require a recovery passphrase used with memory-hard key derivation under the global concurrency limit to wrap encryption keys inside the archive header, streaming authenticated chunks in constant memory. Uninitialized recovery uploads enforce strict request size and decompression byte caps, reject link and traversal entries during staged extraction, enforce outbound request validation on remote object storage connections, and permanently reject recovery endpoints once initialized.
 - **Signed Release Pairs and Pre-Build Gate Enforcement**: Paired release manifests fail closed unless signed with the pinned release verification key and carrying valid integrity metadata for both paired components. The zero-auto-deploy pre-build gate requires pairing-secret authentication and skips any candidate that does not exactly match the permitted paired release identifier. Optional frontend deployment trigger hooks require secure outbound transport, block prohibited internal addresses, are encrypted at rest with domain-bound associated data, and are always masked on read responses.
 - **Offline Enterprise License Verification**: License verification embeds strictly the public verification key and fails closed on missing keys, malformed encodings, invalid timestamps, or tampered payloads. Forged activation attempts are rejected immediately without disrupting running services and produce immutable security audit entries and alerts. Stored license payloads and external event drain configurations are encrypted at rest with domain-bound associated data and never returned raw in read responses.
+
+## Email Credentials, Proxy Boundary & Database Exposure
+
+- **Resend API Key Encryption (`engine/email/`, `engine/core/email.go`)**: Resend API keys are encrypted at rest in `email_configs.api_key_enc` using the HKDF-derived DB AES-256-GCM subkey with row/column AAD (`email_configs:api_key_enc:<id>`). Read responses always return masked keys (never plaintext); updating configuration with a blank key preserves the stored secret. Outbox delivery errors and dispatch logs scrub secrets via `crypto.Redactor`.
+- **Non-Interactive Query Isolation (`engine/docker/dbs.go`, `engine/api/services.go`)**: `POST /v1/services/{id}/query` requires `admin`+ access, passes database passwords exclusively in child process environment variables (`PGPASSWORD`, `MYSQL_PWD`, `REDISCLI_AUTH`, `MDB_PASS`, `CLICKHOUSE_PASSWORD`), never shell-interpolates query text, caps query size (`32 KiB`), output (`1 MiB`), rows (`500`), and timeout (`15s`), and records an audit entry.
+- **Server-Side Panel Proxy Boundary**: The decoupled panel keeps `API_KEY`, `API_URL`, and `PANEL_URL` strictly server-side behind `panel/src/app/api/engine/[...path]/route.ts` and `panel/src/app/api/ws/route.ts`. No `NEXT_PUBLIC_API_KEY` is ever emitted to client bundles. WebSocket terminal/console sessions authenticate with short-lived single-use tickets from `POST /v1/auth/ws-ticket`.
+- **Default-Off Database External Exposure**: Managed databases remain strictly internal to their project bridge network by default (`expose_external: false`). Direct TCP access requires an explicit operator toggle, an explicit port (`1024-65535`), and defaults to `tls_enabled: true`.
+- **Archive Download Confinement**: `GET /v1/backups/runs/{id}/download` requires `admin`+ access, resolves paths strictly inside `BackupsDir()` using `filepath.Rel`, rejects traversal attempts, and serves with `Cache-Control: no-store`.

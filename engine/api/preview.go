@@ -16,6 +16,7 @@ import (
 	"engine/caddy"
 	"engine/core"
 	"engine/crypto"
+	"engine/dns"
 )
 
 const (
@@ -137,12 +138,31 @@ func (s *Server) previewConfig(ctx context.Context) (base string, verified bool,
 }
 
 func (s *Server) getPreviewDomain(w http.ResponseWriter, r *http.Request) {
-	base, verified, dnsProvID := s.previewConfig(r.Context())
-	writeJSON(w, http.StatusOK, map[string]any{
-		"wildcard_domain": base,
-		"verified":        verified,
-		"dns_provider_id": dnsProvID,
-	})
+	ctx := r.Context()
+	base, verified, dnsProvID := s.previewConfig(ctx)
+	var v4, v6, serverHost string
+	if s.d.DNS != nil {
+		v4, v6 = s.d.DNS.PublicIPs(ctx)
+	}
+	if s.d.Config != nil {
+		serverHost = s.d.Config.Hostname
+	}
+	resp := map[string]any{
+		"wildcard_domain":  base,
+		"verified":         verified,
+		"dns_provider_id":  dnsProvID,
+		"server_ipv4":      v4,
+		"server_ipv6":      v6,
+		"server_hostname":  serverHost,
+		"required_records": dns.BuildRequiredRecords(base, v4, v6, serverHost, true),
+	}
+	wantCheck := r.URL.Query().Get("check") == "1" || r.URL.Query().Get("check") == "true"
+	if wantCheck && base != "" && s.d.DNS != nil {
+		chk := s.enrichDNSResult(s.d.DNS.CheckWildcard(ctx, base))
+		resp["check"] = chk
+		resp["verified"] = chk.Status == "verified" || chk.Status == "cloudflare_proxied"
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) setPreviewDomain(w http.ResponseWriter, r *http.Request) {
@@ -160,11 +180,20 @@ func (s *Server) setPreviewDomain(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "wildcard_domain is required")
 		return
 	}
+	var v4, v6, serverHost string
+	if s.d.DNS != nil {
+		v4, v6 = s.d.DNS.PublicIPs(r.Context())
+	}
+	if s.d.Config != nil {
+		serverHost = s.d.Config.Hostname
+	}
 	verified := false
+	var chk *dns.Result
 	if req.Verified != nil {
 		verified = *req.Verified
 	} else if s.d.DNS != nil {
-		res := s.d.DNS.Check(r.Context(), "probe."+base)
+		res := s.enrichDNSResult(s.d.DNS.CheckWildcard(r.Context(), base))
+		chk = &res
 		verified = res.Status == "verified" || res.Status == "cloudflare_proxied"
 	}
 	_, _ = s.d.DB.SetSetting(r.Context(), settingPreviewDom, base)
@@ -177,11 +206,19 @@ func (s *Server) setPreviewDomain(w http.ResponseWriter, r *http.Request) {
 	if s.d.Caddy != nil {
 		_ = s.d.Caddy.Sync(r.Context())
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"wildcard_domain": base,
-		"verified":        verified,
-		"dns_provider_id": strings.TrimSpace(req.DNSProviderID),
-	})
+	resp := map[string]any{
+		"wildcard_domain":  base,
+		"verified":         verified,
+		"dns_provider_id":  strings.TrimSpace(req.DNSProviderID),
+		"server_ipv4":      v4,
+		"server_ipv6":      v6,
+		"server_hostname":  serverHost,
+		"required_records": dns.BuildRequiredRecords(base, v4, v6, serverHost, true),
+	}
+	if chk != nil {
+		resp["check"] = chk
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) createPreview(w http.ResponseWriter, r *http.Request) {

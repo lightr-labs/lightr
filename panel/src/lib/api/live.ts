@@ -45,10 +45,13 @@ export interface WsTarget {
 }
 
 export async function resolveWsTarget(
-  kind: "exec" | "console",
-  serviceId: string,
+  kind: "exec" | "console" | "node",
+  targetId: string,
 ): Promise<WsTarget> {
-  const qs = new URLSearchParams({ kind, service_id: serviceId });
+  const qs =
+    kind === "node"
+      ? new URLSearchParams({ kind, node_id: targetId || "local" })
+      : new URLSearchParams({ kind, service_id: targetId });
   const res = await fetch(`/api/ws?${qs.toString()}`, {
     method: "GET",
     cache: "no-store",

@@ -7,6 +7,7 @@ import {
   Search01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
@@ -92,14 +93,23 @@ export function WorkloadsView() {
     <FadeIn className="flex flex-col gap-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-lg font-semibold tracking-tight">Workloads</h1>
-        <Button size="sm" onClick={() => setCreateOpen(true)} disabled={projects.length === 0}>
-          <HugeiconsIcon icon={Add01Icon} data-icon="inline-start" className="size-4" strokeWidth={1.75} />
-          New
+        <Button size="sm" asChild={projects.length > 0} disabled={projects.length === 0}>
+          {projects.length > 0 ? (
+            <Link href={href("/workloads/new")}>
+              <HugeiconsIcon icon={Add01Icon} data-icon="inline-start" className="size-4" strokeWidth={1.75} />
+              New
+            </Link>
+          ) : (
+            <>
+              <HugeiconsIcon icon={Add01Icon} data-icon="inline-start" className="size-4" strokeWidth={1.75} />
+              New
+            </>
+          )}
         </Button>
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
-        <div className="relative min-w-[200px] flex-1 max-w-xs">
+        <div className="relative min-w-[200px] flex-1">
           <HugeiconsIcon
             icon={Search01Icon}
             className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
@@ -141,8 +151,8 @@ export function WorkloadsView() {
           title="No workloads"
           action={
             projects.length > 0 ? (
-              <Button size="sm" variant="outline" onClick={() => setCreateOpen(true)}>
-                New workload
+              <Button size="sm" variant="outline" asChild>
+                <Link href={href("/workloads/new")}>New workload</Link>
               </Button>
             ) : undefined
           }
@@ -162,7 +172,11 @@ export function WorkloadsView() {
             </TableHeader>
             <TableBody>
               {services.map((sv) => (
-                <TableRow key={sv.id} className="cursor-pointer" onClick={() => setSelected(sv)}>
+                <TableRow
+                  key={sv.id}
+                  className="cursor-pointer"
+                  onClick={() => router.push(href(`/workloads/${sv.id}`))}
+                >
                   <TableCell className="py-2.5 text-sm font-medium">{sv.name}</TableCell>
                   <TableCell className="py-2.5 font-mono text-xs text-muted-foreground">
                     {sv.port > 0 ? `${sv.code}:${sv.port}` : sv.code}

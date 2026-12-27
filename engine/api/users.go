@@ -10,6 +10,7 @@ import (
 	"engine/core"
 	"engine/crypto"
 	"engine/docker"
+	"engine/email"
 	"engine/shield"
 )
 
@@ -617,6 +618,13 @@ func (s *Server) totpEnable(w http.ResponseWriter, r *http.Request) {
 		safeErr(w, http.StatusInternalServerError, "failed to store recovery codes", err)
 		return
 	}
+	s.queueAlertEmails(r.Context(), p.orgID, email.EventAuthMFAChanged, "Two-factor authentication enabled", email.TemplateData{
+		Title:       "Two-factor authentication enabled",
+		Summary:     "TOTP two-factor authentication was enabled on your lightr account.",
+		Details:     []email.DetailRow{{Label: "Account", Value: u.Email}, {Label: "Action", Value: "TOTP enabled"}},
+		ActionLabel: "Review security",
+		ActionURL:   s.uiOrigin(r.Context()),
+	}, []string{u.Email})
 	writeJSON(w, http.StatusOK, map[string]any{"enabled": true, "recovery_codes": plain})
 }
 
@@ -681,6 +689,13 @@ func (s *Server) totpDisable(w http.ResponseWriter, r *http.Request) {
 		safeErr(w, http.StatusInternalServerError, "failed to disable totp", err)
 		return
 	}
+	s.queueAlertEmails(r.Context(), p.orgID, email.EventAuthMFAChanged, "Two-factor authentication disabled", email.TemplateData{
+		Title:       "Two-factor authentication disabled",
+		Summary:     "TOTP two-factor authentication was removed from your lightr account.",
+		Details:     []email.DetailRow{{Label: "Account", Value: u.Email}, {Label: "Action", Value: "TOTP disabled"}},
+		ActionLabel: "Review security",
+		ActionURL:   s.uiOrigin(r.Context()),
+	}, []string{u.Email})
 	_ = s.d.DB.ReplaceRecoveryCodes(r.Context(), u.ID, nil)
 	writeJSON(w, http.StatusOK, map[string]bool{"enabled": false})
 }
