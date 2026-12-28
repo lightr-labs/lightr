@@ -115,7 +115,12 @@ export function PreviewPanel({
         setLiveResult(updated.check);
       }
       setSaveSeq((s) => s + 1);
-      toast.success("Preview domain saved.");
+      const caddyErr = (updated as { caddy_error?: string }).caddy_error;
+      if (caddyErr) {
+        toast.error(`Saved, but Caddy reload failed: ${caddyErr}`);
+      } else {
+        toast.success("Preview domain saved.");
+      }
     } catch (err) {
       toast.error(errorMessage(err));
     }
@@ -232,9 +237,11 @@ export function PreviewPanel({
 
         {validDomain ? (
           <DnsInlineCheck
-            key={`${effectiveDomain}:${tlsMode}:${saveSeq}`}
+            key={`${effectiveDomain}:${tlsMode}:${effectiveProvider}:${saveSeq}`}
             hostname={effectiveDomain}
             wildcard
+            dnsProviderId={isManualDns ? "" : effectiveProvider}
+            orgId={activeOrg?.id}
             initialResult={activeCheck}
             initialDnsStatus={verifiedState ? "verified" : "pending"}
             initialSslStatus={tlsReady ? "active" : activeCheck?.ssl_status}

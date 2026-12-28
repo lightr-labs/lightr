@@ -126,6 +126,20 @@ func (s *Server) setDatabaseDomain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dnsProvID := strings.TrimSpace(req.DNSProviderID)
+	if dnsProvID != "" {
+		prov, ok := s.requireProviderAccess(w, r, dnsProvID, "admin")
+		if !ok {
+			return
+		}
+		if prov.Kind != "dns" || prov.Driver != "cloudflare" {
+			writeErr(w, http.StatusBadRequest, "wildcard DNS-01 requires a Cloudflare DNS provider")
+			return
+		}
+		if s.d.Caddy != nil && !s.d.Caddy.HasCloudflareDNS(ctx) {
+			writeErr(w, http.StatusBadRequest, "installed Caddy binary is missing dns.providers.cloudflare module; switch to Manual DNS or install xcaddy with Cloudflare plugin")
+			return
+		}
+	}
 	tlsMode := s.previewTLSMode(dnsProvID)
 	var v4, v6, serverHost string
 	if s.d.DNS != nil {
@@ -151,8 +165,11 @@ func (s *Server) setDatabaseDomain(w http.ResponseWriter, r *http.Request) {
 	_, _ = s.d.DB.SetSetting(ctx, dbDomainSettingKey(settingDBVer, orgID), verStr)
 	_, _ = s.d.DB.SetSetting(ctx, dbDomainSettingKey(settingDBDNS, orgID), dnsProvID)
 
+	var caddyErr string
 	if s.d.Caddy != nil {
-		_ = s.d.Caddy.Sync(ctx)
+		if err := s.d.Caddy.Sync(ctx); err != nil {
+			caddyErr = err.Error()
+		}
 	}
 	resp := map[string]any{
 		"org_id":           orgID,
@@ -164,6 +181,9 @@ func (s *Server) setDatabaseDomain(w http.ResponseWriter, r *http.Request) {
 		"server_ipv6":      v6,
 		"server_hostname":  serverHost,
 		"required_records": dns.BuildRequiredRecords(base, v4, v6, serverHost, true),
+	}
+	if caddyErr != "" {
+		resp["caddy_error"] = caddyErr
 	}
 	if chk != nil {
 		resp["check"] = chk

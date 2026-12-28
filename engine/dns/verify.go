@@ -262,7 +262,11 @@ func BuildChecks(res Result) []CheckItem {
 }
 
 func Classify(hostname, expV4, expV6 string, actual []net.IP, caa []string, lookupErr error) Result {
-	caaOK := CAAPermits(caa)
+	return ClassifyFor(hostname, expV4, expV6, actual, caa, lookupErr, false)
+}
+
+func ClassifyFor(hostname, expV4, expV6 string, actual []net.IP, caa []string, lookupErr error, wildcard bool) Result {
+	caaOK := CAAPermitsFor(caa, wildcard)
 	res := Result{
 		Hostname:        hostname,
 		ExpectedIPv4:    expV4,
@@ -277,7 +281,13 @@ func Classify(hostname, expV4, expV6 string, actual []net.IP, caa []string, look
 		res.Status = "nxdomain"
 		var de *net.DNSError
 		if errors.As(lookupErr, &de) {
-			res.Error = de.Error()
+			if de.IsNotFound {
+				res.Error = "No A or AAAA record found for " + hostname + " (checked 1.1.1.1, 8.8.8.8)."
+			} else if de.IsTimeout {
+				res.Error = "DNS lookup timed out for " + hostname + " (checked 1.1.1.1, 8.8.8.8)."
+			} else {
+				res.Error = strings.TrimSpace(de.Err) + " for " + hostname + " (checked 1.1.1.1, 8.8.8.8)."
+			}
 		} else {
 			res.Error = lookupErr.Error()
 		}
@@ -331,10 +341,17 @@ func Classify(hostname, expV4, expV6 string, actual []net.IP, caa []string, look
 }
 
 func CAAPermits(records []string) bool {
+	return CAAPermitsFor(records, false)
+}
+
+// CAAPermitsFor evaluates RFC 8659 CAA records. When wildcard is true (DNS-01 *.base),
+// issuewild takes precedence over issue whenever at least one issuewild tag exists.
+func CAAPermitsFor(records []string, wildcard bool) bool {
 	if len(records) == 0 {
 		return true
 	}
-	hasIssue := false
+	var hasIssue, issueOK bool
+	var hasWild, wildOK bool
 	for _, raw := range records {
 		fields := strings.Fields(strings.TrimSpace(raw))
 		if len(fields) < 3 {
@@ -344,17 +361,31 @@ func CAAPermits(records []string) bool {
 		if tag != "issue" && tag != "issuewild" {
 			continue
 		}
-		hasIssue = true
 		val := strings.Trim(strings.Join(fields[2:], " "), `"`)
 		if idx := strings.IndexByte(val, ';'); idx >= 0 {
 			val = val[:idx]
 		}
 		ca := strings.ToLower(strings.TrimSpace(val))
-		if ca == "letsencrypt.org" {
-			return true
+		ok := ca == "letsencrypt.org"
+		if tag == "issuewild" {
+			hasWild = true
+			if ok {
+				wildOK = true
+			}
+		} else {
+			hasIssue = true
+			if ok {
+				issueOK = true
+			}
 		}
 	}
-	return !hasIssue
+	if wildcard && hasWild {
+		return wildOK
+	}
+	if !hasIssue {
+		return true
+	}
+	return issueOK
 }
 
 type Verifier struct {
@@ -491,7 +522,15 @@ func (v *Verifier) CheckWildcardWithMode(ctx context.Context, rawBase, tlsMode s
 	res.Wildcard = true
 	res.TLSMode = mode
 	res.WildcardProbeHost = probeHost
-	if mode == "on_demand_http01" {
+	if mode == "dns01" {
+		// Re-evaluate RFC 8659 issuewild precedence for true wildcard DNS-01 certs.
+		res.CAAAllowed = CAAPermitsFor(res.CAARecords, true)
+		if !res.CAAAllowed && len(res.ActualIPs) > 0 {
+			res.Status = "caa_blocked"
+			res.SSLStatus = "error"
+			res.TLSError = "CAA issuewild blocks letsencrypt.org wildcard issuance."
+		}
+	} else {
 		// Under Manual DNS, HTTP-01 cannot issue a wildcard cert and Caddy's ask allowlist
 		// intentionally rejects random unregistered probe hosts. Report On-Demand HTTP-01
 		// ready once wildcard DNS + CAA pass rather than showing a false tls: internal error.
