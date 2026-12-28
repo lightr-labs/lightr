@@ -22,7 +22,7 @@ All engines honor `no_cache: true` on deploy requests (`--no-cache` for `dockerf
 
 | Engine | File | Execution Behavior |
 | --- | --- | --- |
-| `dockerfile` | `dockerfile.go` | Runs `docker buildx build --progress=plain --load` with `cache-key=lightr-<service-id>` and sorted `--build-arg` entries |
+| `dockerfile` | `docker.go` | Runs `docker buildx build --progress=plain --load` with `cache-key=lightr-<service-id>`, sorted `--build-arg` entries, and automatic `--target` selection when a multi-stage Dockerfile ends in a CI/test/artifact stage |
 | `railpack` | `railpack.go` | Two-step flow: (1) `railpack prepare` writing `railpack-plan.json` and `railpack-info.json` with optional `--build-cmd`/`--start-cmd`; (2) `docker buildx build` using `ghcr.io/railwayapp/railpack-frontend`, SHA-256 `secrets-hash`, and BuildKit `--secret id=<key>,env=<key>` passed strictly via process environment |
 | `nixpacks` | `nixpacks.go` | Runs `nixpacks build <app-dir> --name <image-tag>` with optional env and command overrides |
 | `buildpacks` | `pack.go` | Runs `pack build <image-tag> --path <app-dir> --builder paketobuildpacks/builder-jammy-base` |
