@@ -573,6 +573,9 @@ func (s *Server) serviceConnection(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	canReveal := roleRank(p.role) >= roleRank("admin")
+	if _, changed, err := s.autoEnableDBAccess(r.Context(), sv); err == nil && changed {
+		s.syncDBRouting(r.Context())
+	}
 	if sv.OrgID != "" {
 		canReveal = s.hasOrgAccess(r.Context(), p, sv.OrgID, "admin")
 	}

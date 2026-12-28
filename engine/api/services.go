@@ -491,9 +491,11 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) {
 	if sv.Kind == "app" {
 		dom, _ = s.ensureAutoPreviewDomain(r.Context(), &sv)
 	} else if sv.Kind == "database" {
-		if dbDom, err := s.ensureAutoDBDomain(r.Context(), &sv); err == nil && dbDom != nil {
+		if dbDom, changed, err := s.autoEnableDBAccess(r.Context(), &sv); err == nil && dbDom != nil {
 			dom = dbDom
-			if s.d.Caddy != nil {
+			if changed {
+				s.syncDBRouting(r.Context())
+			} else if s.d.Caddy != nil {
 				_ = s.d.Caddy.Sync(r.Context())
 			}
 		}
@@ -549,6 +551,9 @@ func (s *Server) getService(w http.ResponseWriter, r *http.Request) {
 		canReveal := roleRank(p.role) >= roleRank("admin")
 		if sv.OrgID != "" {
 			canReveal = s.hasOrgAccess(r.Context(), p, sv.OrgID, "admin")
+		}
+		if _, changed, err := s.autoEnableDBAccess(r.Context(), sv); err == nil && changed {
+			s.syncDBRouting(r.Context())
 		}
 		conn, _, _ := s.buildDBConnection(r.Context(), sv, canReveal)
 		dto.Connection = conn
@@ -646,10 +651,12 @@ func (s *Server) updateServiceAccess(w http.ResponseWriter, r *http.Request) {
 		}
 		extDomain = dom.Hostname
 		dsp.ExposeExternal = true
+		dsp.ExternalDisabled = false
 		dsp.ExternalPort = docker.DBExternalPort(sv.Engine)
 		dsp.TLSEnabled = eng != "mysql" && eng != "mariadb"
 	} else {
 		dsp.ExposeExternal = false
+		dsp.ExternalDisabled = true
 		dsp.ExternalPort = 0
 		dsp.TLSEnabled = false
 	}

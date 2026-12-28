@@ -172,6 +172,9 @@ func (s *Server) setDatabaseDomain(w http.ResponseWriter, r *http.Request) {
 			caddyErr = err.Error()
 		}
 	}
+	if s.d.Router != nil {
+		_ = s.d.Router.Reconcile(ctx)
+	}
 	resp := map[string]any{
 		"org_id":             orgID,
 		"wildcard_domain":    base,
@@ -216,9 +219,66 @@ func (s *Server) findPrimaryDBDomain(ctx context.Context, serviceID string) *cor
 	return nil
 }
 
+func (s *Server) mysqlExternalInUse(ctx context.Context, excludeID string) bool {
+	allSvcs, err := s.d.DB.ListServices(ctx, "", "database")
+	if err != nil {
+		return false
+	}
+	for _, other := range allSvcs {
+		if other.ID == excludeID {
+			continue
+		}
+		oe := strings.ToLower(strings.TrimSpace(other.Engine))
+		if oe != "mysql" && oe != "mariadb" {
+			continue
+		}
+		var oSpec core.DBSpec
+		if json.Unmarshal([]byte(other.SpecJSON), &oSpec) == nil && oSpec.ExposeExternal {
+			return true
+		}
+	}
+	return false
+}
+
+// autoEnableDBAccess automatically assigns a permanent hostname under the org's
+// Default Database Domain and enables external access unless the user explicitly disabled it.
+func (s *Server) autoEnableDBAccess(ctx context.Context, sv *core.Service) (*core.Domain, bool, error) {
+	if sv == nil || sv.Kind != "database" {
+		return nil, false, nil
+	}
+	var dsp core.DBSpec
+	_ = json.Unmarshal([]byte(sv.SpecJSON), &dsp)
+	if dsp.ExternalDisabled {
+		return s.findPrimaryDBDomain(ctx, sv.ID), false, nil
+	}
+	dom, err := s.ensureAutoDBDomain(ctx, sv)
+	if err != nil || dom == nil {
+		return dom, false, err
+	}
+	if dsp.ExposeExternal {
+		return dom, false, nil
+	}
+	eng := strings.ToLower(strings.TrimSpace(sv.Engine))
+	if (eng == "mysql" || eng == "mariadb") && s.mysqlExternalInUse(ctx, sv.ID) {
+		return dom, false, nil
+	}
+	dsp.ExposeExternal = true
+	dsp.ExternalPort = docker.DBExternalPort(sv.Engine)
+	dsp.TLSEnabled = eng != "mysql" && eng != "mariadb"
+	raw, err := json.Marshal(dsp)
+	if err != nil {
+		return dom, false, err
+	}
+	sv.SpecJSON = string(raw)
+	if err := s.d.DB.UpdateService(ctx, sv); err != nil {
+		return dom, false, err
+	}
+	return dom, true, nil
+}
+
 // reconcileAutoDBDomains assigns a permanent unique hostname under the configured
-// Default Database Domain to every existing database without one yet.
-// External exposure stays unchanged until the user enables external access.
+// Default Database Domain and enables external access for every database that the
+// user has not explicitly disabled.
 func (s *Server) reconcileAutoDBDomains(ctx context.Context, orgID string) int {
 	svcs, err := s.d.DB.ListServices(ctx, orgID, "database")
 	if err != nil {
@@ -226,10 +286,8 @@ func (s *Server) reconcileAutoDBDomains(ctx context.Context, orgID string) int {
 	}
 	assigned := 0
 	for i := range svcs {
-		if s.findPrimaryDBDomain(ctx, svcs[i].ID) != nil {
-			continue
-		}
-		if dom, err := s.ensureAutoDBDomain(ctx, &svcs[i]); err == nil && dom != nil {
+		dom, changed, err := s.autoEnableDBAccess(ctx, &svcs[i])
+		if err == nil && dom != nil && changed {
 			assigned++
 		}
 	}
@@ -381,6 +439,7 @@ func (s *Server) deleteDatabaseDomain(w http.ResponseWriter, r *http.Request) {
 	var dsp core.DBSpec
 	_ = json.Unmarshal([]byte(sv.SpecJSON), &dsp)
 	dsp.ExposeExternal = false
+	dsp.ExternalDisabled = true
 	dsp.ExternalPort = 0
 	dsp.TLSEnabled = false
 	if raw, err := json.Marshal(dsp); err == nil {
