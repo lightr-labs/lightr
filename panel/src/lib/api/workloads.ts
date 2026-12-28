@@ -38,19 +38,8 @@ export function useServices(kind?: string, orgId?: string, q?: string) {
       if (error || !data) throw parseApiError(response.status, error, response.headers);
       return data.services;
     },
-    staleTime: 20_000,
-    refetchInterval: (query) => {
-      const list = query.state.data ?? [];
-      return list.some(
-        (sv) =>
-          sv.state === "queued" ||
-          sv.state === "building" ||
-          sv.state === "deploying" ||
-          (sv.queue_position ?? 0) > 0,
-      )
-        ? 3_000
-        : false;
-    },
+    staleTime: 0,
+    refetchInterval: false,
   });
 }
 
@@ -65,17 +54,8 @@ export function useService(id: string) {
       if (error || !data) throw parseApiError(response.status, error, response.headers);
       return data;
     },
-    staleTime: 15_000,
-    refetchInterval: (query) => {
-      const sv = query.state.data;
-      if (!sv) return false;
-      return sv.state === "queued" ||
-        sv.state === "building" ||
-        sv.state === "deploying" ||
-        (sv.queue_position ?? 0) > 0
-        ? 3_000
-        : false;
-    },
+    staleTime: 0,
+    refetchInterval: false,
   });
 }
 
@@ -283,7 +263,8 @@ export function useBuilds(serviceId: string) {
       if (error || !data) throw parseApiError(response.status, error, response.headers);
       return { builds: data.builds, policy: data.policy };
     },
-    staleTime: 15_000,
+    staleTime: 0,
+    refetchInterval: false,
   });
 }
 
@@ -570,7 +551,8 @@ export function useDomainsWithTarget(serviceId?: string) {
         serverHostname: data.server_hostname,
       };
     },
-    staleTime: 15_000,
+    staleTime: 0,
+    refetchInterval: false,
   });
 }
 

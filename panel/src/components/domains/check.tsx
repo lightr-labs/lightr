@@ -378,8 +378,10 @@ export function DnsInlineCheck({
     } catch (err) {
       const status = (err as { status?: number })?.status;
       if (domainId && status === 404) {
-        // Preview domain may have rotated after a build; refresh list so the new active domain shows.
+        // Preview domain may have rotated after a build; refresh all domain caches immediately.
         void qc.invalidateQueries({ queryKey: ["domains"] });
+        void qc.invalidateQueries({ queryKey: ["domains-meta"] });
+        void qc.invalidateQueries({ queryKey: ["service"] });
         setState({ host: probeInput, result: null, error: null, checking: false });
         return;
       }

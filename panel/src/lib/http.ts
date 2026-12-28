@@ -165,9 +165,12 @@ export function pooledRequest(
       }
     }
 
-    req.setTimeout(init.timeoutMs ?? 300_000, () => {
-      req.destroy(new Error("Upstream engine request timed out."));
-    });
+    const timeoutMs = init.timeoutMs ?? 300_000;
+    if (timeoutMs > 0) {
+      req.setTimeout(timeoutMs, () => {
+        req.destroy(new Error("Upstream engine request timed out."));
+      });
+    }
 
     req.on("error", (err) => {
       if (settled) return;

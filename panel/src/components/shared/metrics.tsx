@@ -2,15 +2,19 @@
 
 import { PauseIcon, PlayIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Segment } from "@/components/ui/segment";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useServiceMetrics, type MetricPointDTO } from "@/lib/api/platform";
+import { useStream } from "@/lib/stream";
+import { cn } from "@/lib/utils";
 
 type RangeOpt = "15m" | "1h" | "6h" | "24h";
+
+const MAX_LIVE_POINTS = 120;
 
 function fmtBytes(n: number): string {
   if (!Number.isFinite(n) || n <= 0) return "0 B";
@@ -65,7 +69,7 @@ function MiniChart({
       <CardContent className="p-3">
         {series.length < 2 ? (
           <div className="flex h-[88px] items-center justify-center rounded border border-dashed text-[11px] text-muted-foreground">
-            Collecting samples
+            Streaming live samples...
           </div>
         ) : (
           <svg
@@ -94,10 +98,41 @@ function MiniChart({
 export function ResourceMetrics({ serviceId }: { serviceId: string }) {
   const [range, setRange] = useState<RangeOpt>("1h");
   const [live, setLive] = useState(true);
-  const { data, isLoading } = useServiceMetrics(serviceId, range, live);
+  const { data, isLoading } = useServiceMetrics(serviceId, range, false);
+  const stream = useStream<MetricPointDTO>({
+    url: `/api/engine/v1/services/${encodeURIComponent(serviceId)}/stats?stream=1`,
+    enabled: live,
+    maxItems: MAX_LIVE_POINTS,
+    reconnect: true,
+    resetOnReconnect: false,
+  });
 
-  const points: MetricPointDTO[] = data?.points ?? [];
+  const points: MetricPointDTO[] = useMemo(() => {
+    const base = data?.points ?? [];
+    if (stream.items.length === 0) return base;
+    const merged = [...base, ...stream.items];
+    return merged.length > MAX_LIVE_POINTS
+      ? merged.slice(merged.length - MAX_LIVE_POINTS)
+      : merged;
+  }, [data?.points, stream.items]);
+
   const last = points[points.length - 1];
+  const updatedLabel = last?.ts
+    ? new Date(last.ts).toLocaleTimeString([], {
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+      })
+    : null;
+  const streamLabel = !live
+    ? "Paused"
+    : stream.state === "live"
+      ? "Live stream"
+      : stream.state === "reconnecting"
+        ? "Reconnecting"
+        : stream.state === "error"
+          ? "Offline"
+          : "Connecting";
 
   return (
     <div className="flex flex-col gap-4">
@@ -113,22 +148,41 @@ export function ResourceMetrics({ serviceId }: { serviceId: string }) {
             { value: "24h", label: "24h" },
           ]}
         />
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => setLive((v) => !v)}
-        >
-          <HugeiconsIcon
-            icon={live ? PauseIcon : PlayIcon}
-            data-icon="inline-start"
-            className="size-3.5"
-            strokeWidth={1.75}
-          />
-          {live ? "Live" : "Paused"}
-        </Button>
+        <div className="flex items-center gap-2.5">
+          <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-muted-foreground tabular-nums">
+            <span
+              className={cn(
+                "size-1.5 rounded-full",
+                live && stream.state === "live"
+                  ? "animate-pulse bg-emerald-500"
+                  : live && stream.state === "error"
+                    ? "bg-destructive"
+                    : live
+                      ? "bg-amber-500"
+                      : "bg-muted-foreground/45",
+              )}
+              aria-hidden="true"
+            />
+            {streamLabel}
+            {updatedLabel ? ` · ${updatedLabel}` : ""}
+          </span>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setLive((v) => !v)}
+          >
+            <HugeiconsIcon
+              icon={live ? PauseIcon : PlayIcon}
+              data-icon="inline-start"
+              className="size-3.5"
+              strokeWidth={1.75}
+            />
+            {live ? "Pause" : "Resume"}
+          </Button>
+        </div>
       </div>
 
-      {isLoading ? (
+      {isLoading && points.length === 0 ? (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           <Skeleton className="h-36 w-full rounded-lg" />
           <Skeleton className="h-36 w-full rounded-lg" />

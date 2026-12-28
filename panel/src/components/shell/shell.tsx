@@ -32,6 +32,7 @@ import { MediaAvatar } from "@/components/shared/avatar";
 import { BrandMark } from "@/components/shell/brand";
 import { OrgProvider } from "@/components/shell/context";
 import { StatusDot, getStatusLabel } from "@/components/shell/dot";
+import { LiveEventBridge } from "@/components/shell/events";
 import {
   NAV_HOME,
   NAV_SECTIONS,
@@ -682,6 +683,7 @@ export function AppShell({
 
   return (
     <OrgProvider orgs={orgs} activeOrg={activeOrg}>
+      <LiveEventBridge orgId={activeOrg?.id} />
       <div className="flex h-screen w-full overflow-hidden bg-background text-foreground">
         {/* Desktop collapsible sidebar */}
         <aside

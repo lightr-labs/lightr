@@ -1354,6 +1354,13 @@ func (s *Server) makeDeployFunc(sv *core.Service, opt deployOpt) jobs.JobFunc {
 		if sv.Kind == "app" {
 			if pvDom, pvErr := caddy.RotatePreviewDomain(jCtx, s.d.DB, sv); pvErr == nil && pvDom != nil {
 				emit("stdout", "[stage:preview] https://"+pvDom.Hostname)
+				if sv.OrgID != "" && s.bus != nil {
+					s.bus.Publish(BusEvent{
+						OrgID: sv.OrgID, Type: "domain.dns", Resource: "domains", ResourceID: pvDom.ID,
+						Status: pvDom.DNSStatus, Message: "preview rotated: " + pvDom.Hostname,
+						Meta: map[string]any{"service_id": sv.ID, "hostname": pvDom.Hostname, "kind": "preview"},
+					})
+				}
 			}
 		}
 		if s.d.Caddy != nil {
@@ -1530,12 +1537,127 @@ func (s *Server) serviceStats(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "no active container")
 		return
 	}
-	raw, err := s.d.Docker.Stats(r.Context(), sv.ContainerID)
+	wantStream := r.URL.Query().Get("stream") == "1" || strings.EqualFold(r.URL.Query().Get("stream"), "true")
+	if !wantStream {
+		raw, err := s.d.Docker.Stats(r.Context(), sv.ContainerID)
+		if err != nil {
+			writeErr(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, json.RawMessage(raw))
+		return
+	}
+	rc, err := s.d.Docker.StatsStream(r.Context(), sv.ContainerID)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, json.RawMessage(raw))
+	defer rc.Close()
+
+	h := w.Header()
+	h.Set("Content-Type", "application/x-ndjson")
+	h.Set("Cache-Control", "no-cache")
+	h.Set("Connection", "keep-alive")
+	h.Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	ctrl := http.NewResponseController(w)
+	dec := json.NewDecoder(rc)
+	enc := json.NewEncoder(w)
+
+	var prevRx, prevTx uint64
+	var prevAt time.Time
+	for {
+		var frame struct {
+			CPUStats struct {
+				CPUUsage struct {
+					TotalUsage uint64 `json:"total_usage"`
+				} `json:"cpu_usage"`
+				SystemCPUUsage uint64 `json:"system_cpu_usage"`
+				OnlineCPUs     int    `json:"online_cpus"`
+			} `json:"cpu_stats"`
+			PreCPUStats struct {
+				CPUUsage struct {
+					TotalUsage uint64 `json:"total_usage"`
+				} `json:"cpu_usage"`
+				SystemCPUUsage uint64 `json:"system_cpu_usage"`
+			} `json:"precpu_stats"`
+			MemoryStats struct {
+				Usage uint64            `json:"usage"`
+				Limit uint64            `json:"limit"`
+				Stats map[string]uint64 `json:"stats"`
+			} `json:"memory_stats"`
+			Networks map[string]struct {
+				RxBytes uint64 `json:"rx_bytes"`
+				TxBytes uint64 `json:"tx_bytes"`
+			} `json:"networks"`
+			BlkioStats struct {
+				IoServiceBytesRecursive []struct {
+					Op    string `json:"op"`
+					Value uint64 `json:"value"`
+				} `json:"io_service_bytes_recursive"`
+			} `json:"blkio_stats"`
+		}
+		if err := dec.Decode(&frame); err != nil {
+			return
+		}
+		now := time.Now().UTC()
+		var cpuPct float64
+		cpuDelta := float64(frame.CPUStats.CPUUsage.TotalUsage - frame.PreCPUStats.CPUUsage.TotalUsage)
+		sysDelta := float64(frame.CPUStats.SystemCPUUsage - frame.PreCPUStats.SystemCPUUsage)
+		if cpuDelta > 0 && sysDelta > 0 {
+			cpus := float64(frame.CPUStats.OnlineCPUs)
+			if cpus <= 0 {
+				cpus = 1
+			}
+			cpuPct = (cpuDelta / sysDelta) * cpus * 100.0
+		}
+		memUsed := frame.MemoryStats.Usage
+		if cache, ok := frame.MemoryStats.Stats["inactive_file"]; ok && memUsed > cache {
+			memUsed -= cache
+		} else if cache, ok := frame.MemoryStats.Stats["cache"]; ok && memUsed > cache {
+			memUsed -= cache
+		}
+		var netRx, netTx uint64
+		for _, n := range frame.Networks {
+			netRx += n.RxBytes
+			netTx += n.TxBytes
+		}
+		var rxRate, txRate float64
+		if !prevAt.IsZero() {
+			if dt := now.Sub(prevAt).Seconds(); dt > 0 && netRx >= prevRx && netTx >= prevTx {
+				rxRate = float64(netRx-prevRx) / dt
+				txRate = float64(netTx-prevTx) / dt
+			}
+		}
+		prevRx, prevTx, prevAt = netRx, netTx, now
+		var blkRead, blkWrite uint64
+		for _, b := range frame.BlkioStats.IoServiceBytesRecursive {
+			switch strings.ToLower(b.Op) {
+			case "read":
+				blkRead += b.Value
+			case "write":
+				blkWrite += b.Value
+			}
+		}
+		point := map[string]any{
+			"ts":          now.Format("2006-01-02T15:04:05.000Z"),
+			"cpu_pct":     cpuPct,
+			"mem_used":    memUsed,
+			"mem_limit":   frame.MemoryStats.Limit,
+			"net_rx":      netRx,
+			"net_tx":      netTx,
+			"net_rx_rate": rxRate,
+			"net_tx_rate": txRate,
+			"block_read":  blkRead,
+			"block_write": blkWrite,
+		}
+		if err := enc.Encode(point); err != nil {
+			return
+		}
+		if err := ctrl.Flush(); err != nil {
+			return
+		}
+	}
 }
 
 func (s *Server) serviceMetrics(w http.ResponseWriter, r *http.Request) {

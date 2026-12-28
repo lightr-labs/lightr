@@ -457,6 +457,15 @@ func (c *Client) Stats(ctx context.Context, id string) (json.RawMessage, error) 
 	return json.RawMessage(data), err
 }
 
+// StatsStream opens a continuous native Docker cgroup stats stream for real-time telemetry.
+func (c *Client) StatsStream(ctx context.Context, id string) (io.ReadCloser, error) {
+	res, err := c.cli.ContainerStats(ctx, id, client.ContainerStatsOptions{Stream: true})
+	if err != nil {
+		return nil, err
+	}
+	return res.Body, nil
+}
+
 func (c *Client) BridgeIP(ctx context.Context, containerID, networkName string) (string, []int, error) {
 	insp, err := c.Inspect(ctx, containerID)
 	if err != nil {

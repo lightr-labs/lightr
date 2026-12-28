@@ -18,9 +18,10 @@ import {
   StopIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { HttpAccessPanel } from "@/components/domains/access";
@@ -77,12 +78,32 @@ import {
 import { BUILD_ENGINES } from "@/lib/learning";
 
 export function WorkloadPage({ id }: { id: string }) {
+  const qc = useQueryClient();
   const router = useRouter();
   const { href } = useOrgContext();
   const { data: service, isLoading, error } = useService(id);
   const { data: buildData } = useBuilds(id);
   const { data: serviceJobs = [] } = useServiceJobs(id);
   const { data: domainMeta } = useDomainsWithTarget(id);
+  const prevStateRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const cur = service?.state;
+    const prev = prevStateRef.current;
+    prevStateRef.current = cur;
+    if (
+      prev &&
+      cur &&
+      prev !== cur &&
+      (prev === "queued" || prev === "building" || prev === "deploying" || prev === "restarting") &&
+      (cur === "running" || cur === "failed" || cur === "stopped")
+    ) {
+      void qc.invalidateQueries({ queryKey: ["domains"] });
+      void qc.invalidateQueries({ queryKey: ["domains-meta"] });
+      void qc.invalidateQueries({ queryKey: ["builds"] });
+      void qc.invalidateQueries({ queryKey: ["service-jobs"] });
+      void qc.invalidateQueries({ queryKey: ["jobs"] });
+    }
+  }, [qc, service?.state]);
   const { data: envs = [] } = useEnvs(id);
   const { data: mounts = [] } = useMounts(id);
   const { data: rules = [] } = useRules();
