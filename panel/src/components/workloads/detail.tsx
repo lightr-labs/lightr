@@ -63,6 +63,7 @@ import {
   useDeployService,
   useDetectService,
   usePinBuild,
+  usePreviewDomain,
   useRotateHook,
   useServiceAction,
   useServices,
@@ -353,6 +354,8 @@ function WorkloadDetailBody({
   const detect = useDetectService();
   const rotateHook = useRotateHook();
   const magic = useAssignMagicDomain();
+  const { data: previewCfg } = usePreviewDomain();
+  const wildcardConfigured = Boolean(previewCfg?.wildcard_domain?.trim());
   const update = useUpdateService();
 
   const [hookToken, setHookToken] = useState<string | null>(null);
@@ -627,7 +630,12 @@ function WorkloadDetailBody({
               <Button
                 size="sm"
                 variant="outline"
-                disabled={magic.isPending}
+                disabled={magic.isPending || !wildcardConfigured}
+                title={
+                  wildcardConfigured
+                    ? "Assign a 6-char preview URL under your wildcard domain"
+                    : "Configure a wildcard preview domain under Domains -> Preview first"
+                }
                 onClick={() => {
                   void magic
                     .mutateAsync(service.id)
