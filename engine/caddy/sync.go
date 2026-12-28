@@ -241,7 +241,7 @@ func (c *Client) Compile(ctx context.Context) (map[string]any, error) {
 		HasRateLimit:     c.HasRateLimit(ctx),
 		HasCloudflareDNS: c.HasCloudflareDNS(ctx),
 		TrustedProxies:   extraProxies,
-		PreviewAskURL:    "http://" + c.cfg.APIAddr + "/v1/preview/ask",
+		PreviewAskURL:    LoopbackAskURL(c.cfg.APIAddr, "/internal/caddy/ask"),
 		PreviewAuthURL:   "http://" + c.cfg.APIAddr + "/v1/preview/auth",
 		PreviewWildcard:  previewBase,
 		PreviewDNSToken:  previewDNSTok,

@@ -16,7 +16,7 @@ import (
 func (s *Server) blueprintOptions(ctx context.Context, name, customDomain string) blueprint.Options {
 	dom := strings.ToLower(strings.TrimSpace(customDomain))
 	if dom == "" {
-		dom = s.makeMagicDomain(ctx, name)
+		dom, _ = s.makeMagicDomain(ctx, name)
 	}
 	email := ""
 	if s.d.Config != nil {

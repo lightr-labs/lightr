@@ -529,8 +529,8 @@ type DBConnectionStrings struct {
 }
 
 // BuildDBConnections computes internal (private org network, never forcing TLS) and
-// external (attached/configured domain ONLY — never raw IP strings — reflecting actual TLS state)
-// URIs for all 8 engines.
+// external (custom domain when attached + public IP fallback) URIs for all 8 engines.
+// TLS query params / schemes are appended strictly when tlsEnabled is true.
 func BuildDBConnections(engine, user, password, internalHost string, internalPort int, dbName string, tlsEnabled, exposeExternal bool, externalPort int, customDomain, publicIP string) DBConnectionStrings {
 	eng := strings.ToLower(strings.TrimSpace(engine))
 	// Internal private Docker network URIs never force TLS query parameters or schemes.
@@ -542,20 +542,35 @@ func BuildDBConnections(engine, user, password, internalHost string, internalPor
 	if net.ParseIP(extDomain) != nil {
 		extDomain = ""
 	}
+	extIP := strings.TrimSpace(publicIP)
 	out := DBConnectionStrings{
 		InternalURL:    intURL,
-		ExternalHost:   extDomain,
 		ExternalDomain: extDomain,
-		ExternalIP:     strings.TrimSpace(publicIP),
+		ExternalIP:     extIP,
+	}
+	if extDomain != "" {
+		out.ExternalHost = extDomain
+	} else {
+		out.ExternalHost = extIP
 	}
 	if eng == "clickhouse" {
 		out.InternalHTTPURL = DBHTTPURL(user, password, internalHost, 8123, dbName, false)
 	}
-	if exposeExternal && externalPort > 0 && out.ExternalDomain != "" {
-		out.ExternalDomainURL = DBConnURLTLS(eng, user, password, out.ExternalDomain, externalPort, dbName, tlsEnabled)
-		out.ExternalURL = out.ExternalDomainURL
-		if eng == "clickhouse" {
-			out.ExternalHTTPURL = DBHTTPURL(user, password, out.ExternalDomain, externalPort, dbName, tlsEnabled)
+	if exposeExternal && externalPort > 0 {
+		if extIP != "" {
+			out.ExternalIPURL = DBConnURLTLS(eng, user, password, extIP, externalPort, dbName, tlsEnabled)
+		}
+		if extDomain != "" {
+			out.ExternalDomainURL = DBConnURLTLS(eng, user, password, extDomain, externalPort, dbName, tlsEnabled)
+			out.ExternalURL = out.ExternalDomainURL
+			if eng == "clickhouse" {
+				out.ExternalHTTPURL = DBHTTPURL(user, password, extDomain, externalPort, dbName, tlsEnabled)
+			}
+		} else if out.ExternalIPURL != "" {
+			out.ExternalURL = out.ExternalIPURL
+			if eng == "clickhouse" {
+				out.ExternalHTTPURL = DBHTTPURL(user, password, extIP, externalPort, dbName, tlsEnabled)
+			}
 		}
 	}
 	return out

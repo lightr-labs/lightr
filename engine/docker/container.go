@@ -277,6 +277,79 @@ func BuildHostConfig(spec Spec, bindings network.PortMap) *container.HostConfig 
 	}
 }
 
+// BuildPortBindings constructs Docker ExposedPorts and PortBindings for a container.
+// When bindPublic is true and hostPort > 0, it binds strictly to 0.0.0.0:<hostPort> -> <internalPort>/tcp.
+// When hostPort <= 0, PortBindings stays empty so no host port is exposed.
+func BuildPortBindings(internalPort, hostPort int, bindPublic bool) (network.PortSet, network.PortMap, error) {
+	exposed := network.PortSet{}
+	bindings := network.PortMap{}
+	if internalPort > 0 {
+		p, err := network.ParsePort(fmt.Sprintf("%d/tcp", internalPort))
+		if err != nil {
+			return nil, nil, err
+		}
+		exposed[p] = struct{}{}
+		if hostPort > 0 {
+			addr := netip.MustParseAddr("127.0.0.1")
+			if bindPublic {
+				addr = netip.MustParseAddr("0.0.0.0")
+			}
+			bindings[p] = []network.PortBinding{{HostIP: addr, HostPort: strconv.Itoa(hostPort)}}
+		}
+	}
+	return exposed, bindings, nil
+}
+
+// VerifyHostPortBound confirms via Docker inspect that <internalPort>/tcp is mapped
+// to host port <hostPort> on 0.0.0.0 (or ::).
+func (c *Client) VerifyHostPortBound(ctx context.Context, containerID string, internalPort, hostPort int) error {
+	p, err := network.ParsePort(fmt.Sprintf("%d/tcp", internalPort))
+	if err != nil {
+		return err
+	}
+	insp, err := c.Inspect(ctx, containerID)
+	if err != nil {
+		return fmt.Errorf("inspect container for port binding: %w", err)
+	}
+	if insp.Container.NetworkSettings == nil {
+		return fmt.Errorf("container has no network settings after start")
+	}
+	list := insp.Container.NetworkSettings.Ports[p]
+	wantPort := strconv.Itoa(hostPort)
+	for _, b := range list {
+		ip := b.HostIP.String()
+		if b.HostPort == wantPort && (ip == "0.0.0.0" || ip == "::" || ip == "") {
+			return nil
+		}
+	}
+	return fmt.Errorf("docker did not bind 0.0.0.0:%d -> %d/tcp (observed: %v)", hostPort, internalPort, list)
+}
+
+// VerifyTCPListen polls host:port over TCP until a connection succeeds or timeout expires.
+func VerifyTCPListen(ctx context.Context, host string, port int, timeout time.Duration) error {
+	if timeout <= 0 {
+		timeout = 5 * time.Second
+	}
+	addr := net.JoinHostPort(host, strconv.Itoa(port))
+	deadline := time.Now().Add(timeout)
+	var lastErr error
+	for time.Now().Before(deadline) {
+		d := net.Dialer{Timeout: 500 * time.Millisecond}
+		conn, err := d.DialContext(ctx, "tcp", addr)
+		if err == nil {
+			_ = conn.Close()
+			return nil
+		}
+		lastErr = err
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+	return fmt.Errorf("port %d is not accepting TCP connections on %s: %v", port, host, lastErr)
+}
+
 func (c *Client) CreateAndStart(ctx context.Context, spec Spec) (string, error) {
 	if err := ValidateInternalSpec(spec, spec.BindPublic); err != nil {
 		return "", err
@@ -295,21 +368,9 @@ func (c *Client) CreateAndStart(ctx context.Context, spec Spec) (string, error) 
 			return "", err
 		}
 	}
-	exposed := network.PortSet{}
-	bindings := network.PortMap{}
-	if spec.InternalPort > 0 {
-		p, err := network.ParsePort(fmt.Sprintf("%d/tcp", spec.InternalPort))
-		if err != nil {
-			return "", err
-		}
-		exposed[p] = struct{}{}
-		if spec.HostPort > 0 {
-			addr := netip.MustParseAddr("127.0.0.1")
-			if spec.BindPublic {
-				addr = netip.MustParseAddr("0.0.0.0")
-			}
-			bindings[p] = []network.PortBinding{{HostIP: addr, HostPort: strconv.Itoa(spec.HostPort)}}
-		}
+	exposed, bindings, err := BuildPortBindings(spec.InternalPort, spec.HostPort, spec.BindPublic)
+	if err != nil {
+		return "", err
 	}
 	labels := map[string]string{"lightr.managed": "true"}
 	for k, v := range spec.Labels {

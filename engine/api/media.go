@@ -514,15 +514,12 @@ func (s *Server) buildDBConnection(ctx context.Context, sv *core.Service, includ
 			}
 		}
 	}
-	if extDomain == "" && s.d.Config != nil {
-		h := strings.TrimSpace(s.d.Config.Hostname)
-		if h != "" && net.ParseIP(h) == nil {
-			extDomain = h
-		}
-	}
+	// Direct Docker TCP port bindings do not terminate TLS inside container entrypoints;
+	// never emit fake ?sslmode=require / rediss:// / ?tls=true unless TLS is genuinely active.
+	effectiveTLS := false
 	cs := docker.BuildDBConnections(
 		sv.Engine, user, pw, sv.Code, port, dbName,
-		dsp.TLSEnabled, dsp.ExposeExternal, dsp.ExternalPort,
+		effectiveTLS, dsp.ExposeExternal, dsp.ExternalPort,
 		extDomain, pubIP,
 	)
 	extEnabled := dsp.ExposeExternal && dsp.ExternalPort > 0
@@ -547,7 +544,7 @@ func (s *Server) buildDBConnection(ctx context.Context, sv *core.Service, includ
 		ExternalURI:     cs.ExternalURL,
 		ExternalIPURI:   cs.ExternalIPURL,
 		ExternalHTTPURI: cs.ExternalHTTPURL,
-		TLSEnabled:      dsp.TLSEnabled,
+		TLSEnabled:      effectiveTLS,
 	}
 	if includeSecret && pw != "" {
 		dto.Password = pw

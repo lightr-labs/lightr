@@ -204,7 +204,8 @@ func (s *Server) enrichDNSResult(res dns.Result) dns.Result {
 
 func (s *Server) dnsCheck(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Hostname string `json:"hostname"`
+		Hostname      string `json:"hostname"`
+		DNSProviderID string `json:"dns_provider_id"`
 	}
 	if err := readJSON(w, r, &req); err != nil || strings.TrimSpace(req.Hostname) == "" {
 		writeErr(w, http.StatusBadRequest, "hostname is required")
@@ -213,7 +214,15 @@ func (s *Server) dnsCheck(w http.ResponseWriter, r *http.Request) {
 	raw := strings.TrimSpace(strings.ToLower(req.Hostname))
 	var res dns.Result
 	if strings.HasPrefix(raw, "*.") {
-		res = s.d.DNS.CheckWildcard(r.Context(), raw)
+		provID := strings.TrimSpace(req.DNSProviderID)
+		if provID == "" {
+			base, _, savedProv := s.previewConfig(r.Context())
+			cleanRaw := strings.TrimSuffix(strings.TrimPrefix(raw, "*."), ".")
+			if base != "" && cleanRaw == strings.TrimSuffix(strings.TrimPrefix(strings.ToLower(base), "*."), ".") {
+				provID = savedProv
+			}
+		}
+		res = s.d.DNS.CheckWildcardWithMode(r.Context(), raw, s.previewTLSMode(provID))
 	} else {
 		res = s.d.DNS.Check(r.Context(), raw)
 	}

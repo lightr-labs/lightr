@@ -508,7 +508,37 @@ export function WorkloadPage({ id }: { id: string }) {
 
         {/* 2. Preview */}
         <TabsContent value="preview" className="pt-4">
-          <WorkloadPreview serviceId={service.id} domains={domains} />
+          <WorkloadPreview
+            serviceId={service.id}
+            service={service}
+            domains={domains}
+            onDeploy={triggerDeploy}
+            deployPending={deploy.isPending}
+            startPending={action.isPending}
+            onStart={() => {
+              void action
+                .mutateAsync({ id: service.id, action: "start" })
+                .then((res) => {
+                  const meta = res as typeof res & { queued_job_id?: string; queue_position?: number };
+                  if (
+                    res.state === "building" ||
+                    res.state === "deploying" ||
+                    res.state === "queued"
+                  ) {
+                    if (meta.queued_job_id) setActiveLogJobId(meta.queued_job_id);
+                    setTab("logs");
+                    toast.success(
+                      meta.queue_position && meta.queue_position > 0
+                        ? `Build queued (#${meta.queue_position}) — on hold.`
+                        : "Build started.",
+                    );
+                  } else {
+                    toast.success("Started.");
+                  }
+                })
+                .catch((err) => toast.error(errorMessage(err)));
+            }}
+          />
         </TabsContent>
 
         {/* 3. Environment */}
