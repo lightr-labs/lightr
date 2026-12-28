@@ -1705,14 +1705,15 @@ func TestZeroIPCodesAndProtectedPreviews(t *testing.T) {
 		t.Fatalf("caddy.Compile preview: %v", err)
 	}
 	cb, _ := json.Marshal(comp)
-	if !strings.Contains(string(cb), "/v1/preview/auth") || !strings.Contains(string(cb), "/__lightr/callback") || !strings.Contains(string(cb), "/v1/preview/ask") {
+	if !strings.Contains(string(cb), "/internal/caddy/preview-auth") || !strings.Contains(string(cb), "/__lightr_preview_cb") || !strings.Contains(string(cb), "/v1/preview/ask") {
 		t.Fatalf("missing preview forward_auth / callback / ask in caddy config: %s", string(cb))
 	}
 
-	// 5. Vercel-style preview protection:
+	// 5. Authenticated preview protection:
 	// 5a. Unauthenticated API request -> 401.
 	apiAuth := httptest.NewRecorder()
 	apiAuthReq := httptest.NewRequest(http.MethodGet, "/v1/preview/auth", nil)
+	apiAuthReq.RemoteAddr = "127.0.0.1:12345"
 	apiAuthReq.Header.Set("Accept", "application/json")
 	apiAuthReq.Header.Set("X-Forwarded-Host", pvResp.Domain.Hostname)
 	h.ServeHTTP(apiAuth, apiAuthReq)
@@ -1723,6 +1724,7 @@ func TestZeroIPCodesAndProtectedPreviews(t *testing.T) {
 	// 5b. Unauthenticated browser request -> 302 redirect to hub handoff.
 	brAuth := httptest.NewRecorder()
 	brAuthReq := httptest.NewRequest(http.MethodGet, "/v1/preview/auth", nil)
+	brAuthReq.RemoteAddr = "127.0.0.1:12345"
 	brAuthReq.Header.Set("Accept", "text/html")
 	brAuthReq.Header.Set("X-Forwarded-Host", pvResp.Domain.Hostname)
 	brAuthReq.Header.Set("X-Forwarded-Uri", "/dashboard?tab=1")
@@ -1736,8 +1738,8 @@ func TestZeroIPCodesAndProtectedPreviews(t *testing.T) {
 	hoReq.Header.Set("Authorization", "Bearer "+ownerTok)
 	hoRec := httptest.NewRecorder()
 	h.ServeHTTP(hoRec, hoReq)
-	if hoRec.Code != http.StatusFound || !strings.Contains(hoRec.Header().Get("Location"), "/__lightr/callback?ticket=") {
-		t.Fatalf("expected 302 with signed ticket, got %d %q", hoRec.Code, hoRec.Header().Get("Location"))
+	if hoRec.Code != http.StatusFound || !strings.Contains(hoRec.Header().Get("Location"), "/__lightr_preview_cb?token=") {
+		t.Fatalf("expected 302 with signed token, got %d %q", hoRec.Code, hoRec.Header().Get("Location"))
 	}
 
 	// 5d. Callback exchanges ticket once for preview-scoped HttpOnly cookie.
@@ -1764,6 +1766,7 @@ func TestZeroIPCodesAndProtectedPreviews(t *testing.T) {
 
 	// 5e. Preview cookie grants access.
 	allowReq := httptest.NewRequest(http.MethodGet, "/v1/preview/auth", nil)
+	allowReq.Host = pvResp.Domain.Hostname
 	allowReq.AddCookie(pvCookie)
 	allowRec := httptest.NewRecorder()
 	h.ServeHTTP(allowRec, allowReq)
@@ -1776,6 +1779,7 @@ func TestZeroIPCodesAndProtectedPreviews(t *testing.T) {
 	loReq.Header.Set("Authorization", "Bearer "+ownerTok)
 	h.ServeHTTP(httptest.NewRecorder(), loReq)
 	revokedReq := httptest.NewRequest(http.MethodGet, "/v1/preview/auth", nil)
+	revokedReq.Host = pvResp.Domain.Hostname
 	revokedReq.Header.Set("Accept", "application/json")
 	revokedReq.AddCookie(pvCookie)
 	revokedRec := httptest.NewRecorder()
@@ -1917,9 +1921,11 @@ func TestMultiOrgTeamsAndMoves(t *testing.T) {
 		t.Fatalf("bob MUST be blocked from Org B (403), got %d", orgBBlock.Code)
 	}
 
-	// Bob CAN access Org A preview auth (member of Org A).
+	// Bob CAN access Org A preview auth (member of Org A) once registered as an active preview domain.
+	_ = db.CreateDomain(ctx, &core.Domain{ID: "pv-org-a-dom", ServiceID: svcID, Hostname: "pv-org-a.preview.example.com", Kind: "preview", Port: 8080, HTTPS: true, DNSStatus: "verified"})
 	pvOK := httptest.NewRecorder()
 	pvOKReq := httptest.NewRequest(http.MethodGet, "/v1/preview/auth", nil)
+	pvOKReq.RemoteAddr = "127.0.0.1:12345"
 	pvOKReq.Header.Set("Authorization", "Bearer "+bobTok)
 	pvOKReq.Header.Set("X-Forwarded-Host", "pv-org-a.preview.example.com")
 	h.ServeHTTP(pvOK, pvOKReq)

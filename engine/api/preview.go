@@ -22,10 +22,11 @@ import (
 )
 
 const (
-	previewCookieName = "lightr_preview"
-	settingPreviewDom = "preview_wildcard_domain"
-	settingPreviewVer = "preview_wildcard_verified"
-	settingPreviewDNS = "preview_dns_provider_id"
+	previewCookieName    = "lightr_preview"
+	previewNoIndexHeader = "noindex, nofollow, noarchive, nosnippet"
+	settingPreviewDom    = "preview_wildcard_domain"
+	settingPreviewVer    = "preview_wildcard_verified"
+	settingPreviewDNS    = "preview_dns_provider_id"
 )
 
 type previewTicket struct {
@@ -216,18 +217,20 @@ func (s *Server) setPreviewDomain(w http.ResponseWriter, r *http.Request) {
 	}
 	_, _ = s.d.DB.SetSetting(r.Context(), settingPreviewVer, verStr)
 	_, _ = s.d.DB.SetSetting(r.Context(), settingPreviewDNS, dnsProvID)
+	assignedPreviews, _ := caddy.ReconcileAutoPreviewDomains(r.Context(), s.d.DB)
 	if s.d.Caddy != nil {
 		_ = s.d.Caddy.Sync(r.Context())
 	}
 	resp := map[string]any{
-		"wildcard_domain":  base,
-		"verified":         verified,
-		"dns_provider_id":  dnsProvID,
-		"tls_mode":         tlsMode,
-		"server_ipv4":      v4,
-		"server_ipv6":      v6,
-		"server_hostname":  serverHost,
-		"required_records": dns.BuildRequiredRecords(base, v4, v6, serverHost, true),
+		"wildcard_domain":   base,
+		"verified":          verified,
+		"dns_provider_id":   dnsProvID,
+		"tls_mode":          tlsMode,
+		"server_ipv4":       v4,
+		"server_ipv6":       v6,
+		"server_hostname":   serverHost,
+		"required_records":  dns.BuildRequiredRecords(base, v4, v6, serverHost, true),
+		"assigned_previews": assignedPreviews,
 	}
 	if chk != nil {
 		resp["check"] = chk
@@ -317,9 +320,12 @@ func (s *Server) isAllowedPreviewHost(ctx context.Context, rawHost string) bool 
 	if err != nil {
 		return false
 	}
-	// Approve custom domains attached to externally exposed databases so Caddy On-Demand TLS
-	// issues trusted certificates consumed by the built-in L4 SNI database router.
+	// Approve non-preview custom/default database domains attached to externally exposed databases
+	// so Caddy On-Demand TLS issues trusted certificates consumed by the built-in L4 SNI router.
 	if sv.Kind == "database" {
+		if dom.Kind == "preview" {
+			return false
+		}
 		var dsp core.DBSpec
 		if json.Unmarshal([]byte(sv.SpecJSON), &dsp) == nil && dsp.ExposeExternal {
 			return true
@@ -341,7 +347,7 @@ func (s *Server) isAllowedPreviewHost(ctx context.Context, rawHost string) bool 
 // caddyAsk is Caddy's strict loopback-only On-Demand TLS allowlist endpoint (/internal/caddy/ask).
 // Approves ONLY registered active project preview subdomains under the configured base domain.
 func (s *Server) caddyAsk(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackPeer(r) {
+	if !isLoopbackPeer(r) || r.Header.Get("X-Forwarded-For") != "" || r.Header.Get("X-Forwarded-Proto") != "" {
 		writeErr(w, http.StatusForbidden, "loopback only")
 		return
 	}
@@ -427,6 +433,17 @@ func (s *Server) servicePreviewProxy(w http.ResponseWriter, r *http.Request) {
 		req.URL.Path = trimmed
 		req.URL.RawPath = ""
 		req.Host = target.Host
+		// Strip Lightr session cookies, Bearer tokens, and internal auth headers before forwarding
+		// to untrusted user application containers.
+		req.Header.Del("Authorization")
+		req.Header.Del("Cookie")
+		req.Header.Del("Proxy-Authorization")
+		req.Header.Del("X-Api-Key")
+		for k := range req.Header {
+			if strings.HasPrefix(strings.ToLower(k), "x-lightr-") {
+				req.Header.Del(k)
+			}
+		}
 		req.Header.Set("X-Forwarded-Proto", "http")
 		req.Header.Set("X-Forwarded-Prefix", panelPrefix)
 	}
@@ -445,8 +462,9 @@ func (s *Server) servicePreviewProxy(w http.ResponseWriter, r *http.Request) {
 		if loc := resp.Header.Get("Location"); loc != "" {
 			if strings.HasPrefix(loc, "/") && !strings.HasPrefix(loc, "//") && !strings.HasPrefix(loc, panelPrefix) {
 				resp.Header.Set("Location", panelPrefix+loc)
-			} else if strings.HasPrefix(loc, "http://"+target.Host) || strings.HasPrefix(loc, "https://"+target.Host) {
-				if lu, err := url.Parse(loc); err == nil {
+			} else if lu, err := url.Parse(loc); err == nil && (lu.Scheme == "http" || lu.Scheme == "https") {
+				lh := strings.ToLower(lu.Hostname())
+				if lu.Host == target.Host || lh == "localhost" || lh == "127.0.0.1" || lh == "::1" || (sv.ContainerIP != "" && lh == sv.ContainerIP) {
 					rel := lu.RequestURI()
 					if !strings.HasPrefix(rel, "/") {
 						rel = "/" + rel
@@ -500,8 +518,19 @@ func isLoopbackPeer(r *http.Request) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+// caddyPreviewAuth is Caddy's loopback-only forward_auth endpoint (/internal/caddy/preview-auth).
+func (s *Server) caddyPreviewAuth(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("X-Robots-Tag", previewNoIndexHeader)
+	if !isLoopbackPeer(r) {
+		writeErr(w, http.StatusForbidden, "loopback only")
+		return
+	}
+	s.previewAuth(w, r)
+}
+
 // previewAuth is called by Caddy forward_auth on every preview domain route.
 func (s *Server) previewAuth(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("X-Robots-Tag", previewNoIndexHeader)
 	fwdHostRaw := ""
 	fwdURI := "/"
 	if isLoopbackPeer(r) {
@@ -515,24 +544,30 @@ func (s *Server) previewAuth(w http.ResponseWriter, r *http.Request) {
 			fwdURI = u
 		}
 	}
+	fwdHost := strings.TrimSuffix(strings.ToLower(strings.Split(fwdHostRaw, ":")[0]), ".")
+	// Strictly require that the target hostname is an active registered preview domain.
+	dom, dErr := s.d.DB.GetDomainByHostname(r.Context(), fwdHost)
+	if fwdHost == "" || dErr != nil || dom.Kind != "preview" {
+		writeErr(w, http.StatusForbidden, "preview domain is not active")
+		return
+	}
+	sv, sErr := s.d.DB.GetService(r.Context(), dom.ServiceID)
+	if sErr != nil {
+		writeErr(w, http.StatusForbidden, "preview project not found")
+		return
+	}
 	if _, u := s.activeSessionFromRequest(r); u != nil {
-		// Enforce org membership for the preview's owning organization!
-		fwdHost := strings.TrimSuffix(strings.ToLower(strings.Split(fwdHostRaw, ":")[0]), ".")
-		if fwdHost != "" {
-			if dom, err := s.d.DB.GetDomainByHostname(r.Context(), fwdHost); err == nil && dom.Kind == "preview" {
-				if sv, err := s.d.DB.GetService(r.Context(), dom.ServiceID); err == nil && sv.OrgID != "" {
-					if _, err := s.d.DB.GetMember(r.Context(), sv.OrgID, u.ID); err != nil {
-						writeErr(w, http.StatusForbidden, "not a member of preview organization")
-						return
-					}
-				}
+		if sv.OrgID != "" {
+			if _, err := s.d.DB.GetMember(r.Context(), sv.OrgID, u.ID); err != nil {
+				writeErr(w, http.StatusForbidden, "not a member of preview organization")
+				return
 			}
 		}
 		w.Header().Set("X-Lightr-User", u.ID)
 		w.WriteHeader(http.StatusOK)
 		return
 	}
-	// Non-browser API requests receive 401 cleanly instead of an HTML redirect.
+	// Non-browser / bot / API requests receive 401 cleanly and never reach the upstream container.
 	if !strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/html") {
 		writeErr(w, http.StatusUnauthorized, "authentication required for preview")
 		return
@@ -540,7 +575,7 @@ func (s *Server) previewAuth(w http.ResponseWriter, r *http.Request) {
 	if !strings.HasPrefix(fwdURI, "/") || strings.HasPrefix(fwdURI, "//") || strings.Contains(fwdURI, "\\") {
 		fwdURI = "/"
 	}
-	previewURL := "https://" + fwdHostRaw + fwdURI
+	previewURL := "https://" + fwdHost + fwdURI
 	hubHost := ""
 	if s.d.Config != nil {
 		hubHost = s.d.Config.Hostname
@@ -550,8 +585,9 @@ func (s *Server) previewAuth(w http.ResponseWriter, r *http.Request) {
 }
 
 // previewHandoff verifies the user's hub session and redirects back to the preview domain
-// with a single-use 30-second cryptographically signed ticket.
+// with a single-use 30-second cryptographically signed token.
 func (s *Server) previewHandoff(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("X-Robots-Tag", previewNoIndexHeader)
 	raw := strings.TrimSpace(r.URL.Query().Get("redirect"))
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" {
@@ -577,7 +613,7 @@ func (s *Server) previewHandoff(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, loginBase+"/login?next="+url.QueryEscape(r.URL.RequestURI()), http.StatusFound)
 		return
 	}
-	// Verify caller belongs to the preview's owning organization before issuing ticket.
+	// Verify caller belongs to the preview's owning organization before issuing token.
 	if sv, err := s.d.DB.GetService(r.Context(), dom.ServiceID); err == nil && sv.OrgID != "" {
 		if _, err := s.d.DB.GetMember(r.Context(), sv.OrgID, usr.ID); err != nil {
 			writeErr(w, http.StatusForbidden, "not a member of preview organization")
@@ -593,21 +629,31 @@ func (s *Server) previewHandoff(w http.ResponseWriter, r *http.Request) {
 	if nextPath == "" {
 		nextPath = "/"
 	}
-	cb := "https://" + targetHost + "/__lightr/callback?ticket=" + url.QueryEscape(tok) + "&next=" + url.QueryEscape(nextPath)
+	cb := "https://" + targetHost + "/__lightr_preview_cb?token=" + url.QueryEscape(tok) + "&next=" + url.QueryEscape(nextPath)
 	http.Redirect(w, r, cb, http.StatusFound)
 }
 
-// previewCallback consumes the single-use 30s ticket, sets a preview-scoped HttpOnly cookie,
+// previewCallback consumes the single-use 30s token, sets a preview-scoped HttpOnly cookie,
 // and redirects cleanly to the requested preview path.
 func (s *Server) previewCallback(w http.ResponseWriter, r *http.Request) {
-	tok := strings.TrimSpace(r.URL.Query().Get("ticket"))
+	w.Header().Set("X-Robots-Tag", previewNoIndexHeader)
+	tok := strings.TrimSpace(r.URL.Query().Get("token"))
+	if tok == "" {
+		tok = strings.TrimSpace(r.URL.Query().Get("ticket"))
+	}
 	host := strings.ToLower(strings.Split(r.Host, ":")[0])
 	tk, ok := s.tickets.consume(tok, host)
 	if !ok {
-		writeErr(w, http.StatusUnauthorized, "invalid, expired, or reused preview ticket")
+		writeErr(w, http.StatusUnauthorized, "invalid, expired, or reused preview token")
 		return
 	}
-	// Ensure the underlying session was not revoked and user is still active during the handoff window.
+	// Ensure preview domain is still active (not rotated/deleted).
+	dom, err := s.d.DB.GetDomainByHostname(r.Context(), host)
+	if err != nil || dom.Kind != "preview" {
+		writeErr(w, http.StatusForbidden, "preview domain is no longer active")
+		return
+	}
+	// Ensure the underlying session was not revoked and user is still active and in the owning org.
 	sess, err := s.d.DB.GetSession(r.Context(), tk.sessionID)
 	if err != nil {
 		writeErr(w, http.StatusUnauthorized, "session revoked")
@@ -616,6 +662,12 @@ func (s *Server) previewCallback(w http.ResponseWriter, r *http.Request) {
 	if u, err := s.d.DB.GetUser(r.Context(), sess.UserID); err != nil || u.Disabled {
 		writeErr(w, http.StatusUnauthorized, "account disabled")
 		return
+	}
+	if sv, err := s.d.DB.GetService(r.Context(), dom.ServiceID); err == nil && sv.OrgID != "" {
+		if _, err := s.d.DB.GetMember(r.Context(), sv.OrgID, sess.UserID); err != nil {
+			writeErr(w, http.StatusForbidden, "not a member of preview organization")
+			return
+		}
 	}
 	exp, _ := time.Parse(time.RFC3339, sess.ExpiresAt)
 	http.SetCookie(w, &http.Cookie{

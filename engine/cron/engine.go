@@ -170,3 +170,18 @@ func (e *Engine) SystemNextRun() string {
 	}
 	return t.UTC().Format(time.RFC3339)
 }
+
+// NextRun returns the next scheduled execution timestamp (RFC3339) for a registered schedule ID.
+func (e *Engine) NextRun(id string) string {
+	e.mu.Lock()
+	j, ok := e.jobMap[id]
+	e.mu.Unlock()
+	if !ok || j == nil {
+		return ""
+	}
+	t, err := j.NextRun()
+	if err != nil || t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339)
+}

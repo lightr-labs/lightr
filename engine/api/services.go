@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -247,78 +246,21 @@ func (s *Server) makeMagicDomain(ctx context.Context, name string) (string, bool
 }
 
 func (s *Server) ensureAutoPreviewDomain(ctx context.Context, sv *core.Service) (*core.Domain, error) {
-	if sv == nil || sv.Kind != "app" {
-		return nil, nil
+	dom, created, err := caddy.EnsurePreviewDomain(ctx, s.d.DB, sv)
+	if err != nil || dom == nil {
+		return dom, err
 	}
-	base, verified, _ := s.previewConfig(ctx)
-	cleanBase := strings.TrimSuffix(strings.TrimPrefix(strings.ToLower(strings.TrimSpace(base)), "*."), ".")
-	if cleanBase == "" {
-		return nil, nil
+	if created && s.d.Caddy != nil {
+		_ = s.d.Caddy.Sync(ctx)
 	}
-	if existing, err := s.d.DB.ListDomains(ctx, sv.ID); err == nil {
-		for i := range existing {
-			d := existing[i]
-			if d.Kind == "preview" && strings.HasSuffix(strings.ToLower(d.Hostname), "."+cleanBase) {
-				if sv.Port > 0 && d.Port != sv.Port {
-					d.Port = sv.Port
-					_ = s.d.DB.UpdateDomain(ctx, &d)
-				}
-				return &d, nil
-			}
-		}
-	}
-	dnsStatus := "pending"
-	if verified {
-		dnsStatus = "verified"
-	}
-	var lastErr error
-	for range 3 {
-		host, err := caddy.GenerateRandomPrefixPreviewHost(sv.Name, cleanBase)
-		if err != nil {
-			return nil, err
-		}
-		did, _ := crypto.NewID()
-		dom := &core.Domain{
-			ID:        did,
-			ServiceID: sv.ID,
-			Hostname:  host,
-			Kind:      "preview",
-			Port:      sv.Port,
-			HTTPS:     true,
-			DNSStatus: dnsStatus,
-		}
-		if err := s.d.DB.CreateDomain(ctx, dom); err != nil {
-			lastErr = err
-			continue
-		}
-		if s.d.Caddy != nil {
-			_ = s.d.Caddy.Sync(ctx)
-		}
-		return dom, nil
-	}
-	return nil, lastErr
+	return dom, nil
 }
 
 func (s *Server) attachMagicDomain(ctx context.Context, sv *core.Service) (*core.Domain, error) {
-	if st, err := s.d.DB.GetSetting(ctx, "magic_base_domain"); err == nil && strings.TrimSpace(st.Value) != "" {
-		host := caddy.MagicDomain(sv.Name, strings.TrimSpace(st.Value), "")
-		if host == "" {
-			return nil, errors.New("no wildcard preview domain configured; attach a custom domain or configure preview domain")
-		}
-		did, _ := crypto.NewID()
-		dom := &core.Domain{ID: did, ServiceID: sv.ID, Hostname: host, Kind: "prod", Port: sv.Port, HTTPS: true}
-		if err := s.d.DB.CreateDomain(ctx, dom); err != nil {
-			return nil, err
-		}
-		if s.d.Caddy != nil {
-			_ = s.d.Caddy.Sync(ctx)
-		}
-		return dom, nil
-	}
 	base, verified, _ := s.previewConfig(ctx)
 	cleanBase := strings.TrimSuffix(strings.TrimPrefix(strings.ToLower(strings.TrimSpace(base)), "*."), ".")
 	if cleanBase == "" {
-		return nil, errors.New("no wildcard preview domain configured; attach a custom domain or configure preview domain")
+		return nil, errors.New("no wildcard preview domain configured; configure one under Domains -> Preview")
 	}
 	dnsStatus := "pending"
 	if verified {
@@ -608,37 +550,23 @@ func (s *Server) getService(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) ensureAutoDBDomain(ctx context.Context, sv *core.Service) (*core.Domain, error) {
-	if doms, err := s.d.DB.ListDomains(ctx, sv.ID); err == nil {
-		var previewFallback *core.Domain
-		for i := range doms {
-			d := doms[i]
-			h := strings.TrimSpace(d.Hostname)
-			if h == "" || net.ParseIP(h) != nil {
-				continue
-			}
-			if d.Kind != "preview" {
-				return &d, nil
-			}
-			if previewFallback == nil {
-				previewFallback = &d
-			}
-		}
-		if previewFallback != nil {
-			return previewFallback, nil
-		}
+	// Permanent hostname rule: return any existing non-preview custom/default DB hostname unchanged.
+	// Strictly NEVER read or fall back to preview_wildcard_domain or kind="preview" domains.
+	if existing := s.findPrimaryDBDomain(ctx, sv.ID); existing != nil {
+		return existing, nil
 	}
-	base, verified, _ := s.previewConfig(ctx)
-	cleanBase := strings.TrimSuffix(strings.TrimPrefix(strings.ToLower(strings.TrimSpace(base)), "*."), ".")
+	base, verified, _ := s.dbDomainConfig(ctx, sv.OrgID)
+	cleanBase := caddy.NormalizeWildcardBase(base)
 	if cleanBase == "" {
-		return nil, errors.New("Attach a custom domain or configure a wildcard preview domain under Domains -> Preview before enabling external access.")
+		return nil, errors.New("Attach a custom domain or configure a Default Database Domain under Domains -> Database before enabling external access.")
 	}
 	dnsStatus := "pending"
 	if verified {
 		dnsStatus = "verified"
 	}
 	var lastErr error
-	for range 3 {
-		host, err := caddy.GenerateRandomPrefixPreviewHost(sv.Name, cleanBase)
+	for range 5 {
+		host, err := caddy.GenerateSixCharHost(cleanBase)
 		if err != nil {
 			return nil, err
 		}
@@ -647,7 +575,7 @@ func (s *Server) ensureAutoDBDomain(ctx context.Context, sv *core.Service) (*cor
 			ID:        did,
 			ServiceID: sv.ID,
 			Hostname:  host,
-			Kind:      "preview",
+			Kind:      "prod",
 			Port:      docker.DBExternalPort(sv.Engine),
 			HTTPS:     true,
 			DNSStatus: dnsStatus,
@@ -1406,7 +1334,7 @@ func (s *Server) makeDeployFunc(sv *core.Service, opt deployOpt) jobs.JobFunc {
 		}
 		_ = s.d.DB.UpdateService(jCtx, sv)
 		if sv.Kind == "app" {
-			if pvDom, pvErr := s.ensureAutoPreviewDomain(jCtx, sv); pvErr == nil && pvDom != nil {
+			if pvDom, pvErr := caddy.RotatePreviewDomain(jCtx, s.d.DB, sv); pvErr == nil && pvDom != nil {
 				emit("stdout", "[stage:preview] https://"+pvDom.Hostname)
 			}
 		}

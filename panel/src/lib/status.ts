@@ -11,6 +11,7 @@ export interface EngineStatus {
   panelUrlSet: boolean;
   apiUrlSet: boolean;
   apiKeySet: boolean;
+  internalSocket?: boolean;
   missing: Array<"PANEL_URL" | "API_URL" | "API_KEY">;
   issues: string[];
   engineHost?: string;
@@ -33,14 +34,16 @@ function safeHost(rawUrl: string | undefined): string | undefined {
 export async function getEngineStatus(): Promise<EngineStatus> {
   const checkedAt = new Date().toISOString();
   const check = getServerEnv();
+  const apiBase = check.env.API_URL || "http://127.0.0.1:9090";
   const base: EngineStatus = {
     state: "unconfigured",
     panelUrlSet: Boolean(check.env.PANEL_URL),
     apiUrlSet: Boolean(check.env.API_URL),
     apiKeySet: Boolean(check.env.API_KEY),
+    internalSocket: Boolean(check.env.internalSocket),
     missing: check.missing,
     issues: check.issues,
-    engineHost: safeHost(check.env.API_URL),
+    engineHost: check.env.internalSocket ? "unix:/run/lightr/internal.sock" : safeHost(apiBase),
     authenticated: false,
     checkedAt,
   };
@@ -52,45 +55,10 @@ export async function getEngineStatus(): Promise<EngineStatus> {
     };
   }
 
-  if (!check.env.API_URL || !check.env.API_KEY) {
-    return {
-      ...base,
-      reason: "Set API_URL and API_KEY in the panel server environment.",
-    };
-  }
-
   try {
-    const { status: infoStatus, data: info } = await pooledJson<{
-      version?: string;
-      uptime_sec?: number;
-    }>(`${check.env.API_URL}/v1/system/info`, {
-      bearer: check.env.API_KEY,
-      timeoutMs: 4000,
-    });
-
-    if (infoStatus === 401 || infoStatus === 403) {
-      return {
-        ...base,
-        state: "unreachable",
-        authenticated: false,
-        reason: "Engine is reachable, but API_KEY was rejected.",
-      };
-    }
-
-    if (infoStatus >= 200 && infoStatus < 300) {
-      return {
-        ...base,
-        state: "connected",
-        authenticated: true,
-        engineVersion:
-          typeof info?.version === "string" ? info.version : undefined,
-        uptimeSec:
-          typeof info?.uptime_sec === "number" ? info.uptime_sec : undefined,
-      };
-    }
-
-    const { status: healthStatus } = await pooledJson(`${check.env.API_URL}/healthz`, {
+    const { status: healthStatus } = await pooledJson(`${apiBase}/healthz`, {
       timeoutMs: 3000,
+      socketPath: check.env.internalSocket,
     });
 
     if (healthStatus < 200 || healthStatus >= 300) {
@@ -101,11 +69,33 @@ export async function getEngineStatus(): Promise<EngineStatus> {
       };
     }
 
+    let engineVersion: string | undefined;
+    let uptimeSec: number | undefined;
+    if (check.env.API_KEY) {
+      try {
+        const { status: infoStatus, data: info } = await pooledJson<{
+          version?: string;
+          uptime_sec?: number;
+        }>(`${apiBase}/v1/system/info`, {
+          bearer: check.env.API_KEY,
+          timeoutMs: 3000,
+          socketPath: check.env.internalSocket,
+        });
+        if (infoStatus >= 200 && infoStatus < 300) {
+          engineVersion = typeof info?.version === "string" ? info.version : undefined;
+          uptimeSec = typeof info?.uptime_sec === "number" ? info.uptime_sec : undefined;
+        }
+      } catch {
+        // Keyless appliance mode still reports connected via /healthz.
+      }
+    }
+
     return {
       ...base,
       state: "connected",
       authenticated: true,
-      reason: `Engine reachable (info HTTP ${infoStatus}).`,
+      engineVersion,
+      uptimeSec,
     };
   } catch (err) {
     const message =

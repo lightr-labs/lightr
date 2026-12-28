@@ -6,11 +6,12 @@ import {
   Globe02Icon,
   Link01Icon,
   PlayIcon,
+  RefreshIcon,
   Rocket01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 
 import { StateBadge } from "@/components/shared/badge";
@@ -27,13 +28,19 @@ import {
 import { Safari, type SafariViewport } from "@/components/ui/safari";
 import { errorMessage } from "@/lib/api/errors";
 import type { components } from "@/lib/api/schema";
-import { useAssignMagicDomain } from "@/lib/api/workloads";
+import { useAssignMagicDomain, usePreviewDomain } from "@/lib/api/workloads";
 import { cn } from "@/lib/utils";
 
 type Domain = components["schemas"]["DomainDTO"];
 type Service = components["schemas"]["ServiceDTO"];
 
 type PreviewTransport = "auto" | "direct" | "proxy";
+
+interface ProxyProbeState {
+  status: "idle" | "checking" | "ok" | "error";
+  httpStatus?: number;
+  message?: string;
+}
 
 export function WorkloadPreview({
   serviceId,
@@ -54,24 +61,26 @@ export function WorkloadPreview({
 }) {
   const { href } = useOrgContext();
   const magic = useAssignMagicDomain();
+  const { data: wildcardCfg } = usePreviewDomain();
   const [viewport, setViewport] = useState<SafariViewport>("desktop");
   const [transport, setTransport] = useState<PreviewTransport>("auto");
   const [reloadKey, setReloadKey] = useState(0);
   const [frameError, setFrameError] = useState(false);
+  const [probe, setProbe] = useState<ProxyProbeState>({ status: "idle" });
 
+  // Strictly keep preview URLs separate from production custom domains.
+  // Never fall back to domains[0] / kind !== "preview".
   const previews = useMemo(
     () => domains.filter((d) => d.kind === "preview"),
     [domains],
   );
-  // Always prefer the project's auto-assigned random-prefix preview domain in the Safari
-  // address bar and "Open in new tab" link; fall back to custom domain only if none exists.
-  const activeDomain = useMemo(() => {
-    const newestPreview = previews[previews.length - 1];
-    if (newestPreview) return newestPreview;
-    return domains.find((d) => d.kind !== "preview") ?? null;
-  }, [domains, previews]);
+  const activePreview = useMemo(
+    () => previews[previews.length - 1] ?? null,
+    [previews],
+  );
+  const wildcardConfigured = Boolean(wildcardCfg?.wildcard_domain?.trim());
 
-  const directUrl = activeDomain ? `https://${activeDomain.hostname}` : null;
+  const directUrl = activePreview ? `https://${activePreview.hostname}` : null;
   const proxyUrl = `/api/preview/${encodeURIComponent(serviceId)}`;
 
   const state = (service?.state || "stopped").toLowerCase();
@@ -82,12 +91,53 @@ export function WorkloadPreview({
   // iframe so apps with X-Frame-Options / CSP frame-ancestors never fail with "refused to connect".
   const useDirect = Boolean(directUrl && !frameError && transport === "direct");
   const frameSrc = useDirect && directUrl ? directUrl : proxyUrl;
-  const displayUrl = directUrl || `${service?.code || service?.name || "app"}.internal`;
+  const displayUrl = directUrl || (wildcardConfigured ? "Assigning preview URL..." : "Wildcard preview domain not configured");
   const modeLabel = useDirect ? "Direct HTTPS" : "Proxy";
-  const openHref = directUrl || proxyUrl;
+  const openHref = directUrl || undefined;
+
+  useEffect(() => {
+    if (!isRunning || useDirect) {
+      return;
+    }
+    const controller = new AbortController();
+    let cancelled = false;
+    fetch(proxyUrl, {
+      method: "GET",
+      credentials: "same-origin",
+      cache: "no-store",
+      signal: controller.signal,
+    })
+      .then(async (res) => {
+        if (cancelled) return;
+        if (res.status >= 400) {
+          let detail = `Preview upstream returned HTTP ${res.status}.`;
+          try {
+            const payload = (await res.json()) as { error?: string };
+            if (payload?.error) detail = payload.error;
+          } catch {
+            // Keep default HTTP status message.
+          }
+          setProbe({ status: "error", httpStatus: res.status, message: detail });
+          return;
+        }
+        setProbe({ status: "ok", httpStatus: res.status });
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setProbe({
+          status: "error",
+          message: "Could not reach the preview proxy. Check that the engine and project container are running.",
+        });
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [isRunning, useDirect, proxyUrl, reloadKey]);
 
   const handleReload = () => {
     setFrameError(false);
+    setProbe({ status: "checking" });
     setReloadKey((k) => k + 1);
   };
 
@@ -95,7 +145,7 @@ export function WorkloadPreview({
     <div className="flex flex-col gap-4">
       <Safari
         url={displayUrl}
-        externalHref={isRunning || Boolean(directUrl) ? openHref : undefined}
+        externalHref={openHref}
         secure={Boolean(directUrl)}
         modeLabel={isRunning ? modeLabel : undefined}
         viewport={viewport}
@@ -103,18 +153,51 @@ export function WorkloadPreview({
         onReload={isRunning ? handleReload : undefined}
       >
         {isRunning ? (
-          <iframe
-            key={`${frameSrc}:${reloadKey}`}
-            src={frameSrc}
-            title={`Live preview for ${service?.name || service?.code || "project"}`}
-            sandbox="allow-same-origin allow-scripts allow-forms allow-popups allow-modals"
-            className="size-full border-0 bg-white"
-            onError={() => {
-              if (useDirect) {
-                setFrameError(true);
-              }
-            }}
-          />
+          !useDirect && probe.status === "error" ? (
+            <div className="flex size-full flex-col items-center justify-center gap-3 px-6 text-center">
+              <div className="flex size-10 items-center justify-center rounded-full border border-destructive/30 bg-destructive/10">
+                <HugeiconsIcon
+                  icon={AlertCircleIcon}
+                  className="size-5 text-destructive"
+                  strokeWidth={1.75}
+                />
+              </div>
+              <div className="flex flex-col gap-1">
+                <p className="text-sm font-medium text-foreground">
+                  Preview unavailable{probe.httpStatus ? ` (HTTP ${probe.httpStatus})` : ""}
+                </p>
+                <p className="max-w-md text-xs text-muted-foreground">
+                  {probe.message || "The running container did not return a valid preview response."}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <Button size="sm" variant="outline" onClick={handleReload}>
+                  <HugeiconsIcon icon={RefreshIcon} data-icon="inline-start" className="size-3.5" strokeWidth={1.75} />
+                  Retry
+                </Button>
+                {directUrl && (
+                  <Button size="sm" asChild>
+                    <a href={directUrl} target="_blank" rel="noreferrer">
+                      Open preview URL
+                    </a>
+                  </Button>
+                )}
+              </div>
+            </div>
+          ) : (
+            <iframe
+              key={`${frameSrc}:${reloadKey}`}
+              src={frameSrc}
+              title={`Live preview for ${service?.name || service?.code || "project"}`}
+              sandbox="allow-same-origin allow-scripts allow-forms allow-popups allow-modals"
+              className="size-full border-0 bg-white"
+              onError={() => {
+                if (useDirect) {
+                  setFrameError(true);
+                }
+              }}
+            />
+          )
         ) : isBuilding ? (
           <div className="flex size-full flex-col items-center justify-center gap-3 px-6 text-center">
             <div className="flex size-10 items-center justify-center rounded-full border border-border bg-muted/60">
@@ -185,17 +268,17 @@ export function WorkloadPreview({
         )}
       </Safari>
 
-      {isRunning && directUrl && (
+      {isRunning && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs">
           <span className="text-muted-foreground">
             {useDirect
-              ? "Embedding live HTTPS domain directly. Switch to Auto or Proxy if the app blocks iframe embedding."
+              ? "Embedding live HTTPS preview domain directly. Switch to Auto or Proxy if the app blocks iframe embedding."
               : frameError
-                ? "Direct domain refused iframe embedding — switched automatically to authenticated proxy."
-                : "Rendering via authenticated preview proxy (frame-blocking headers stripped). Open in new tab uses the live HTTPS preview URL."}
+                ? "Direct preview domain refused iframe embedding — switched automatically to authenticated proxy."
+                : "Rendering via authenticated preview proxy (/api/preview) with SAMEORIGIN framing and root-relative asset rewriting."}
           </span>
           <div className="flex items-center gap-1 rounded-md border border-border/70 bg-muted/40 p-0.5">
-            {(["auto", "direct", "proxy"] as const).map((m) => (
+            {(directUrl ? (["auto", "direct", "proxy"] as const) : (["auto", "proxy"] as const)).map((m) => (
               <button
                 key={m}
                 type="button"
@@ -217,17 +300,34 @@ export function WorkloadPreview({
         </div>
       )}
 
+      {!activePreview && !wildcardConfigured && (
+        <Card className="gap-0 border-dashed py-0">
+          <CardHeader className="flex flex-wrap items-center justify-between gap-3 py-4">
+            <div>
+              <CardTitle className="text-sm font-semibold">No wildcard preview domain configured</CardTitle>
+              <CardDescription className="text-xs">
+                Production custom domains are never used as preview URLs. Configure a wildcard preview domain (e.g. *.preview.example.com) so every build automatically rotates a private 6-character preview URL.
+              </CardDescription>
+            </div>
+            <Button size="sm" asChild>
+              <Link href={href("/domains/preview")}>Configure wildcard domain</Link>
+            </Button>
+          </CardHeader>
+        </Card>
+      )}
+
       <Card className="gap-0 py-0">
         <CardHeader className="flex flex-row items-center justify-between gap-2 border-b py-3.5">
           <div>
             <CardTitle className="text-sm font-semibold">Authenticated previews</CardTitle>
             <CardDescription className="text-xs">
-              Preview URLs are auto-assigned under your wildcard preview domain and require an active workspace session.
+              Private 6-character preview URLs (&lt;6char&gt;.preview) auto-rotate on every build, block search indexing (noindex + robots.txt), and require an active org session.
             </CardDescription>
           </div>
           <Button
             size="sm"
             loading={magic.isPending}
+            disabled={!wildcardConfigured}
             onClick={() => {
               void magic
                 .mutateAsync(serviceId)
@@ -243,7 +343,11 @@ export function WorkloadPreview({
           {previews.length === 0 ? (
             <div className="flex flex-col items-center gap-2 rounded-md border border-dashed py-8 text-xs text-muted-foreground">
               <HugeiconsIcon icon={Link01Icon} className="size-4" strokeWidth={1.5} />
-              <span>No preview URLs assigned yet</span>
+              <span>
+                {wildcardConfigured
+                  ? "No preview URL assigned yet — click Assign preview URL or redeploy."
+                  : "Configure a wildcard preview domain to enable automatic preview URLs."}
+              </span>
             </div>
           ) : (
             <div className="flex flex-col gap-2">

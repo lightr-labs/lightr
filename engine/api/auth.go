@@ -128,6 +128,12 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 			writeErr(w, http.StatusUnauthorized, "invalid bearer token")
 			return
 		}
+		if match.ExpiresAt != "" {
+			if exp, pErr := time.Parse(time.RFC3339, match.ExpiresAt); pErr == nil && time.Now().UTC().After(exp) {
+				writeErr(w, http.StatusUnauthorized, "api key expired")
+				return
+			}
+		}
 		_ = s.d.DB.TouchKey(r.Context(), match.ID)
 		setAuditKey(r.Context(), match.ID)
 		if match.OrgID != "" {
@@ -181,9 +187,11 @@ func (s *Server) listKeys(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) createKey(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Name  string `json:"name"`
-		Scope string `json:"scope"`
-		OrgID string `json:"org_id"`
+		Name          string `json:"name"`
+		Scope         string `json:"scope"`
+		OrgID         string `json:"org_id"`
+		ExpiresAt     string `json:"expires_at"`
+		ExpiresInDays int    `json:"expires_in_days"`
 	}
 	if err := readJSON(w, r, &req); err != nil || strings.TrimSpace(req.Name) == "" {
 		writeErr(w, http.StatusBadRequest, "name is required")
@@ -225,7 +233,23 @@ func (s *Server) createKey(w http.ResponseWriter, r *http.Request) {
 	}
 	id, _ := crypto.NewID()
 	tok, _ := crypto.NewToken()
-	k := &core.Key{ID: id, UserID: p.userID, OrgID: orgID, Name: strings.TrimSpace(req.Name), Hash: crypto.HashToken(tok), Scope: scope}
+	prefix := tok
+	if len(prefix) > 10 {
+		prefix = prefix[:10]
+	}
+	expiresAt := strings.TrimSpace(req.ExpiresAt)
+	if expiresAt == "" && req.ExpiresInDays > 0 {
+		expiresAt = time.Now().UTC().Add(time.Duration(req.ExpiresInDays) * 24 * time.Hour).Format(time.RFC3339)
+	} else if expiresAt != "" {
+		if _, pErr := time.Parse(time.RFC3339, expiresAt); pErr != nil {
+			writeErr(w, http.StatusBadRequest, "expires_at must be RFC3339")
+			return
+		}
+	}
+	k := &core.Key{
+		ID: id, UserID: p.userID, OrgID: orgID, Name: strings.TrimSpace(req.Name),
+		Prefix: prefix, Hash: crypto.HashToken(tok), Scope: scope, ExpiresAt: expiresAt,
+	}
 	if err := s.d.DB.CreateKey(r.Context(), k); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return

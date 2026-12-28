@@ -15,6 +15,9 @@ export default async function OrgDomainsSectionPage({
   const route = resolveEntryRoute(snapshot);
   if (route !== "/overview") redirect(route);
   const { section } = await params;
-  const tab = section === "rules" || section === "preview" ? section : "domains";
+  const tab =
+    section === "rules" || section === "preview" || section === "database"
+      ? section
+      : "domains";
   return <DomainsView initialTab={tab} />;
 }

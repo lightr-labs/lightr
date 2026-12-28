@@ -65,6 +65,7 @@ import {
 import { useEngineStatus, useLogout } from "@/lib/api/endpoints";
 import { errorMessage } from "@/lib/api/errors";
 import { useOrgs } from "@/lib/api/orgs";
+import { useServices } from "@/lib/api/workloads";
 import type { components } from "@/lib/api/schema";
 import { BRAND_NAME } from "@/lib/brand";
 import { ORG_COOKIE, orgHref, parseOrgSlug, stripOrgPrefix } from "@/lib/org";
@@ -304,6 +305,7 @@ function SidebarFooter({
   status,
   user,
   orgSlug,
+  panelVersion,
   onLogout,
   onNavigate,
 }: {
@@ -311,6 +313,7 @@ function SidebarFooter({
   status: EngineStatus;
   user: Principal | null;
   orgSlug: string | null;
+  panelVersion: string;
   onLogout: () => void;
   onNavigate?: () => void;
 }) {
@@ -496,10 +499,56 @@ function SidebarFooter({
                 Sign out
               </DropdownMenuItem>
             </DropdownMenuGroup>
+            <DropdownMenuSeparator />
+            <div className="px-2 py-1 font-mono text-[10.5px] text-muted-foreground">
+              {BRAND_NAME} v{panelVersion}
+            </div>
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
     </div>
+  );
+}
+
+function RunningAppsPill({
+  orgId,
+  orgSlug,
+}: {
+  orgId: string | undefined;
+  orgSlug: string | null;
+}) {
+  const { data: apps = [] } = useServices("app", orgId);
+  const runningCount = useMemo(
+    () => apps.filter((s) => s.state === "running").length,
+    [apps],
+  );
+  const target = orgHref(orgSlug, "/projects");
+  const label = `${runningCount} running`;
+
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Link
+          href={target}
+          aria-label={`${runningCount} running ${runningCount === 1 ? "app" : "apps"}`}
+          className="inline-flex h-7 min-w-0 items-center gap-2 rounded-md border border-border/80 bg-card px-2 text-xs transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/25 sm:px-2.5"
+        >
+          <span
+            aria-hidden="true"
+            className={cn(
+              "size-2 shrink-0 rounded-full",
+              runningCount > 0 ? "bg-emerald-500" : "bg-neutral-400 dark:bg-neutral-500",
+            )}
+          />
+          <span className="hidden shrink-0 text-[11.5px] font-medium tabular-nums text-foreground sm:inline">
+            {label}
+          </span>
+        </Link>
+      </TooltipTrigger>
+      <TooltipContent side="bottom">
+        {runningCount} running {runningCount === 1 ? "project" : "projects"} — view all
+      </TooltipContent>
+    </Tooltip>
   );
 }
 
@@ -677,6 +726,7 @@ export function AppShell({
             status={status}
             user={user}
             orgSlug={activeSlug}
+            panelVersion={panelVersion}
             onLogout={() => void handleLogout()}
           />
         </aside>
@@ -729,6 +779,7 @@ export function AppShell({
                     status={status}
                     user={user}
                     orgSlug={activeSlug}
+                    panelVersion={panelVersion}
                     onLogout={() => void handleLogout()}
                     onNavigate={() => setMobileOpen(false)}
                   />
@@ -867,57 +918,9 @@ export function AppShell({
             </div>
 
             <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-              {/* Live engine status indicator */}
+              {/* Live running apps indicator */}
               {status.state === "connected" ? (
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <button
-                      type="button"
-                      aria-label={`Engine ${statusLabel.toLowerCase()}`}
-                      className="inline-flex h-7 min-w-0 items-center gap-2 rounded-md border border-border/80 bg-card px-2 text-xs transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/25 sm:px-2.5"
-                    >
-                      <StatusDot state={status.state} />
-                      <span className="hidden shrink-0 font-mono text-[11px] font-medium text-foreground sm:inline">
-                        {statusLabel.toLowerCase()}
-                      </span>
-                    </button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end" collisionPadding={8} className="w-60">
-                    <DropdownMenuLabel className="flex items-center justify-between gap-2 text-xs font-medium">
-                      <span className="truncate font-mono">{status.engineHost ?? "Engine"}</span>
-                      <span className="inline-flex items-center gap-1 font-mono text-[10.5px] font-normal text-muted-foreground">
-                        <StatusDot state={status.state} />
-                        {statusLabel.toLowerCase()}
-                      </span>
-                    </DropdownMenuLabel>
-                    <DropdownMenuSeparator />
-                    <div className="flex flex-col gap-1 px-2 py-1.5 font-mono text-[11px] text-muted-foreground">
-                      <div className="flex justify-between">
-                        <span>Panel</span>
-                        <span className="text-foreground">v{panelVersion}</span>
-                      </div>
-                      {status.engineVersion && (
-                        <div className="flex justify-between">
-                          <span>Engine</span>
-                          <span className="text-foreground">v{status.engineVersion}</span>
-                        </div>
-                      )}
-                      {typeof status.uptimeSec === "number" && (
-                        <div className="flex justify-between">
-                          <span>Uptime</span>
-                          <span className="text-foreground">{status.uptimeSec}s</span>
-                        </div>
-                      )}
-                    </div>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem asChild>
-                      <Link href={orgHref(activeSlug, "/settings/engine")}>
-                        <HugeiconsIcon icon={Settings02Icon} className="size-3.5" strokeWidth={1.75} />
-                        Engine settings
-                      </Link>
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
+                <RunningAppsPill orgId={activeOrg?.id} orgSlug={activeSlug} />
               ) : (
                 <Tooltip>
                   <TooltipTrigger asChild>
@@ -927,7 +930,7 @@ export function AppShell({
                       className="inline-flex h-7 min-w-0 items-center gap-2 rounded-md border border-border/80 bg-card px-2 text-xs transition-colors hover:bg-accent sm:px-2.5"
                     >
                       <StatusDot state={status.state} />
-                      <span className="hidden shrink-0 font-mono text-[11px] font-medium text-foreground sm:inline">
+                      <span className="hidden shrink-0 text-[11.5px] font-medium text-foreground sm:inline">
                         {statusLabel.toLowerCase()}
                       </span>
                     </Link>

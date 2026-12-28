@@ -1,5 +1,36 @@
 # Changelog
 
+## 1.0.0
+
+Release Date: 2026-12-28
+Protocol Compatibility: Revision 1 (unified single-host appliance — static Go engine + bundled Next.js standalone panel)
+Channel: `stable` (zero-CI pure `X.Y.Z` release bundle via `scripts/release.sh` + `install.sh`)
+
+### Added
+- **Unified Single-Host, Single-Hostname Appliance**: Go `lightr` binary supervises the bundled Next.js standalone server (`127.0.0.1:3000`, `engine/supervisor/panel.go`) with bounded restart backoff (`1s → 10s`) and clean process-group `SIGTERM → SIGKILL` shutdown under a single `lightr.service` unit (zero PM2). Single-hostname Caddy routing forwards `/v1/*`, `/health`, `/healthz`, `/__lightr/callback`, and `/__lightr_preview_cb` to the engine (`127.0.0.1:9090`) and `/*` to the panel (`127.0.0.1:3000`).
+- **Keyless Internal Unix Socket & Scoped Public API Keys**: Internal SSR/BFF routes (`/api/engine/[...path]`, `/api/preview/[id]`) communicate over `/run/lightr/internal.sock` (mode `0600`) with zero static `API_KEY` required internally while strictly enforcing user session authentication and org membership. Public `/v1/*` API compatibility is preserved via SHA-256 hashed, scoped, expiring API keys (`005_appliance.sql`: `keys.prefix`, `keys.expires_at`), managed inside **Settings → Security → API Keys** (`panel/src/components/settings/keys.tsx`).
+- **First-Run Hostname Setup & Live Running Apps Indicator**: Replaced legacy manual `PANEL_URL`/`API_URL`/`API_KEY` connect screen with a first-run single-hostname setup flow (`panel/src/components/auth/hostname.tsx`, `GET`/`POST /v1/system/hostname`). Removed dead unused `panel/src/components/auth/pair.tsx`. Replaced the topbar engine status pill with a live **Running apps** indicator (`N running`, green dot, linking directly to `/[slug]/projects`).
+- **Dedicated Default Database Wildcard Domain (`*.db.*`)**: Added org-scoped Default Database Wildcard Domain config (`GET`/`PUT /v1/domains/database`, `panel/src/components/domains/database.tsx`, new `Database` tab under `/[slug]/domains`). Databases strictly never read or fall back to preview wildcard domains (`*.pre.*`). Enabling external access assigns a permanent strictly 6-char hostname (`<6randc>.<db_base>`, `^[a-z0-9]{6}$`, zero slug). Added full lifecycle controls (`PATCH`/`DELETE /v1/services/{id}/database-domain`): edit subdomain prefix, regenerate 6-char prefix, replace with custom domain, and delete hostname/disable external access immediately.
+- **Private Authenticated, No-Index, Auto-Rotating 6-Char Per-Build Previews (`*.pre.*`)**: Strictly 6-char random hostnames (`<6randc>.<preview_base>`, zero project slug) auto-assigned on create, wildcard save (`PUT /v1/preview/domain`), startup reconcile, and `GET /v1/domains?service_id=...`, and automatically rotated on every successful build (`caddy.RotatePreviewDomain`, retiring prior preview URLs immediately). Enforced Caddy `forward_auth` via loopback-only `GET /internal/caddy/preview-auth`, signed cross-domain handshake (`/__lightr_preview_cb?token=...` with `HttpOnly; Secure; SameSite=Lax` cookie), double-layered no-index (`X-Robots-Tag: noindex, nofollow, noarchive, nosnippet` on every response + `/robots.txt` `User-agent: *\nDisallow: /`), and `SAMEORIGIN` preview proxy asset/redirect rewriting (`/api/preview/[id]`).
+- **Complete Jobs System & Configuration**: Expanded `schedules.kind` check (`http`, `prune`, `reconcile`, `exec`, `backup`, `state`, `oneoff`), added `next_run_at` enrichment, dynamic queue config persistence and worker scaling (`GET`/`PUT /v1/jobs/config`: `concurrency`, `timeout_sec`, `max_retries`, `backoff_sec`, `retention_days`, `max_history`), persisted log reading (`GET /v1/jobs/{id}/logs`), and retry support (`POST /v1/jobs/{id}/retry`). Upgraded `/[slug]/jobs` with 3 full-width tabs: `Queue & Runs`, `Schedules`, and `Configuration`.
+- **Zero-CI Release Packager, Universal `install.sh` & Release Card**: Added `scripts/release.sh` (pure `X.Y.Z` validation, static Linux engine + Next.js standalone tarball, `checksums.txt`, `manifest.json`, `RELEASE_NOTES.md`), idempotent `install.sh` (default `CHANNEL=stable`, Node LTS check/install, SHA-256 verify before touching `/opt/lightr`, atomic symlink flip, zero-data-loss upgrades preserving `/etc/lightr` and `/var/lib/lightr`, single `lightr.service` unit with `RuntimeDirectory=lightr` `0700`), and upgraded `ReleaseCard` under **Settings → System**.
+- **Built-In Go L4 Protocol/SNI Database Router**: Replaced legacy `:20000-29999` Docker host port pool and raw IP external URIs with default-port routing (`5432`, `3306`, `6379`, `27017`, `9440`) keeping databases strictly isolated on `lightr_net_<org_id>` with zero shared DB networks and zero direct host port bindings.
+
+### Security & Bug Fixes
+- **Preview Proxy Credential Stripping**: Stripped `Authorization`, `Cookie`, `Proxy-Authorization`, `X-Api-Key`, and all `X-Lightr-*` headers in `servicePreviewProxy` before forwarding to untrusted user app containers.
+- **Internal Endpoint Hardening**: Blocked `/internal/*` with `404 Not Found` in Caddy headless mode (`panelAddr == ""`) and rejected `X-Forwarded-For`/`X-Forwarded-Proto` headers on `/internal/caddy/ask`.
+- **Preview Domain Separation & `refused to connect` Fix**: Removed production custom domain fallback from `WorkloadPreview`, removed `previewFallback` from DB access/router/connection builders, added proxy status probe with clean HTTP error/Retry state, and rewrote HTML/CSS/Next.js/Vite root-relative assets and `localhost`/`127.0.0.1`/container-IP redirects.
+- **L4 Router DoS & Cert Hot-Reload Hardening**: Lowered `maxPGStartupLen` to `16 KiB`, tightened handshake read deadline to `5s`, cleared `tlsConn` deadlines after handshake, and added `mtime`-checked hot reload for renewed Caddy TLS certificates in `router/certs.go`.
+- **Per-Job Queue Timeout Enforcement**: Enforced `q.GetConfig().TimeoutSec` inside `Queue.execute` with explicit timeout log & exit code `124`.
+- **Turbopack Client Bundle Fix**: Removed server-only `getServerEnv` import from browser-imported `panel/src/lib/api/client.ts` and added `/*turbopackIgnore: true*/` to `fs.existsSync` in `env.ts`.
+- **Restored `system/manifest.go` Paired Manifest APIs**: Preserved all `PairedManifest`/`SignManifest`/`VerifyManifest`/`EvaluateSyncStatus`/`Channel*`/`Sync*` APIs alongside `ReleaseManifest`/`ParseReleaseManifest`/`VerifyFileSHA256`/`FetchReleaseManifest`.
+- **Hygiene & `.gitignore`**: Added `dist/` and `engine/dist/` to `.gitignore`, aligned default channel to `stable` across scripts/engine/panel, removed competitor reference comment from test file, and synced `README.md` + `docs/engine/{overview,api,networking,operations,security,updates,changelog}.md` + `docs/panel/status.md`.
+
+### Upgrade Notes
+- In-place upgrades via `install.sh` preserve `/etc/lightr/config.yaml`, `/etc/lightr/master.key`, `/var/lib/lightr/state.db`, and all Docker volumes.
+- Forward migration `005_appliance.sql` runs automatically on startup.
+- Databases previously relying on a preview wildcard domain must configure a dedicated **Default Database Wildcard Domain** under **Domains → Database** (or attach a custom domain).
+
 ## 1.1.2-test
 
 Release Date: 2026-12-28

@@ -22,8 +22,12 @@ import (
 )
 
 type cachedCert struct {
-	cert    *tls.Certificate
-	expires time.Time
+	cert     *tls.Certificate
+	certPath string
+	keyPath  string
+	certMod  time.Time
+	keyMod   time.Time
+	expires  time.Time
 }
 
 // CertStore resolves TLS certificates for SNI hostnames from custom DB certs,
@@ -81,18 +85,30 @@ func (cs *CertStore) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certificat
 
 	now := time.Now()
 	cs.mu.Lock()
-	if entry, ok := cs.cache[host]; ok && now.Before(entry.expires) {
-		c := entry.cert
-		cs.mu.Unlock()
-		return c, nil
+	if entry, ok := cs.cache[host]; ok {
+		fresh := now.Before(entry.expires)
+		if entry.certPath != "" && entry.keyPath != "" {
+			cInfo, cErr := os.Stat(entry.certPath)
+			kInfo, kErr := os.Stat(entry.keyPath)
+			if cErr != nil || kErr != nil || !cInfo.ModTime().Equal(entry.certMod) || !kInfo.ModTime().Equal(entry.keyMod) {
+				fresh = false
+			}
+		}
+		if fresh {
+			c := entry.cert
+			cs.mu.Unlock()
+			return c, nil
+		}
 	}
 	cs.mu.Unlock()
 
 	var cert *tls.Certificate
+	var certPath, keyPath string
+	var certMod, keyMod time.Time
 	if c := cs.loadCustomDomainCert(context.Background(), host); c != nil {
 		cert = c
-	} else if c := cs.loadCaddyCert(host); c != nil {
-		cert = c
+	} else if c, cp, kp, cm, km := cs.loadCaddyCert(host); c != nil {
+		cert, certPath, keyPath, certMod, keyMod = c, cp, kp, cm, km
 	} else if c, err := generateSelfSigned(host); err == nil {
 		cert = c
 	} else {
@@ -100,7 +116,14 @@ func (cs *CertStore) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certificat
 	}
 
 	cs.mu.Lock()
-	cs.cache[host] = cachedCert{cert: cert, expires: now.Add(60 * time.Second)}
+	cs.cache[host] = cachedCert{
+		cert:     cert,
+		certPath: certPath,
+		keyPath:  keyPath,
+		certMod:  certMod,
+		keyMod:   keyMod,
+		expires:  now.Add(60 * time.Second),
+	}
 	cs.mu.Unlock()
 	return cert, nil
 }
@@ -128,7 +151,7 @@ func (cs *CertStore) loadCustomDomainCert(ctx context.Context, host string) *tls
 	return &pair
 }
 
-func (cs *CertStore) loadCaddyCert(host string) *tls.Certificate {
+func (cs *CertStore) loadCaddyCert(host string) (*tls.Certificate, string, string, time.Time, time.Time) {
 	parts := strings.SplitN(host, ".", 2)
 	wildcard := ""
 	if len(parts) == 2 && parts[1] != "" {
@@ -140,6 +163,8 @@ func (cs *CertStore) loadCaddyCert(host string) *tls.Certificate {
 			continue
 		}
 		var found *tls.Certificate
+		var foundCP, foundKP string
+		var foundCM, foundKM time.Time
 		_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() || found != nil {
 				return nil
@@ -150,7 +175,12 @@ func (cs *CertStore) loadCaddyCert(host string) *tls.Certificate {
 			}
 			base := strings.TrimSuffix(p, filepath.Ext(p))
 			keyPath := base + ".key"
-			if _, statErr := os.Stat(keyPath); statErr != nil {
+			kInfo, statErr := os.Stat(keyPath)
+			if statErr != nil {
+				return nil
+			}
+			cInfo, cErr := os.Stat(p)
+			if cErr != nil {
 				return nil
 			}
 			pair, loadErr := tls.LoadX509KeyPair(p, keyPath)
@@ -163,14 +193,14 @@ func (cs *CertStore) loadCaddyCert(host string) *tls.Certificate {
 			}
 			if leaf.VerifyHostname(host) == nil {
 				cp := pair
-				found = &cp
+				found, foundCP, foundKP, foundCM, foundKM = &cp, p, keyPath, cInfo.ModTime(), kInfo.ModTime()
 				return fs.SkipAll
 			}
 			if wildcard != "" {
 				for _, dns := range leaf.DNSNames {
 					if strings.EqualFold(dns, wildcard) {
 						cp := pair
-						found = &cp
+						found, foundCP, foundKP, foundCM, foundKM = &cp, p, keyPath, cInfo.ModTime(), kInfo.ModTime()
 						return fs.SkipAll
 					}
 				}
@@ -178,10 +208,10 @@ func (cs *CertStore) loadCaddyCert(host string) *tls.Certificate {
 			return nil
 		})
 		if found != nil {
-			return found
+			return found, foundCP, foundKP, foundCM, foundKM
 		}
 	}
-	return nil
+	return nil, "", "", time.Time{}, time.Time{}
 }
 
 func generateSelfSigned(host string) (*tls.Certificate, error) {

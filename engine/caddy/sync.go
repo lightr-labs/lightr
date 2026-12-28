@@ -254,11 +254,16 @@ func (c *Client) Compile(ctx context.Context) (map[string]any, error) {
 		}
 	}
 
+	panelAddr := ""
+	if c.cfg.Mode != "worker" && strings.TrimSpace(c.cfg.PanelAddr) != "" {
+		panelAddr = strings.TrimSpace(c.cfg.PanelAddr)
+	}
 	return Compile(Options{
-		AdminListen:      strings.TrimPrefix(strings.TrimPrefix(c.adminURL, "http://"), "https://"),
-		APIHostname:      c.cfg.Hostname,
-		APIAddr:          c.cfg.APIAddr,
-		ACMEEmail:        c.cfg.ACMEEmail,
+		AdminListen:        strings.TrimPrefix(strings.TrimPrefix(c.adminURL, "http://"), "https://"),
+		APIHostname:        c.cfg.Hostname,
+		APIAddr:            c.cfg.APIAddr,
+		PanelAddr:          panelAddr,
+		ACMEEmail:          c.cfg.ACMEEmail,
 		AccessLog:        c.accessLog,
 		HasRateLimit:     c.HasRateLimit(ctx),
 		HasCloudflareDNS: c.HasCloudflareDNS(ctx),

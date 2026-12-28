@@ -8,6 +8,7 @@ import {
   RefreshIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import Link from "next/link";
 import { useState } from "react";
 import { toast } from "sonner";
 
@@ -18,6 +19,7 @@ import {
 } from "@/components/domains/check";
 import { StateBadge } from "@/components/shared/badge";
 import { ConfirmDialog } from "@/components/shared/confirm";
+import { useOrgContext } from "@/components/shell/context";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -32,7 +34,10 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { errorMessage } from "@/lib/api/errors";
 import {
+  useDatabaseDomain,
+  useDeleteDatabaseHostname,
   useRetryDomainTLS,
+  useUpdateDatabaseHostname,
   useUpdateServiceAccess,
   type ServiceConnectionDTO,
 } from "@/lib/api/platform";
@@ -60,15 +65,21 @@ export function AttachDomains({
   isDatabase?: boolean;
   connection?: ServiceConnectionDTO | null;
 }) {
+  const { activeOrg, href } = useOrgContext();
   const createDomain = useCreateDomain();
   const deleteDomain = useDeleteDomain();
   const updateAccess = useUpdateServiceAccess();
   const retryTLS = useRetryDomainTLS();
+  const { data: defaultDBDomain } = useDatabaseDomain(activeOrg?.id);
+  const updateDBHost = useUpdateDatabaseHostname();
+  const deleteDBHost = useDeleteDatabaseHostname();
 
   const [hostname, setHostname] = useState("");
   const [port, setPort] = useState(defaultPort && defaultPort > 0 ? String(defaultPort) : "");
   const [https, setHttps] = useState(true);
   const [delTarget, setDelTarget] = useState<Domain | null>(null);
+  const [deleteDBHostOpen, setDeleteDBHostOpen] = useState(false);
+  const [prefixDraft, setPrefixDraft] = useState("");
   const [tlsStatusMap, setTlsStatusMap] = useState<Record<string, { state: string; error?: string }>>({});
 
   const [exposeDraft, setExposeDraft] = useState<boolean | null>(null);
@@ -157,6 +168,63 @@ export function AttachDomains({
     const activeExtPort = connection?.external_port || dbDefaultPort;
     const extEndpoint = extDomain ? `${extDomain}:${activeExtPort}` : "";
     const extURI = connection?.external_domain_url || (extDomain ? connection?.external_uri || connection?.external_url || "" : "");
+    const dbWildcardBase = (defaultDBDomain?.wildcard_domain || "").replace(/^\*\./, "").replace(/\.$/, "");
+
+    const onEditPrefix = async () => {
+      const label = prefixDraft.trim().toLowerCase();
+      if (!label) return;
+      try {
+        const res = await updateDBHost.mutateAsync({
+          serviceId,
+          action: "edit_prefix",
+          prefix: label,
+        });
+        setPrefixDraft("");
+        toast.success(`Database hostname updated to ${res.domain.hostname}.`);
+      } catch (err) {
+        toast.error(errorMessage(err));
+      }
+    };
+
+    const onRegenerateDBHost = async () => {
+      try {
+        const res = await updateDBHost.mutateAsync({
+          serviceId,
+          action: "regenerate",
+        });
+        toast.success(`Generated new 6-char hostname: ${res.domain.hostname}`);
+      } catch (err) {
+        toast.error(errorMessage(err));
+      }
+    };
+
+    const onSetCustomDBHost = async () => {
+      const host = hostname.trim();
+      if (!host) return;
+      try {
+        const res = await updateDBHost.mutateAsync({
+          serviceId,
+          action: "custom",
+          hostname: host,
+          replace: true,
+        });
+        setHostname("");
+        toast.success(`Replaced database hostname with ${res.domain.hostname}.`);
+      } catch (err) {
+        toast.error(errorMessage(err));
+      }
+    };
+
+    const onDeleteDBHost = async () => {
+      try {
+        await deleteDBHost.mutateAsync(serviceId);
+        setDeleteDBHostOpen(false);
+        setExposeDraft(false);
+        toast.success("Database hostname deleted and external access disabled.");
+      } catch (err) {
+        toast.error(errorMessage(err));
+      }
+    };
 
     return (
       <div className="flex flex-col gap-4">
@@ -257,8 +325,70 @@ export function AttachDomains({
                   )}
                 </div>
               ) : (
-                <div className="rounded-md border border-dashed px-3 py-2 text-xs text-muted-foreground">
-                  Save to auto-assign a wildcard preview domain, or attach a custom domain below.
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-dashed px-3 py-2.5 text-xs text-muted-foreground">
+                  <span>
+                    {dbWildcardBase
+                      ? `Save to assign a permanent 6-char hostname (<6char>.${dbWildcardBase}), or attach a custom domain below.`
+                      : "No Default Database Domain configured. Configure one or attach a custom domain below (preview domains are never used)."}
+                  </span>
+                  {!dbWildcardBase && (
+                    <Button size="sm" variant="outline" asChild>
+                      <Link href={href("/domains/database")}>Configure database domain</Link>
+                    </Button>
+                  )}
+                </div>
+              )}
+
+              {dbWildcardBase && (
+                <div className="flex flex-col gap-2 rounded-md border bg-muted/20 p-3">
+                  <Label htmlFor="db-prefix-edit" className="text-xs">
+                    Edit subdomain prefix under <span className="font-mono">*.{dbWildcardBase}</span>
+                  </Label>
+                  <div className="flex flex-col gap-2 sm:flex-row">
+                    <div className="flex h-8 flex-1 items-stretch overflow-hidden rounded-md border border-input bg-card">
+                      <Input
+                        id="db-prefix-edit"
+                        placeholder="6-char or custom label"
+                        value={prefixDraft}
+                        onChange={(e) => setPrefixDraft(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ""))}
+                        className="h-full border-0 bg-transparent font-mono text-xs shadow-none focus-visible:ring-0"
+                      />
+                      <span className="flex shrink-0 items-center border-l border-input bg-muted/60 px-2.5 font-mono text-[11px] text-muted-foreground">
+                        .{dbWildcardBase}
+                      </span>
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={!prefixDraft.trim()}
+                      loading={updateDBHost.isPending}
+                      onClick={() => void onEditPrefix()}
+                    >
+                      Update prefix
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      loading={updateDBHost.isPending}
+                      onClick={() => void onRegenerateDBHost()}
+                    >
+                      <HugeiconsIcon icon={RefreshIcon} data-icon="inline-start" className="size-3.5" strokeWidth={1.75} />
+                      Regenerate 6-char
+                    </Button>
+                  </div>
+                </div>
+              )}
+
+              {extDomain && (
+                <div className="flex justify-end">
+                  <Button
+                    size="sm"
+                    variant="destructive"
+                    onClick={() => setDeleteDBHostOpen(true)}
+                  >
+                    <HugeiconsIcon icon={Delete02Icon} data-icon="inline-start" className="size-3.5" strokeWidth={1.75} />
+                    Remove hostname &amp; disable external
+                  </Button>
                 </div>
               )}
 
@@ -287,14 +417,14 @@ export function AttachDomains({
           <CardHeader className="border-b py-3.5">
             <CardTitle className="text-sm font-semibold">Custom domain (optional)</CardTitle>
             <CardDescription className="text-xs">
-              Attach a custom hostname for TLS SNI routing and certificates instead of an auto-assigned wildcard subdomain.
+              Replace the assigned hostname with a custom domain for default-port L4 TLS SNI routing.
             </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-col gap-3 py-4">
             <div className="flex flex-col gap-2 sm:flex-row">
               <Input
                 id="db-custom-host"
-                placeholder="db.example.com"
+                placeholder="pg.customer.com"
                 value={hostname}
                 onChange={(e) => setHostname(e.target.value)}
                 className="h-8 flex-1 font-mono text-xs"
@@ -302,13 +432,23 @@ export function AttachDomains({
               <Button
                 size="sm"
                 disabled={!hostname.trim()}
-                loading={createDomain.isPending}
-                onClick={() => void onAddDomain()}
+                loading={updateDBHost.isPending}
+                onClick={() => void onSetCustomDBHost()}
               >
                 <HugeiconsIcon icon={Add01Icon} data-icon="inline-start" className="size-3.5" strokeWidth={1.75} />
-                Attach domain
+                Set custom domain
               </Button>
             </div>
+            <ConfirmDialog
+              open={deleteDBHostOpen}
+              onOpenChange={setDeleteDBHostOpen}
+              title="Remove database hostname"
+              description={`Remove ${extDomain} immediately? External L4 routing and access will be disabled while internal private-network connectivity stays intact.`}
+              confirmLabel="Remove hostname"
+              destructive
+              pending={deleteDBHost.isPending}
+              onConfirm={() => void onDeleteDBHost()}
+            />
             {domains.length > 0 && (
               <div className="flex flex-col gap-2">
                 {domains.map((d) => (

@@ -15,5 +15,6 @@ export default async function OrgJobsSectionPage({
   const route = resolveEntryRoute(snapshot);
   if (route !== "/overview") redirect(route);
   const { section } = await params;
-  return <JobsView initialTab={section === "cron" ? "cron" : "jobs"} />;
+  const tab = section === "cron" ? "cron" : section === "config" ? "config" : "jobs";
+  return <JobsView initialTab={tab} />;
 }

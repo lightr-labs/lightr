@@ -248,8 +248,8 @@ func TestMySQLSingleExternalConstraintAndDomainOnlyURIs(t *testing.T) {
 	rawKey, _ := crypto.NewToken()
 	_ = db.CreateKey(ctx, &core.Key{ID: "root", Hash: crypto.HashToken(rawKey), Name: "root", Scope: "owner"})
 	_ = db.CreateOrg(ctx, &core.Org{ID: "org1", Name: "Acme", Slug: "acme"})
-	_, _ = db.SetSetting(ctx, "preview_wildcard_domain", "pre.example.com")
-	_, _ = db.SetSetting(ctx, "preview_wildcard_verified", "true")
+	_, _ = db.SetSetting(ctx, "db_wildcard_domain", "db.example.com")
+	_, _ = db.SetSetting(ctx, "db_wildcard_verified", "true")
 
 	_ = db.CreateService(ctx, &core.Service{ID: "my1", OrgID: "org1", Kind: "database", Engine: "mysql", Name: "my-one", Code: "my-one-abc", Port: 3306, SpecJSON: `{}`})
 	_ = db.CreateService(ctx, &core.Service{ID: "my2", OrgID: "org1", Kind: "database", Engine: "mariadb", Name: "my-two", Code: "my-two-def", Port: 3306, SpecJSON: `{}`})

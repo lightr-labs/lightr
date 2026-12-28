@@ -1,12 +1,22 @@
 package system
 
 import (
+	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
 	"strings"
+	"time"
+
+	"engine/crypto"
 )
 
 const (
@@ -165,4 +175,115 @@ func EvaluateSyncStatus(curBackend, curFrontend, pairedBackend, pairedFrontend s
 		return SyncMismatched
 	}
 	return SyncSynced
+}
+
+// ReleaseHighlights groups categorized release notes rendered in the panel Release Card.
+type ReleaseHighlights struct {
+	Added    []string `json:"added,omitempty"`
+	Fixed    []string `json:"fixed,omitempty"`
+	Security []string `json:"security,omitempty"`
+	Notes    []string `json:"notes,omitempty"`
+}
+
+// ReleaseManifest describes the host-anywhere static manifest.json produced by scripts/release.sh.
+type ReleaseManifest struct {
+	Version           string            `json:"version"`
+	Channel           string            `json:"channel"` // rc | stable
+	ReleasedAt        string            `json:"released_at"`
+	Commit            string            `json:"commit"`
+	MinUpgradeVersion string            `json:"min_upgrade_version,omitempty"`
+	TarballURL        string            `json:"tarball_url"`
+	SHA256            string            `json:"sha256"`
+	SizeBytes         int64             `json:"size_bytes"`
+	Highlights        ReleaseHighlights `json:"highlights"`
+}
+
+// ParseReleaseManifest strictly parses and validates a release manifest.json payload.
+func ParseReleaseManifest(raw []byte) (ReleaseManifest, error) {
+	var m ReleaseManifest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return ReleaseManifest{}, fmt.Errorf("invalid release manifest json: %w", err)
+	}
+	m.Version = strings.TrimSpace(m.Version)
+	m.Channel = strings.ToLower(strings.TrimSpace(m.Channel))
+	m.TarballURL = strings.TrimSpace(m.TarballURL)
+	m.SHA256 = strings.ToLower(strings.TrimSpace(m.SHA256))
+	if m.Version == "" {
+		return ReleaseManifest{}, errors.New("manifest missing version")
+	}
+	if m.Channel != "rc" && m.Channel != "stable" && m.Channel != "beta" && m.Channel != "test" {
+		return ReleaseManifest{}, fmt.Errorf("manifest has invalid channel %q", m.Channel)
+	}
+	if len(m.SHA256) != 64 {
+		return ReleaseManifest{}, errors.New("manifest sha256 must be 64 hex characters")
+	}
+	if _, err := hex.DecodeString(m.SHA256); err != nil {
+		return ReleaseManifest{}, errors.New("manifest sha256 must be valid hex")
+	}
+	if m.SizeBytes < 0 {
+		return ReleaseManifest{}, errors.New("manifest size_bytes must be non-negative")
+	}
+	return m, nil
+}
+
+// VerifyFileSHA256 checks a local release archive against an expected lowercase hex SHA-256 digest.
+func VerifyFileSHA256(path, expectedHex string) error {
+	want := strings.ToLower(strings.TrimSpace(expectedHex))
+	if len(want) != 64 {
+		return errors.New("invalid expected sha256 length")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return err
+	}
+	got := hex.EncodeToString(h.Sum(nil))
+	if subtle.ConstantTimeCompare([]byte(got), []byte(want)) != 1 {
+		return fmt.Errorf("sha256 mismatch: expected %s, got %s", want, got)
+	}
+	return nil
+}
+
+// FetchReleaseManifest retrieves and validates manifest.json from a configured release base URL.
+func FetchReleaseManifest(ctx context.Context, baseURL, channel string) (ReleaseManifest, error) {
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if base == "" {
+		return ReleaseManifest{}, errors.New("release base URL is not configured")
+	}
+	ch := strings.ToLower(strings.TrimSpace(channel))
+	if ch == "" {
+		ch = "rc"
+	}
+	target := base + "/" + ch + "/manifest.json"
+	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if err := crypto.CheckURL(reqCtx, target, false); err != nil {
+		return ReleaseManifest{}, err
+	}
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, target, nil)
+	if err != nil {
+		return ReleaseManifest{}, err
+	}
+	cli := &http.Client{
+		Timeout:       10 * time.Second,
+		Transport:     crypto.SafeTransport(false),
+		CheckRedirect: crypto.SafeCheckRedirect(false),
+	}
+	resp, err := cli.Do(req)
+	if err != nil {
+		return ReleaseManifest{}, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return ReleaseManifest{}, fmt.Errorf("manifest request returned HTTP %d", resp.StatusCode)
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return ReleaseManifest{}, err
+	}
+	return ParseReleaseManifest(raw)
 }

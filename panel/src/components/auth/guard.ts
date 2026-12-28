@@ -8,7 +8,7 @@ export type TargetRoute = "/connect" | "/setup" | "/login" | "/overview";
  * Prevents redirect loops and keeps unconfigured/uninitialized/unauthenticated states clean.
  */
 export function resolveEntryRoute(snapshot: SessionSnapshot): TargetRoute {
-  if (snapshot.status.state !== "connected") {
+  if (snapshot.status.state !== "connected" || snapshot.hostnameConfigured === false) {
     return "/connect";
   }
   if (snapshot.initialized === false) {

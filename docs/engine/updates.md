@@ -1,6 +1,17 @@
 # Updates
 
-The update system enforces manual-only, cryptographically verified lockstep releases so backend control services and decoupled frontend builds never drift out of compatibility or deploy silently.
+The update system enforces manual-only, cryptographically verified releases so backend and bundled frontend versions never drift or deploy silently.
+
+## Zero-CI Appliance Release Bundles (`scripts/release.sh`, `install.sh`)
+
+Unified single-host appliance releases package both the static Linux Go engine binary (`CGO_ENABLED=0`) and the Next.js standalone panel bundle into one archive under `dist/releases/<X.Y.Z>/`:
+
+- `lightr-<X.Y.Z>-linux-amd64.tar.gz` (pure `^[0-9]+\.[0-9]+\.[0-9]+$` SemVer, zero pre-release suffix)
+- `checksums.txt` (SHA-256)
+- `manifest.json` (`version`, `channel`, `released_at`, `commit`, `min_upgrade_version`, `tarball_url`, `sha256`, `size_bytes`, `highlights`)
+- `RELEASE_NOTES.md`
+
+`install.sh` downloads into a temporary directory, strictly validates pure `X.Y.Z` SemVer and SHA-256 checksum **before** stopping or replacing `/opt/lightr`, atomically flips `/opt/lightr/current`, preserves `/etc/lightr/config.yaml` and `/var/lib/lightr`, configures a single `lightr.service` unit (`RuntimeDirectory=lightr` `0700`, zero PM2), and checks `http://127.0.0.1:9090/healthz`. Default channel is `stable`.
 
 ## Manual-Only Release Control
 

@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -27,21 +28,103 @@ type queueItem struct {
 	canceled bool
 }
 
-// Queue is a strict single-worker (concurrency = 1), SQLite-backed FIFO deploy/build queue.
-// When a deploy is actively running, additional deploys persist in `queued` state and execute
-// strictly in FIFO order once the active job finishes (succeeded, failed, or canceled).
+// QueueConfig holds editable execution and retention settings for the Jobs engine.
+type QueueConfig struct {
+	Concurrency   int `json:"concurrency"`    // 1..8 workers (default 1 FIFO)
+	TimeoutSec    int `json:"timeout_sec"`    // 30..7200s (default 1800)
+	MaxRetries    int `json:"max_retries"`    // 0..10 (default 0)
+	BackoffSec    int `json:"backoff_sec"`    // 1..300s (default 5)
+	RetentionDays int `json:"retention_days"` // 1..365 (default 30)
+	MaxHistory    int `json:"max_history"`    // 10..5000 (default 500)
+}
+
+func DefaultQueueConfig() QueueConfig {
+	return QueueConfig{
+		Concurrency:   1,
+		TimeoutSec:    1800,
+		MaxRetries:    0,
+		BackoffSec:    5,
+		RetentionDays: 30,
+		MaxHistory:    500,
+	}
+}
+
+func (c QueueConfig) Normalize() QueueConfig {
+	def := DefaultQueueConfig()
+	if c.Concurrency < 1 {
+		c.Concurrency = def.Concurrency
+	}
+	if c.Concurrency > 8 {
+		c.Concurrency = 8
+	}
+	if c.TimeoutSec < 30 {
+		c.TimeoutSec = def.TimeoutSec
+	}
+	if c.TimeoutSec > 7200 {
+		c.TimeoutSec = 7200
+	}
+	if c.MaxRetries < 0 {
+		c.MaxRetries = 0
+	}
+	if c.MaxRetries > 10 {
+		c.MaxRetries = 10
+	}
+	if c.BackoffSec < 1 {
+		c.BackoffSec = def.BackoffSec
+	}
+	if c.BackoffSec > 300 {
+		c.BackoffSec = 300
+	}
+	if c.RetentionDays < 1 {
+		c.RetentionDays = def.RetentionDays
+	}
+	if c.RetentionDays > 365 {
+		c.RetentionDays = 365
+	}
+	if c.MaxHistory < 10 {
+		c.MaxHistory = def.MaxHistory
+	}
+	if c.MaxHistory > 5000 {
+		c.MaxHistory = 5000
+	}
+	return c
+}
+
+// Queue is a SQLite-backed FIFO deploy/build queue with configurable worker concurrency,
+// timeout, retry backoff, and retention policy. Default concurrency is 1 (strict FIFO).
 type Queue struct {
 	runner        *Runner
 	mu            sync.Mutex
+	cfg           QueueConfig
 	items         []*queueItem
 	runningJobID  string
 	runningSvcID  string
 	workerRunning bool
+	activeWorkers int
 	rebuilder     Rebuilder
 }
 
 func NewQueue(runner *Runner) *Queue {
-	return &Queue{runner: runner}
+	return &Queue{runner: runner, cfg: DefaultQueueConfig()}
+}
+
+func (q *Queue) GetConfig() QueueConfig {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.cfg
+}
+
+func (q *Queue) SetConfig(cfg QueueConfig) QueueConfig {
+	norm := cfg.Normalize()
+	q.mu.Lock()
+	q.cfg = norm
+	for q.activeWorkers < norm.Concurrency && len(q.items) > 0 {
+		q.workerRunning = true
+		q.activeWorkers++
+		go q.worker()
+	}
+	q.mu.Unlock()
+	return norm
 }
 
 // SetRebuilder registers a callback to rebuild executable deploy functions for jobs recovered
@@ -84,9 +167,10 @@ func (q *Queue) Enqueue(parentCtx context.Context, spec Spec, fn JobFunc) (*core
 	q.mu.Lock()
 	q.items = append(q.items, item)
 	var pos int
-	if !q.workerRunning {
+	if q.activeWorkers < q.cfg.Concurrency {
 		pos = 0
 		q.workerRunning = true
+		q.activeWorkers++
 		go q.worker()
 	} else if q.runningJobID == "" {
 		// Worker goroutine is scheduled to pop q.items[0] immediately.
@@ -126,8 +210,9 @@ func (q *Queue) Recover(ctx context.Context) (int, error) {
 		existing[jCopy.ID] = true
 		added++
 	}
-	if len(q.items) > 0 && !q.workerRunning {
+	if len(q.items) > 0 && q.activeWorkers < q.cfg.Concurrency {
 		q.workerRunning = true
+		q.activeWorkers++
 		go q.worker()
 	}
 	q.mu.Unlock()
@@ -211,9 +296,14 @@ func (q *Queue) worker() {
 	for {
 		q.mu.Lock()
 		if len(q.items) == 0 {
-			q.runningJobID = ""
-			q.runningSvcID = ""
-			q.workerRunning = false
+			if q.activeWorkers > 0 {
+				q.activeWorkers--
+			}
+			if q.activeWorkers == 0 {
+				q.runningJobID = ""
+				q.runningSvcID = ""
+				q.workerRunning = false
+			}
 			q.mu.Unlock()
 			return
 		}
@@ -269,8 +359,13 @@ func (q *Queue) execute(item *queueItem, reb Rebuilder) {
 		q.runner.fireEvent("job.finished", *item.job)
 		return
 	}
-	// Detach from caller HTTP request cancellation so queued deploys survive disconnects.
-	jobCtx, cancel := context.WithCancel(context.Background())
+	// Detach from caller HTTP request cancellation so queued deploys survive disconnects,
+	// while enforcing the configured per-job execution timeout.
+	timeout := time.Duration(q.GetConfig().TimeoutSec) * time.Second
+	if timeout <= 0 {
+		timeout = 15 * time.Minute
+	}
+	jobCtx, cancel := context.WithTimeout(context.Background(), timeout)
 	item.job.Status = core.JobRunning
 	item.job.StartedAt = core.NowUTC()
 	_ = q.runner.db.UpdateJob(context.Background(), item.job)
@@ -319,6 +414,12 @@ func (q *Queue) execute(item *queueItem, reb Rebuilder) {
 	code, runErr := fn(jobCtx, aj.emit, item.job)
 	status := core.JobSucceeded
 	switch {
+	case errors.Is(jobCtx.Err(), context.DeadlineExceeded):
+		status = core.JobFailed
+		aj.emit("stderr", fmt.Sprintf("[stage:error] job timed out after %s", timeout))
+		if code == 0 {
+			code = 124
+		}
 	case jobCtx.Err() != nil:
 		status = core.JobCancelled
 		aj.emit("stderr", "[stage:cancelled] job cancelled")

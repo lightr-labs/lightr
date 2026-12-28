@@ -10,7 +10,13 @@ All HTTP routes are registered in `engine/api/server.go` using standard-library 
 
 | Method | Path | Behavior |
 | --- | --- | --- |
-| `GET` | `/healthz` | Returns `{"ok":true}` |
+| `GET` | `/health`, `/healthz` | Returns `{"ok":true}` |
+| `GET` | `/v1/system/hostname` | Returns current configured single-hostname appliance URL and `configured` flag |
+| `POST` | `/v1/system/hostname` | Sets panel hostname (open on first-run before configured; owner-only afterward), checks DNS, saves config, and syncs single-hostname Caddy routing |
+| `GET` | `/v1/release/manifest` | Fetches and validates `manifest.json` from configured `release_base_url` (`channel`: `rc` or `stable`) |
+| `GET` | `/v1/keys` | Lists scoped API keys with `prefix`, `scope`, `used_at`, and optional `expires_at` (never raw secrets) |
+| `POST` | `/v1/keys` | Creates SHA-256 hashed scoped API key (`name`, `scope`, optional `org_id`, `expires_in_days` / `expires_at`); returns raw token once |
+| `DELETE` | `/v1/keys/{id}` | Revokes API key immediately |
 | `GET` | `/v1/public/status` | Opt-in public status feed exposing only `public_status: true` services (no IPs, ports, container IDs, or hostnames) |
 | `GET` | `/v1/openapi.json` | Self-hosted OpenAPI 3.1 JSON specification |
 | `GET` | `/v1/auth/status` | Returns `initialized` and node `mode` (`hub`/`worker`) |
@@ -132,9 +138,13 @@ The obsolete intermediate folder-only `/v1/projects*` routes have been removed. 
 | `POST` | `/v1/services/{id}/restart` | Restarts active container. Alias: `POST /v1/projects/{id}/restart` |
 | `GET` | `/v1/databases/versions` | Returns cached official Docker Hub database tags (non-Alpine late-2026 defaults: PostgreSQL `19`, pgvector `pg19`, MySQL `9.7`, MariaDB `12.3`, Redis `8`, Valkey `9.2`, MongoDB `9.0`, ClickHouse `26`) |
 | `GET` | `/v1/services/{id}/connection` | Returns structured internal/external database connection fields (`internal_host`, `internal_port`, `database`, `username`, `password`, `internal_uri`, `internal_http_uri`, `external_enabled`, `external_host`, `external_domain`, `external_port`, `external_uri`, `external_http_uri`) with domain-only standard default-port external URIs (`5432`, `3306`, `6379`, `27017`, `9440`; zero `:20000` pool and zero raw server IPs) |
-| `PATCH` | `/v1/services/{id}/access` | Enables/disables external access routed by the built-in Go L4 Protocol/SNI router on standard default ports (`5432`, `3306`, `6379`, `27017`, `9440`). Auto-assigns a random-prefix wildcard subdomain if no custom domain is attached (`400` if neither custom nor wildcard domain exists; `409` if enabling a second MySQL/MariaDB instance on `:3306`), syncs Caddy `/internal/caddy/ask`, reconciles L4 router listeners immediately, and returns `restart_required: false` plus the live `connection` object |
+| `GET` | `/v1/domains/database` | Returns org Default Database Wildcard Domain (`wildcard_domain`, `verified`, `dns_provider_id`, `tls_mode`, `required_records`, optional `check`); never falls back to preview domain |
+| `PUT` | `/v1/domains/database` | Configures Default Database Wildcard Domain (`org_id`, `wildcard_domain`, `dns_provider_id`) separately from preview wildcard settings |
+| `PATCH` | `/v1/services/{id}/database-domain` | Database external hostname lifecycle: `edit_prefix` (`<label>.<db_base>`), `regenerate` (`<6randc>.<db_base>`), or `custom` (`<fqdn>`), syncing Caddy and L4 router |
+| `DELETE` | `/v1/services/{id}/database-domain` | Deletes assigned DB hostname(s), removes L4 router entry, and disables external exposure immediately |
+| `PATCH` | `/v1/services/{id}/access` | Enables/disables external access routed by the built-in Go L4 Protocol/SNI router on standard default ports (`5432`, `3306`, `6379`, `27017`, `9440`). Assigns a permanent strictly 6-char `<6randc>.<db_base_domain>` hostname from the Default Database Wildcard Domain (never falls back to preview domain; `400` if neither custom nor Default Database Domain exists; `409` if enabling a second MySQL/MariaDB instance on `:3306`) |
 | `GET` | `/v1/services/{id}/logs` | Streams demuxed NDJSON container logs (`tail`, `follow`, `since`, `stream`, `search`) |
-| `ANY` | `/v1/services/{id}/preview-proxy/{path...}` | Authenticated reverse proxy dialing the running container's live private Docker bridge IP and port for the panel Safari preview iframe (strips upstream `X-Frame-Options` and CSP `frame-ancestors`, rewrites root-relative redirects; proxied via same-origin server route `/api/preview/{id}` returning `X-Frame-Options: SAMEORIGIN` and `Content-Security-Policy: frame-ancestors 'self'` with no `API_KEY` exposure) |
+| `ANY` | `/v1/services/{id}/preview-proxy/{path...}` | Authenticated reverse proxy dialing the running container's live private Docker bridge IP and port for the panel Safari preview iframe (strips upstream `X-Frame-Options` and CSP `frame-ancestors`, rewrites root-relative and `localhost`/`127.0.0.1`/container-IP redirects back to `/api/preview/{id}/...`; served through same-origin `/api/preview/{id}` returning `X-Frame-Options: SAMEORIGIN` and `Content-Security-Policy: frame-ancestors 'self'` on every response plus HTML/CSS/asset path rewriting) |
 | `GET` | `/v1/services/{id}/exec` | Upgrades to interactive WebSocket PTY exec session |
 | `GET` | `/v1/services/{id}/console` | Upgrades to interactive WebSocket native DB CLI console (`psql`, `mysql`, `mariadb`, `redis-cli`, `valkey-cli`, `mongosh`, `clickhouse-client`) using `buildDBConnection` credentials (PostgreSQL/pgvector healthchecks, role init, backup/restore, console, and queries never connect as `root`) |
 | `POST` | `/v1/services/{id}/query` | Admin+ bounded non-interactive database query execution using `buildDBConnection` credentials (passwords passed strictly via env vars, `15s` timeout, max `500` rows, returns `{columns, rows, row_count, truncated, duration_ms, raw_output?, username?, database?, error?}` with actionable auth/role mismatch diagnostics) |
@@ -144,7 +154,7 @@ The obsolete intermediate folder-only `/v1/projects*` routes have been removed. 
 | `POST` | `/v1/services/{id}/rollback/{job}` | Redeploys using `image_tag` from a previous job |
 | `POST` | `/v1/services/{id}/hook` | Rotates per-service 64-char deploy webhook token (SHA-256 stored; raw returned once) |
 | `POST` | `/v1/services/{id}/clone` | Clones service spec, strips live state, rotates hook token, and re-encrypts cloned envs/mounts under fresh AADs |
-| `POST` | `/v1/services/{id}/magicdomain` | Generates and persists a unique random-prefix preview URL (`<random6>-<slug>.<wildcard_base>`, `kind: "preview"`) under the configured wildcard preview domain (or `<slug>.<magic_base_domain>` if overridden) and syncs Caddy. Projects also auto-assign one automatically on create/deploy when no preview URL exists yet. |
+| `POST` | `/v1/services/{id}/magicdomain` | Generates and persists a strictly 6-char random preview URL (`<6randc>.<wildcard_base>`, `^[a-z0-9]{6}$`, strictly `kind: "preview"`, never `kind: "prod"`) under `preview_wildcard_domain` and syncs Caddy (`409` if unconfigured). Projects auto-assign on create/wildcard-save/reconcile and auto-rotate to a fresh 6-char URL on every build. |
 | `GET` | `/v1/services/{id}/workflow` | Generates GitHub Actions YAML workflow (`mode`: `registry` or `direct`) using secrets/placeholders only |
 
 Native database URI formats (credentials safely URL-encoded; external URIs use domain hostnames and standard default ports routed by `engine/router/`):
@@ -221,7 +231,11 @@ Native database URI formats (credentials safely URL-encoded; external URIs use d
 | `DELETE` | `/v1/schedules/{id}` | Unregisters and deletes schedule |
 | `POST` | `/v1/schedules/{id}/trigger` | Executes schedule immediately as a tracked job |
 | `GET` | `/v1/jobs` | Lists jobs (optional `service_id`, `kind`, `limit`); queued deploy/rollback jobs include 1-based FIFO `queue_position` |
+| `GET` | `/v1/jobs/config` | Returns active queue configuration (`concurrency`, `timeout_sec`, `max_retries`, `backoff_sec`, `retention_days`, `max_history`) |
+| `PUT` | `/v1/jobs/config` | Persists and applies normalized queue configuration with dynamic worker scaling (`1..8`) |
 | `GET` | `/v1/jobs/{id}` | Fetches job metadata including `queue_position` when `status` is `queued` |
+| `GET` | `/v1/jobs/{id}/logs` | Returns persisted JSONL job output lines |
+| `POST` | `/v1/jobs/{id}/retry` | Retries a failed or canceled deploy/rollback or scheduled job |
 | `GET` | `/v1/jobs/{id}/stream` | Streams NDJSON job log with replay, dedupe, and heartbeats |
 | `POST` | `/v1/jobs/{id}/cancel` | Cancels a `queued` job cleanly (`status: "cancelled"`, `cancelled: true`) without affecting the active deploy or other queued jobs, or cancels a running job process group (`cancelling: true`) |
 | `POST` | `/v1/jobs/{id}/restore` | Runs pre-restore safety snapshot (unless `skip_safety_snapshot: true`), verifies SHA-256, decrypts if `.enc`, and restores |

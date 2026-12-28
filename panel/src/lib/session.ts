@@ -13,6 +13,8 @@ type Schemas = components["schemas"];
 export interface SessionSnapshot {
   status: EngineStatus;
   initialized: boolean | null;
+  hostnameConfigured?: boolean;
+  configuredHostname?: string;
   authStatus: Schemas["AuthStatus"] | null;
   capabilities: Schemas["AuthCapabilities"] | null;
   user: Schemas["PrincipalDTO"] | null;
@@ -25,12 +27,15 @@ async function fetchEngineJson<T>(
   baseUrl: string,
   path: string,
   bearer?: string,
+  socketPath?: string,
 ): Promise<T | null> {
   try {
-    const { data } = await pooledJson<T>(`${baseUrl}${path}`, {
+    const { status, data } = await pooledJson<T>(`${baseUrl}${path}`, {
       bearer,
       timeoutMs: 3500,
+      socketPath,
     });
+    if (status < 200 || status >= 300) return null;
     return data;
   } catch {
     return null;
@@ -39,7 +44,7 @@ async function fetchEngineJson<T>(
 
 export async function getSessionSnapshot(): Promise<SessionSnapshot> {
   const { env, issues } = getServerEnv();
-  if (issues.length > 0 || !env.API_URL || !env.API_KEY) {
+  if (issues.length > 0 || (!env.internalSocket && !env.API_URL)) {
     const status = await getEngineStatus();
     return {
       status,
@@ -53,19 +58,46 @@ export async function getSessionSnapshot(): Promise<SessionSnapshot> {
     };
   }
 
+  const baseUrl = env.API_URL || "http://127.0.0.1:9090";
   const jar = await cookies();
   const sessionToken = jar.get(SESSION_COOKIE)?.value?.trim() || "";
   const preferredOrgSlug = jar.get(ORG_COOKIE)?.value?.trim() || "";
 
-  const [status, authStatus, capabilities, user, orgsRes] = await Promise.all([
+  const [status, hostRes, authStatus, capabilities, user, orgsRes] = await Promise.all([
     getEngineStatus(),
-    fetchEngineJson<Schemas["AuthStatus"]>(env.API_URL, "/v1/auth/status"),
-    fetchEngineJson<Schemas["AuthCapabilities"]>(env.API_URL, "/v1/auth/capabilities"),
+    fetchEngineJson<{ configured?: boolean; hostname?: string }>(
+      baseUrl,
+      "/v1/system/hostname",
+      sessionToken || undefined,
+      env.internalSocket,
+    ),
+    fetchEngineJson<Schemas["AuthStatus"]>(
+      baseUrl,
+      "/v1/auth/status",
+      undefined,
+      env.internalSocket,
+    ),
+    fetchEngineJson<Schemas["AuthCapabilities"]>(
+      baseUrl,
+      "/v1/auth/capabilities",
+      undefined,
+      env.internalSocket,
+    ),
     sessionToken
-      ? fetchEngineJson<Schemas["PrincipalDTO"]>(env.API_URL, "/v1/auth/me", sessionToken)
+      ? fetchEngineJson<Schemas["PrincipalDTO"]>(
+          baseUrl,
+          "/v1/auth/me",
+          sessionToken,
+          env.internalSocket,
+        )
       : Promise.resolve(null),
     sessionToken
-      ? fetchEngineJson<{ orgs: Schemas["OrgDTO"][] }>(env.API_URL, "/v1/orgs", sessionToken)
+      ? fetchEngineJson<{ orgs: Schemas["OrgDTO"][] }>(
+          baseUrl,
+          "/v1/orgs",
+          sessionToken,
+          env.internalSocket,
+        )
       : Promise.resolve(null),
   ]);
 
@@ -78,6 +110,8 @@ export async function getSessionSnapshot(): Promise<SessionSnapshot> {
   return {
     status,
     initialized: authStatus ? authStatus.initialized : null,
+    hostnameConfigured: hostRes ? Boolean(hostRes.configured) : undefined,
+    configuredHostname: hostRes?.hostname || undefined,
     authStatus,
     capabilities,
     user: user && (user.id || user.role) ? user : null,

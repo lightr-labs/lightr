@@ -2,7 +2,7 @@
 
 <h1>lightr</h1>
 
-<p>Self-hosted deployment engine for Linux servers. Single static Go binary, embedded SQLite, decoupled panel.</p>
+<p>Self-hosted deployment engine for Linux servers. Unified single-host appliance: static Go binary, embedded SQLite, bundled standalone panel.</p>
 
 <p>
   <a href="https://github.com/lightr-labs/lightr/releases/latest"><img src="https://img.shields.io/github/v/release/lightr-labs/lightr?style=flat-square&label=release&color=1f6feb" alt="Latest Release" /></a>
@@ -24,21 +24,22 @@
 
 ---
 
-`lightr` deploys apps and databases on any Linux VPS with automatic HTTPS, backups, transactional email workflows, host firewall, and live 1:1 server migration. It ships as one static Go binary (`CGO_ENABLED=0`) with embedded SQLite (WAL), requiring no external database or runtime stack. The engine runs headless over HTTP and WebSockets while the decoupled Next.js panel communicates strictly through a server-side proxy keeping `API_KEY` out of browser bundles.
+`lightr` deploys apps and databases on any Linux VPS with automatic HTTPS, backups, transactional email workflows, host firewall, and live 1:1 server migration. It ships as a **unified single-host, single-hostname appliance** combining one static Go binary (`CGO_ENABLED=0`) with embedded SQLite (WAL) and the bundled Next.js standalone panel under one `lightr.service` systemd unit (zero PM2). Internal panel-to-engine traffic runs over a host-local Unix domain socket (`/run/lightr/internal.sock`, mode `0600`) with strict user session enforcement, while preserving full public `/v1/*` API compatibility secured by SHA-256 hashed scoped API keys.
 
-> Current version: **`1.1.0`** (active test pre-release: **`v1.1.0-test`**). Pre-releases flow through `test` → `beta` → `rc`. Production installs accept only immutable stable releases promoted from `rc` (`"channel": "light"`).
+> Current version: **`1.0.0`**. Pure `X.Y.Z` release bundles are built locally (zero CI) with `scripts/release.sh` and installed/upgraded in place via idempotent `install.sh` from any static HTTPS host.
 
 ## Architecture
 
 ```text
-Browser (UI)
-  |  Session cookies + same-origin HTTP / WS ticket exchange
+Browser (UI) / Public API Clients (/v1/* with scoped API key)
+  |  HTTPS on one hostname (e.g. panel.example.com)
   v
-Decoupled Panel  (Next.js 16 · /api/engine/[...path] · /api/ws · server-only API_KEY)
-  |  HTTPS / WebSockets
-  v
-lightr Engine  (Single Static Go Binary + SQLite WAL · 40 normalized tables)
-  +--> Docker Containers · Caddy Proxy & TLS · Resend Email Outbox · Firewall · Backups
+Caddy Reverse Proxy
+  +-- /v1/*, /health, /healthz, /__lightr/callback --> Go Engine (127.0.0.1:9090)
+  +-- /*                                           --> Bundled Next.js Standalone Panel (127.0.0.1:3000)
+                                                         |
+                                                         +-- Keyless Unix Socket (/run/lightr/internal.sock, 0600)
+                                                             (user session cookies strictly enforced)
 ```
 
 ## What lightr Includes
@@ -46,15 +47,17 @@ lightr Engine  (Single Static Go Binary + SQLite WAL · 40 normalized tables)
 | Area | Built-in capabilities |
 | --- | --- |
 | **Projects & Builds** | Flat org-scoped Projects (Apps/Services) with zero intermediate folder layer (`Org → Projects + Databases`), source builds (`dockerfile`, `railpack`, `nixpacks`, `buildpacks`, `static`, `image`), detached background build execution, connected Git repository and branch discovery, per-org Docker network isolation (`lightr_net_<org_id>`), permanent DNS codes, dynamic port discovery, build history/pinning/rollback, and verified major upgrades. |
-| **Database Catalog & Lifecycle** | Unified per-engine driver registry covering **PostgreSQL 19**, **pgvector pg19**, **MySQL 9.7**, **MariaDB 12.3**, **Redis 8**, **Valkey 9.2**, **MongoDB 9.0**, and **ClickHouse 26** with live cached Docker Hub tags, custom tag overrides, automatic credential generation, PG 18+ `/var/lib/postgresql` volume compatibility (`/var/lib/postgresql/data` for `<= 17`), minimal POSIX capabilities (`CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `SETGID`, `SETUID`), default-off external TCP access using managed port pool `20000-29999`, legacy container env fallback, and URL-encoded internal/external native URIs (never forcing TLS on private internal networks). |
-| **Domains, Proxy & TLS** | Automatic HTTPS routing over `lightr-edge` (databases never join `lightr-edge`), inline automatic DNS, CNAME, and RFC 8659 CAA verification with exact required records and server target IPs, `POST /v1/domains/{id}/tls/retry`, wildcard preview domain configuration, custom PEM/DNS-01 TLS, HTTP access rules (Basic Auth, IP allow/deny, redirects, response headers), and authenticated preview URLs. |
+| **Database Catalog & Lifecycle** | Unified per-engine driver registry covering **PostgreSQL 19**, **pgvector pg19**, **MySQL 9.7**, **MariaDB 12.3**, **Redis 8**, **Valkey 9.2**, **MongoDB 9.0**, and **ClickHouse 26** with live cached Docker Hub tags, custom tag overrides, automatic credential generation, PG 18+ `/var/lib/postgresql` volume compatibility (`/var/lib/postgresql/data` for `<= 17`), minimal POSIX capabilities (`CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `SETGID`, `SETUID`), default-off external access routed on standard default ports (`5432`, `3306`, `6379`, `27017`, `9440`) by the built-in Go L4 Protocol/SNI router (`engine/router/`), dedicated **Default Database Wildcard Domains** (`*.db.*`, permanent `<6randc>.<db_base>` hostnames, zero fallback to preview domains, editable/regenerable/deletable/customizable), and URL-encoded internal/external native URIs. |
+| **Domains, Proxy & Private Previews** | Automatic HTTPS routing over `lightr-edge` (databases never join `lightr-edge`), inline automatic DNS/CNAME/CAA verification, dedicated `Domains -> Database` (`*.db.*`) vs `Domains -> Preview` (`*.pre.*`) tabs, strictly 6-char auto-rotating per-build private preview URLs (`<6randc>.<preview_base>`) protected by Caddy `forward_auth` (`/internal/caddy/preview-auth`), signed cross-domain handshake (`/__lightr_preview_cb`), and double-layered no-index (`X-Robots-Tag: noindex, nofollow, noarchive, nosnippet` + `/robots.txt` `Disallow: /`). |
 | **Email & Notifications** | Normalized Resend transactional email subsystem (`email_configs`, `email_preferences`, `email_logs`), encrypted API keys (AES-256-GCM + AAD), masked reads, live test email sending, bounded async retry outbox, per-event workflow toggles (invites, role updates, auth/MFA, deploy/crash, backups, TLS/DNS, host alerts), plus Discord, Slack, Telegram, SMTP, and HMAC webhooks. |
 | **Auth & Encryption** | Atomic first-run onboarding with permanent signup lock, passkeys, TOTP 2FA, BYOK OAuth/OIDC (JWKS), org-scoped invites with auto-email and resend, user avatars and org logos, HKDF + AES-256-GCM (AAD), live secret redaction, and immutable audit logs. |
 | **Host Defense** | Automated firewall with critical-port lockout protection and timed deadman rollback, dual-layer IP/account brute-force protection, and outbound SSRF guards. |
 | **Backups & Migration** | Scheduled **Cloudflare R2**, **Amazon S3 / S3-compatible**, and **Local** backup targets, passphrase-wrapped full-system archives with verify-before-prune retention, archive download, same-server rollback, fresh-server restore, and pinned-TLS 1:1 live migration. |
 | **API & Realtime** | Strict-DTO REST API (OpenAPI 3.1) returning structured `connection` objects on `GET /v1/services/{id}` and `/connection`, org event bus, per-resource historical metrics (`GET /v1/services/{id}/metrics`), live container stats/logs/telemetry streams with single parsed timestamps, tabular SQL query workbench (`POST /v1/services/{id}/query`) across PostgreSQL, pgvector, MySQL, MariaDB, and ClickHouse (plus Redis/Valkey/MongoDB commands), and fail-closed ticket-authenticated `xterm.js` terminal and database console WebSockets. |
 | **Decoupled Panel** | Org-scoped Next.js 16 workspace (`/[slug]/projects/*`, `/[slug]/databases/*`, with legacy `/workloads*` redirects), centered `max-w-[1200px]` responsive layout with mobile/tablet off-canvas drawer, unified full-width bottom-bordered tab strip, dual Internal/External masked-copy database connection card, HugeIcons only, bundled local brand SVG logos under `panel/public/logos/`, zero native `<select>` elements, dark log viewer and terminal surfaces, and server-side `/api/engine/[...path]` + `/api/ws` proxy boundaries. |
-| **Storage** | Embedded SQLite (WAL) with **40 normalized application tables** and enforced foreign keys (`001.sql`, `002_avatars.sql`, `003_email.sql`, `004_org_scoped_resources.sql`). |
+| **Unified Appliance & Install** | Go binary supervises the bundled Next.js standalone panel (`panel_dir`, `panel_addr`) under one `lightr.service` unit with zero PM2. `scripts/release.sh` builds host-anywhere tarballs + `checksums.txt` + `manifest.json` + `RELEASE_NOTES.md`; idempotent `install.sh` verifies SHA-256 checksums, installs Node LTS if missing, and upgrades in place with zero data loss. |
+| **Jobs & Scheduling** | Dynamic queue configuration (`concurrency`, `timeout_sec`, `max_retries`, `backoff_sec`, `retention_days`, `max_history`), recurring cron schedules (`exec`, `backup`, `http`, `prune`, `reconcile`, `state`, `oneoff`) with `next_run_at`, manual triggers, cancel/retry, and persisted JSONL log inspection. |
+| **Storage** | Embedded SQLite (WAL) with **40 normalized application tables** and enforced foreign keys (`001.sql`, `002_avatars.sql`, `003_email.sql`, `004_org_scoped_resources.sql`, `005_appliance.sql`). |
 
 ## Quick Build & Run
 
@@ -67,15 +70,17 @@ go test -race -timeout 150s ./tests/...
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o ./dist/lightr-linux-amd64 ./cmd
 ```
 
-### Panel (`panel/`)
-
-Configure server-only variables in `panel/.env.local` (never prefix `API_KEY` with `NEXT_PUBLIC_`):
+### Unified Appliance Install / Upgrade (Recommended)
 
 ```bash
-PANEL_URL=http://localhost
-API_URL=https://api.example.com
-API_KEY=<server-only-engine-api-key>
+RELEASE_BASE_URL="https://releases.example.com/lightr" bash install.sh
 ```
+
+`install.sh` verifies Node.js LTS, downloads `lightr-<X.Y.Z>-linux-<arch>.tar.gz`, verifies its SHA-256 checksum **before** touching live files, atomically updates `/opt/lightr/current`, preserves `/etc/lightr/config.yaml` and `/var/lib/lightr`, configures a single `lightr.service` unit (with `RuntimeDirectory=lightr` `0700`, zero PM2), and checks `http://127.0.0.1:9090/healthz`. Open your server hostname in a browser to complete first-run setup; scoped API keys for public `/v1/*` automation are managed under **Settings → Security → API Keys**.
+
+### Local Development (`panel/`)
+
+For local dev without a Unix socket, `panel/` automatically falls back to loopback `http://127.0.0.1:9090` (optional `API_URL` override in `panel/.env.local`; never prefix any server variable with `NEXT_PUBLIC_`).
 
 Build and verify:
 
@@ -92,15 +97,15 @@ Run locally via Docker Compose (`http://localhost`, port 80 mapped to container 
 docker compose -f panel/docker-compose.yml up -d --build
 ```
 
-## Release Channels
+## Release Packaging
 
-| Branch | Purpose | Output |
-| --- | --- | --- |
-| `test` | Continuous integration and early verification | Pre-release `vX.Y.Z-test` (`channel: test`), never marked latest |
-| `beta` | Staging and pre-production validation | Pre-release `vX.Y.Z-beta` (`channel: beta`), never marked latest |
-| `rc` | Release candidates and stable promotion | Pre-release `vX.Y.Z-rc` (`channel: rc`); manual promotion cuts immutable `vX.Y.Z` (`channel: light`), marked Latest Release |
+Package a pure `X.Y.Z` unified appliance release bundle locally (zero CI dependency):
 
-Root `VERSION`, `engine/VERSION`, and `panel/VERSION` stay in exact SemVer parity with zero automated bot commits: minor tweaks bump `X.Y.Z+1`, single-side major tweaks (`engine/` or `panel/`) bump `X.Y+1.0`, and both-sides major tweaks bump `X+1.0.0`. Every release automatically generates a build-to-build changelog (area diff table, grouped commits, compare link, contributors) attached to both the GitHub Release and workflow summary. Production installs and updates strictly reject `test`, `beta`, and `rc` artifacts and accept only `^v[0-9]+\.[0-9]+\.[0-9]+$` releases declaring `"channel": "light"`.
+```bash
+RELEASE_BASE_URL="https://releases.example.com/lightr" bash scripts/release.sh
+```
+
+Emits `dist/releases/<X.Y.Z>/`: `lightr-<X.Y.Z>-linux-amd64.tar.gz`, `checksums.txt`, `manifest.json`, and `RELEASE_NOTES.md`. Root `VERSION`, `engine/VERSION`, and `panel/VERSION` stay in exact SemVer parity with zero automated bot commits.
 
 ## Documentation
 
