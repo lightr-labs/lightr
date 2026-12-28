@@ -304,8 +304,8 @@ echo "      source:    ${SRC_DIR}/panel"
 echo "      output:    ${STAGE_DIR}/panel"
 (
   cd "${SRC_DIR}/panel"
-  echo "      -> installing dependencies (npm ci --no-audit --no-fund)..."
-  npm ci --no-audit --no-fund --progress=true
+  echo "      -> installing dependencies (npm ci --no-audit --no-fund --legacy-peer-deps)..."
+  npm ci --no-audit --no-fund --legacy-peer-deps --progress=true
   echo "      -> compiling Next.js standalone production bundle (npm run build)..."
   NEXT_TELEMETRY_DISABLED=1 npm run build
 )
