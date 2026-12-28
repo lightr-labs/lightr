@@ -44,12 +44,6 @@ func (d *Dockerfile) Build(ctx context.Context, req Request, log LogFunc) (Resul
 	if req.NoCache {
 		args = append(args, "--no-cache")
 	}
-	if req.MemoryMB > 0 {
-		args = append(args, "--memory", fmt.Sprintf("%dm", req.MemoryMB))
-	}
-	if req.CPUs > 0 {
-		args = append(args, "--cpus", fmt.Sprintf("%.2f", req.CPUs))
-	}
 	keys := make([]string, 0, len(req.Env))
 	for k := range req.Env {
 		keys = append(keys, k)

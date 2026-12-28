@@ -24,10 +24,17 @@ import (
 	"engine/jobs"
 )
 
-// DBMinimalCaps grants official database entrypoints the minimal POSIX capabilities
-// needed to initialize data directories (chown/chmod) and drop privileges cleanly,
-// while keeping NET_RAW, SYS_ADMIN, SYS_PTRACE, and all other capabilities dropped.
-var DBMinimalCaps = []string{"CHOWN", "DAC_OVERRIDE", "DAC_READ_SEARCH", "FOWNER", "SETGID", "SETUID"}
+// DBMinimalCaps grants official database entrypoints (postgres, pgvector, mysql, mariadb,
+// redis, valkey, mongo, clickhouse) the minimal POSIX capabilities required to initialize
+// data directories (chown/chmod), drop privileges via setpriv/gosu/su-exec (SETPCAP), and
+// tune memory/scheduling (IPC_LOCK/SYS_NICE), while keeping NET_RAW, SYS_ADMIN, SYS_PTRACE,
+// and all other dangerous capabilities dropped.
+var DBMinimalCaps = []string{"CHOWN", "DAC_OVERRIDE", "DAC_READ_SEARCH", "FOWNER", "SETGID", "SETUID", "SETPCAP", "KILL", "SYS_NICE", "IPC_LOCK"}
+
+// AppMinimalCaps grants application and static containers the minimal POSIX capabilities
+// required by official images (setpriv, gosu, su-exec, nginx, caddy, apache, chown, and
+// binding privileged ports) while keeping NET_RAW, SYS_ADMIN, SYS_PTRACE, and others dropped.
+var AppMinimalCaps = []string{"CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID", "SETPCAP", "NET_BIND_SERVICE", "KILL"}
 
 var managedVolRe = regexp.MustCompile(`^lightr_vol_[a-zA-Z0-9][a-zA-Z0-9_.-]{0,120}$`)
 

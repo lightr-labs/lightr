@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -348,6 +349,33 @@ func (q *Queue) markCancelled(job *core.Job, reason string) {
 	q.runner.fireEvent("job.finished", *job)
 }
 
+func isPermanentJobError(err error) bool {
+	if err == nil {
+		return false
+	}
+	low := strings.ToLower(err.Error())
+	for _, needle := range []string{
+		"no repository url",
+		"no container image",
+		"invalid dockerfile",
+		"invalid publish_dir",
+		"invalid app dir",
+		"invalid database version",
+		"unsupported database engine",
+		"unsupported builder",
+		"is not installed on this server",
+		"engine config unavailable",
+		"docker unavailable",
+		"docker runtime unavailable",
+		"missing api_token",
+	} {
+		if strings.Contains(low, needle) {
+			return true
+		}
+	}
+	return false
+}
+
 func (q *Queue) execute(item *queueItem, reb Rebuilder) {
 	f, err := os.OpenFile(item.job.LogPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
@@ -427,7 +455,7 @@ func (q *Queue) execute(item *queueItem, reb Rebuilder) {
 		if jobCtx.Err() != nil || (runErr == nil && code == 0) {
 			break
 		}
-		if attempt >= maxAttempts {
+		if attempt >= maxAttempts || isPermanentJobError(runErr) {
 			break
 		}
 		wait := backoff * time.Duration(attempt)

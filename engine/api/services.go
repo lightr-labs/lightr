@@ -1218,15 +1218,17 @@ func (s *Server) makeDeployFunc(sv *core.Service, opt deployOpt) jobs.JobFunc {
 		job.ImageTag = img
 
 		envPort := 8080
-		if rawP, ok := envMap["PORT"]; ok {
-			if p, err := strconv.Atoi(strings.TrimSpace(rawP)); err == nil && p > 0 {
-				envPort = p
+		if sv.Kind != "database" {
+			if rawP, ok := envMap["PORT"]; ok {
+				if p, err := strconv.Atoi(strings.TrimSpace(rawP)); err == nil && p > 0 {
+					envPort = p
+				}
+			} else {
+				envMap["PORT"] = "8080"
 			}
-		} else {
-			envMap["PORT"] = "8080"
-		}
-		if _, ok := envMap["HOST"]; !ok {
-			envMap["HOST"] = "0.0.0.0"
+			if _, ok := envMap["HOST"]; !ok {
+				envMap["HOST"] = "0.0.0.0"
+			}
 		}
 		envList := make([]string, 0, len(envMap)+len(dbInitEnv))
 		envList = append(envList, dbInitEnv...)
@@ -1278,6 +1280,8 @@ func (s *Server) makeDeployFunc(sv *core.Service, opt deployOpt) jobs.JobFunc {
 		// port bindings; external traffic routes through the built-in L4 Protocol/SNI router.
 		if sv.Kind == "database" {
 			capAdd = docker.DBMinimalCaps
+		} else {
+			capAdd = docker.AppMinimalCaps
 		}
 		extraNets := docker.ServiceExtraNetworks(sv.Kind, sp.ExtraNetworks)
 		newReps := make([]core.Replica, 0, replicas)
