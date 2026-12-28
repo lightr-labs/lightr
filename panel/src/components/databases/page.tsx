@@ -51,7 +51,6 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { errorMessage } from "@/lib/api/errors";
 import {
-  useMounts,
   useServiceConnection,
   useUpdateServiceLimits,
   type ServiceConnectionDTO,
@@ -60,7 +59,6 @@ import {
   useDeleteService,
   useDeployService,
   useDomainsWithTarget,
-  useEnvs,
   useService,
   useServiceAction,
   useServiceJobs,
@@ -73,8 +71,6 @@ export function DatabasePage({ id }: { id: string }) {
   const { data: conn } = useServiceConnection(id);
   const { data: domainMeta } = useDomainsWithTarget(id);
   const { data: jobs = [] } = useServiceJobs(id);
-  const { data: envs = [] } = useEnvs(id);
-  const { data: mounts = [] } = useMounts(id);
   const action = useServiceAction();
   const deploy = useDeployService();
   const update = useUpdateServiceLimits();
@@ -126,7 +122,6 @@ export function DatabasePage({ id }: { id: string }) {
   const endpoint = service.port > 0 ? `${service.code}:${service.port}` : service.code;
   const isRunning = service.state === "running" || service.state === "deploying";
   const svcMeta = service as typeof service & {
-    restart_policy?: string;
     db_version?: string;
     volume_path?: string;
     connection?: ServiceConnectionDTO;
@@ -147,7 +142,6 @@ export function DatabasePage({ id }: { id: string }) {
     `${service.engine}:${dbConn?.version || svcMeta.db_version || "latest"}`;
   const effectiveName = draftName || displayName;
   const effectiveEnv = draftEnv || service.environment;
-  const latestBackup = jobs.find((j) => j.kind === "backup");
   const extActive = Boolean((dbConn?.external_enabled ?? dbConn?.expose_external) && dbConn?.external_port);
 
   const onStart = () => {
@@ -267,8 +261,8 @@ export function DatabasePage({ id }: { id: string }) {
 
         {/* 1. Config-First Overview */}
         <TabsContent value="overview" className="pt-4">
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            <Card className="gap-0 py-0">
+          <div className="flex flex-col gap-4">
+            <Card className="w-full gap-0 py-0">
               <CardHeader className="border-b py-3.5">
                 <CardTitle>Connection and credentials</CardTitle>
               </CardHeader>
@@ -507,59 +501,6 @@ export function DatabasePage({ id }: { id: string }) {
                   )}
                 </div>
               </CardContent>
-            </Card>
-
-            <Card className="gap-0 py-0">
-              <CardHeader className="border-b py-3.5">
-                <CardTitle>Active configuration</CardTitle>
-              </CardHeader>
-              <CardContent className="flex flex-col gap-3 py-4 text-xs">
-                <div className="flex items-center justify-between gap-4">
-                  <span className="text-muted-foreground">Container status</span>
-                  <StateBadge state={service.state} />
-                </div>
-                <div className="flex items-center justify-between gap-4">
-                  <span className="text-muted-foreground">Environment</span>
-                  <span className="font-mono text-foreground">{service.environment}</span>
-                </div>
-                <div className="flex items-center justify-between gap-4">
-                  <span className="text-muted-foreground">Restart policy</span>
-                  <span className="font-mono text-foreground">{svcMeta.restart_policy || "unless-stopped"}</span>
-                </div>
-                {(conn?.volume_path || svcMeta.volume_path) && (
-                  <div className="flex items-center justify-between gap-4">
-                    <span className="text-muted-foreground">Volume mount</span>
-                    <span className="font-mono text-foreground">{conn?.volume_path || svcMeta.volume_path}</span>
-                  </div>
-                )}
-                <div className="flex items-center justify-between gap-4">
-                  <span className="text-muted-foreground">Mounted volumes</span>
-                  <span className="font-mono tabular-nums text-foreground">{mounts.length}</span>
-                </div>
-                <div className="flex items-center justify-between gap-4">
-                  <span className="text-muted-foreground">Environment variables</span>
-                  <span className="font-mono tabular-nums text-foreground">{envs.length}</span>
-                </div>
-                <div className="flex items-center justify-between gap-4">
-                  <span className="text-muted-foreground">Latest backup</span>
-                  {latestBackup ? (
-                    <StateBadge state={latestBackup.status} />
-                  ) : (
-                    <span className="text-muted-foreground">None</span>
-                  )}
-                </div>
-              </CardContent>
-              <CardFooter className="flex-wrap gap-2 border-t py-3">
-                <Button variant="outline" size="sm" onClick={() => setTab("console")}>
-                  Open console
-                </Button>
-                <Button variant="outline" size="sm" onClick={() => setTab("logs")}>
-                  View logs
-                </Button>
-                <Button variant="outline" size="sm" onClick={() => setTab("settings")}>
-                  Backups and settings
-                </Button>
-              </CardFooter>
             </Card>
           </div>
         </TabsContent>

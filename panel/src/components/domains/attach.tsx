@@ -192,7 +192,7 @@ export function AttachDomains({
           serviceId,
           action: "regenerate",
         });
-        toast.success(`Generated new 6-char hostname: ${res.domain.hostname}`);
+        toast.success(`New hostname assigned: ${res.domain.hostname}`);
       } catch (err) {
         toast.error(errorMessage(err));
       }
@@ -328,8 +328,8 @@ export function AttachDomains({
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-dashed px-3 py-2.5 text-xs text-muted-foreground">
                   <span>
                     {dbWildcardBase
-                      ? `Save to assign a permanent 6-char hostname (<6char>.${dbWildcardBase}), or attach a custom domain below.`
-                      : "No Default Database Domain configured. Configure one or attach a custom domain below (preview domains are never used)."}
+                      ? `Save to assign a hostname under *.${dbWildcardBase}, or add a custom domain below.`
+                      : "No Default Database Domain configured. Configure one or attach a custom domain below."}
                   </span>
                   {!dbWildcardBase && (
                     <Button size="sm" variant="outline" asChild>
@@ -342,16 +342,20 @@ export function AttachDomains({
               {dbWildcardBase && (
                 <div className="flex flex-col gap-2 rounded-md border bg-muted/20 p-3">
                   <Label htmlFor="db-prefix-edit" className="text-xs">
-                    Edit subdomain prefix under <span className="font-mono">*.{dbWildcardBase}</span>
+                    Subdomain under <span className="font-mono">*.{dbWildcardBase}</span>
                   </Label>
                   <div className="flex flex-col gap-2 sm:flex-row">
                     <div className="flex h-8 flex-1 items-stretch overflow-hidden rounded-md border border-input bg-card">
                       <Input
                         id="db-prefix-edit"
-                        placeholder="6-char or custom label"
+                        type="text"
+                        autoCapitalize="none"
+                        autoCorrect="off"
+                        spellCheck={false}
+                        placeholder="my-db"
                         value={prefixDraft}
                         onChange={(e) => setPrefixDraft(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ""))}
-                        className="h-full border-0 bg-transparent font-mono text-xs shadow-none focus-visible:ring-0"
+                        className="h-full rounded-none border-0 bg-transparent font-mono text-xs shadow-none focus-visible:ring-0"
                       />
                       <span className="flex shrink-0 items-center border-l border-input bg-muted/60 px-2.5 font-mono text-[11px] text-muted-foreground">
                         .{dbWildcardBase}
@@ -364,7 +368,7 @@ export function AttachDomains({
                       loading={updateDBHost.isPending}
                       onClick={() => void onEditPrefix()}
                     >
-                      Update prefix
+                      Update
                     </Button>
                     <Button
                       size="sm"
@@ -373,7 +377,7 @@ export function AttachDomains({
                       onClick={() => void onRegenerateDBHost()}
                     >
                       <HugeiconsIcon icon={RefreshIcon} data-icon="inline-start" className="size-3.5" strokeWidth={1.75} />
-                      Regenerate 6-char
+                      Regenerate
                     </Button>
                   </div>
                 </div>
@@ -430,7 +434,7 @@ export function AttachDomains({
                 autoCorrect="off"
                 autoComplete="off"
                 spellCheck={false}
-                placeholder="pg.customer.com"
+                placeholder="pg.example.com"
                 value={hostname}
                 onChange={(e) => setHostname(e.target.value)}
                 className="h-8 flex-1 font-mono text-xs"

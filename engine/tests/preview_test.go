@@ -427,12 +427,12 @@ func TestDefaultDatabaseDomainStrictSeparationAndLifecycle(t *testing.T) {
 	}
 
 	// 7. Replace with custom domain.
-	req = httptest.NewRequest(http.MethodPatch, "/v1/services/"+dbID+"/database-domain", strings.NewReader(`{"action":"custom","hostname":"pg.customer.com"}`))
+	req = httptest.NewRequest(http.MethodPatch, "/v1/services/"+dbID+"/database-domain", strings.NewReader(`{"action":"custom","hostname":"pg.example.com"}`))
 	req.Header.Set("Authorization", "Bearer "+tok)
 	req.Header.Set("Content-Type", "application/json")
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "pg.customer.com") {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "pg.example.com") {
 		t.Fatalf("custom replace failed: %d (%s)", rec.Code, rec.Body.String())
 	}
 

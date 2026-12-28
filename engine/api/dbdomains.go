@@ -165,6 +165,7 @@ func (s *Server) setDatabaseDomain(w http.ResponseWriter, r *http.Request) {
 	_, _ = s.d.DB.SetSetting(ctx, dbDomainSettingKey(settingDBVer, orgID), verStr)
 	_, _ = s.d.DB.SetSetting(ctx, dbDomainSettingKey(settingDBDNS, orgID), dnsProvID)
 
+	assignedDatabases := s.reconcileAutoDBDomains(ctx, orgID)
 	var caddyErr string
 	if s.d.Caddy != nil {
 		if err := s.d.Caddy.Sync(ctx); err != nil {
@@ -172,15 +173,16 @@ func (s *Server) setDatabaseDomain(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	resp := map[string]any{
-		"org_id":           orgID,
-		"wildcard_domain":  base,
-		"verified":         verified,
-		"dns_provider_id":  dnsProvID,
-		"tls_mode":         tlsMode,
-		"server_ipv4":      v4,
-		"server_ipv6":      v6,
-		"server_hostname":  serverHost,
-		"required_records": dns.BuildRequiredRecords(base, v4, v6, serverHost, true),
+		"org_id":             orgID,
+		"wildcard_domain":    base,
+		"verified":           verified,
+		"dns_provider_id":    dnsProvID,
+		"tls_mode":           tlsMode,
+		"server_ipv4":        v4,
+		"server_ipv6":        v6,
+		"server_hostname":    serverHost,
+		"required_records":   dns.BuildRequiredRecords(base, v4, v6, serverHost, true),
+		"assigned_databases": assignedDatabases,
 	}
 	if caddyErr != "" {
 		resp["caddy_error"] = caddyErr
@@ -214,8 +216,28 @@ func (s *Server) findPrimaryDBDomain(ctx context.Context, serviceID string) *cor
 	return nil
 }
 
+// reconcileAutoDBDomains assigns a permanent unique hostname under the configured
+// Default Database Domain to every existing database without one yet.
+// External exposure stays unchanged until the user enables external access.
+func (s *Server) reconcileAutoDBDomains(ctx context.Context, orgID string) int {
+	svcs, err := s.d.DB.ListServices(ctx, orgID, "database")
+	if err != nil {
+		return 0
+	}
+	assigned := 0
+	for i := range svcs {
+		if s.findPrimaryDBDomain(ctx, svcs[i].ID) != nil {
+			continue
+		}
+		if dom, err := s.ensureAutoDBDomain(ctx, &svcs[i]); err == nil && dom != nil {
+			assigned++
+		}
+	}
+	return assigned
+}
+
 // updateDatabaseDomain gives full lifecycle control over a database's external hostname:
-// edit_prefix (<label>.<db_base>), regenerate (<6randc>.<db_base>), or custom (<fqdn>).
+// edit_prefix (<label>.<db_base>), regenerate (<random>.<db_base>), or custom (<fqdn>).
 func (s *Server) updateDatabaseDomain(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	sv, ok := s.requireServiceAccess(w, r, r.PathValue("id"), "admin")
@@ -278,13 +300,13 @@ func (s *Server) updateDatabaseDomain(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if targetHost == "" {
-			writeErr(w, http.StatusConflict, "could not allocate unique 6-char database hostname")
+			writeErr(w, http.StatusConflict, "could not allocate unique database hostname")
 			return
 		}
 	case "custom":
 		host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(req.Hostname)), ".")
 		if host == "" || !validHostnameRe.MatchString(host) || net.ParseIP(host) != nil {
-			writeErr(w, http.StatusBadRequest, "enter a valid custom DNS hostname (e.g. pg.customer.com)")
+			writeErr(w, http.StatusBadRequest, "enter a valid custom DNS hostname (e.g. pg.example.com)")
 			return
 		}
 		targetHost = host

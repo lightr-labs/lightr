@@ -306,7 +306,7 @@ export function WorkloadPreview({
             <div>
               <CardTitle className="text-sm font-semibold">No wildcard preview domain configured</CardTitle>
               <CardDescription className="text-xs">
-                Production custom domains are never used as preview URLs. Configure a wildcard preview domain (e.g. *.preview.example.com) so every build automatically rotates a private 6-character preview URL.
+                Production custom domains are never used as preview URLs. Configure a wildcard preview domain (e.g. *.preview.example.com) so every build gets a private preview URL automatically.
               </CardDescription>
             </div>
             <Button size="sm" asChild>
@@ -321,7 +321,7 @@ export function WorkloadPreview({
           <div>
             <CardTitle className="text-sm font-semibold">Authenticated previews</CardTitle>
             <CardDescription className="text-xs">
-              Private 6-character preview URLs (&lt;6char&gt;.preview) auto-rotate on every build, block search indexing (noindex + robots.txt), and require an active org session.
+              Private preview URLs rotate on every build, block search indexing, and require an active session.
             </CardDescription>
           </div>
           <Button

@@ -490,6 +490,13 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) {
 	var dom *core.Domain
 	if sv.Kind == "app" {
 		dom, _ = s.ensureAutoPreviewDomain(r.Context(), &sv)
+	} else if sv.Kind == "database" {
+		if dbDom, err := s.ensureAutoDBDomain(r.Context(), &sv); err == nil && dbDom != nil {
+			dom = dbDom
+			if s.d.Caddy != nil {
+				_ = s.d.Caddy.Sync(r.Context())
+			}
+		}
 	}
 	if dom == nil && req.MagicDomain {
 		dom, _ = s.attachMagicDomain(r.Context(), &sv)

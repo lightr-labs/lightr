@@ -132,7 +132,7 @@ export function DatabaseDomainPanel({
         <div>
           <CardTitle className="text-sm font-semibold">Default database wildcard domain</CardTitle>
           <CardDescription className="mt-0.5 text-xs">
-            Assigns permanent 6-character hostnames (&lt;6randc&gt;.db.example.com) when external access is enabled on databases. Completely separate from preview domains.
+            Automatically assigns a unique hostname under this domain to every database.
           </CardDescription>
         </div>
         <StateBadge
@@ -177,9 +177,9 @@ export function DatabaseDomainPanel({
             </div>
             {effectiveDomain && (
               <div className="flex items-center justify-between gap-2 rounded-md border border-border/70 bg-muted/35 px-3 py-2 text-[11px]">
-                <span className="text-muted-foreground">Database hostname format</span>
+                <span className="text-muted-foreground">Resulting wildcard</span>
                 <span className="font-mono font-medium text-foreground">
-                  &lt;6char&gt;.{effectiveDomain}
+                  *.{effectiveDomain}
                 </span>
               </div>
             )}

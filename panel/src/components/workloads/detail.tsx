@@ -633,7 +633,7 @@ function WorkloadDetailBody({
                 disabled={magic.isPending || !wildcardConfigured}
                 title={
                   wildcardConfigured
-                    ? "Assign a 6-char preview URL under your wildcard domain"
+                    ? "Assign a preview URL under your wildcard domain"
                     : "Configure a wildcard preview domain under Domains -> Preview first"
                 }
                 onClick={() => {
