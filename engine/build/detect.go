@@ -490,7 +490,10 @@ func Detect(repoDir, contextDir string, log LogFunc) (Detection, error) {
 
 func detectDir(repoDir, dir string) (Detection, bool) {
 	relRoot := relOrDot(repoDir, dir)
-	for _, name := range []string{"Dockerfile", "dockerfile", "Containerfile"} {
+	for _, name := range []string{
+		"Dockerfile", "dockerfile", "Containerfile",
+		"docker/Dockerfile", "docker/dockerfile", "docker/Containerfile",
+	} {
 		p := filepath.Join(dir, name)
 		if info, err := os.Lstat(p); err == nil && info.Mode().IsRegular() {
 			rel, _ := filepath.Rel(repoDir, p)

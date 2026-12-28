@@ -1359,4 +1359,17 @@ func TestBuilderInstallCmdAndAutoFallback(t *testing.T) {
 	if !strings.Contains(envStr, "DOCKER_BUILDKIT=1") {
 		t.Fatalf("MinimalHostEnv missing DOCKER_BUILDKIT=1: %s", envStr)
 	}
+
+	// Ensure docker/dockerfile is auto-detected with repo root as build context (e.g. uptime-kuma).
+	kumaDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(kumaDir, "package.json"), []byte(`{"name":"uptime-kuma"}`), 0o600)
+	_ = os.MkdirAll(filepath.Join(kumaDir, "docker"), 0o755)
+	_ = os.WriteFile(filepath.Join(kumaDir, "docker", "dockerfile"), []byte("FROM node:22 AS release\nFROM node:22 AS upload-artifact\n"), 0o600)
+	det, err := build.Detect(kumaDir, "", nil)
+	if err != nil {
+		t.Fatalf("detect error: %v", err)
+	}
+	if det.Engine != "dockerfile" || det.RootDir != "." || !strings.EqualFold(det.Dockerfile, "docker/dockerfile") {
+		t.Fatalf("expected dockerfile / root '.' / 'docker/dockerfile', got %+v", det)
+	}
 }
