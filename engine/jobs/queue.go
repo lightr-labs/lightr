@@ -368,6 +368,10 @@ func isPermanentJobError(err error) bool {
 		"docker unavailable",
 		"docker runtime unavailable",
 		"missing api_token",
+		"remote branch",
+		"not found in upstream origin",
+		"repository not found",
+		"authentication failed",
 	} {
 		if strings.Contains(low, needle) {
 			return true

@@ -121,7 +121,7 @@ export function WorkloadForm() {
     branch ||
     selectedRepo?.default_branch ||
     branches[0] ||
-    (activeProviderId ? "" : "main");
+    "";
 
   const resolvedRepoUrl = activeProviderId
     ? selectedRepo?.clone_url ?? ""
@@ -521,7 +521,7 @@ export function WorkloadForm() {
                 <Label htmlFor="wl-branch" className="text-xs">Branch</Label>
                 <Input
                   id="wl-branch"
-                  placeholder="main"
+                  placeholder="default branch"
                   value={effectiveBranch}
                   onChange={(e) => setBranch(e.target.value)}
                   className="h-8 font-mono text-xs"
