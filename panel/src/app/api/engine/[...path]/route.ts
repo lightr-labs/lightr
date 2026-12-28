@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 
 import { getServerEnv } from "@/lib/env";
 import { pooledRequest } from "@/lib/http";
+import { isSameOrigin } from "@/lib/origin";
 import { SESSION_COOKIE } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
@@ -42,35 +43,6 @@ function isSafePath(segments: string[]): boolean {
   return true;
 }
 
-function normalizeOrigin(raw: string): string {
-  try {
-    const u = new URL(raw);
-    return u.origin.toLowerCase();
-  } catch {
-    return raw.trim().toLowerCase().replace(/\/+$/, "");
-  }
-}
-
-function checkSameOrigin(request: NextRequest, panelUrl?: string): boolean {
-  if (
-    request.method === "GET" ||
-    request.method === "HEAD" ||
-    request.method === "OPTIONS"
-  ) {
-    return true;
-  }
-  const origin = request.headers.get("origin");
-  if (!origin) return true;
-  const normOrigin = normalizeOrigin(origin);
-  if (normOrigin === normalizeOrigin(request.nextUrl.origin)) {
-    return true;
-  }
-  if (panelUrl && normOrigin === normalizeOrigin(panelUrl)) {
-    return true;
-  }
-  return false;
-}
-
 async function forward(
   request: NextRequest,
   context: { params: Promise<{ path: string[] }> },
@@ -83,7 +55,7 @@ async function forward(
     );
   }
 
-  if (!checkSameOrigin(request, env.PANEL_URL)) {
+  if (!isSameOrigin(request, env.PANEL_URL)) {
     return NextResponse.json(
       { error: "Origin check failed." },
       { status: 403 },

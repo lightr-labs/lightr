@@ -2,6 +2,8 @@ import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 
 import { getServerEnv } from "@/lib/env";
+import { pooledRequest } from "@/lib/http";
+import { isHttpsRequest, isSameOrigin } from "@/lib/origin";
 import { SESSION_COOKIE } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
@@ -11,13 +13,6 @@ const oauthSchema = z.object({
   code: z.string().min(1),
   state: z.string().min(1),
 });
-
-function isHttpsRequest(request: NextRequest, panelUrl?: string): boolean {
-  if (panelUrl?.startsWith("https://")) return true;
-  const proto = request.headers.get("x-forwarded-proto");
-  if (proto) return proto.split(",")[0]?.trim() === "https";
-  return request.nextUrl.protocol === "https:";
-}
 
 function attachSessionCookie(
   res: NextResponse,
@@ -43,40 +38,33 @@ function clearSessionCookie(res: NextResponse, secure: boolean): void {
   });
 }
 
-function checkSameOrigin(request: NextRequest, panelUrl?: string): boolean {
-  const origin = request.headers.get("origin");
-  if (!origin) return true;
-  const expected = panelUrl
-    ? panelUrl.replace(/\/+$/, "")
-    : request.nextUrl.origin;
-  return origin.replace(/\/+$/, "") === expected;
-}
-
 export async function POST(
   request: NextRequest,
   context: { params: Promise<{ action: string }> },
 ): Promise<NextResponse> {
   const { env, issues } = getServerEnv();
-  if (issues.length > 0 || !env.API_URL) {
+  if (issues.length > 0 || (!env.internalSocket && !env.API_URL)) {
     return NextResponse.json(
-      { error: "Engine API_URL is not configured on the server." },
+      { error: "Engine transport is not available." },
       { status: 503 },
     );
   }
-  if (!checkSameOrigin(request, env.PANEL_URL)) {
+  if (!isSameOrigin(request, env.PANEL_URL)) {
     return NextResponse.json({ error: "Origin check failed." }, { status: 403 });
   }
 
   const { action } = await context.params;
   const secure = isHttpsRequest(request, env.PANEL_URL);
+  const apiBase = env.API_URL || "http://127.0.0.1:9090";
 
   if (action === "logout") {
     const existing = request.cookies.get(SESSION_COOKIE)?.value?.trim();
     if (existing) {
-      await fetch(`${env.API_URL}/v1/auth/logout`, {
+      await pooledRequest(`${apiBase}/v1/auth/logout`, {
         method: "POST",
         headers: { Authorization: `Bearer ${existing}` },
-        cache: "no-store",
+        socketPath: env.internalSocket,
+        timeoutMs: 5000,
       }).catch(() => undefined);
     }
     const res = new NextResponse(null, { status: 204 });
@@ -115,22 +103,27 @@ export async function POST(
   }
 
   try {
-    const upstream = await fetch(`${env.API_URL}${upstreamPath}`, {
+    const payloadBuf = Buffer.from(JSON.stringify(upstreamPayload), "utf8");
+    const upstream = await pooledRequest(`${apiBase}${upstreamPath}`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         Accept: "application/json",
+        "Content-Length": String(payloadBuf.byteLength),
       },
-      body: JSON.stringify(upstreamPayload),
-      cache: "no-store",
+      body: payloadBuf,
+      socketPath: env.internalSocket,
+      timeoutMs: 15_000,
     });
 
-    const data = (await upstream.json().catch(() => null)) as Record<string, unknown> | null;
+    const data = await upstream
+      .json<Record<string, unknown>>()
+      .catch(() => null);
     const outHeaders = new Headers({ "Cache-Control": "no-store" });
     const retryAfter = upstream.headers.get("retry-after");
     if (retryAfter) outHeaders.set("Retry-After", retryAfter);
 
-    if (!upstream.ok) {
+    if (upstream.status < 200 || upstream.status >= 300) {
       return NextResponse.json(
         data ?? { error: `Authentication failed (HTTP ${upstream.status}).` },
         { status: upstream.status, headers: outHeaders },

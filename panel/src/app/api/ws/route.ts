@@ -1,6 +1,8 @@
 import { NextResponse, type NextRequest } from "next/server";
 
 import { getServerEnv } from "@/lib/env";
+import { pooledRequest } from "@/lib/http";
+import { getPublicOrigin } from "@/lib/origin";
 import { SESSION_COOKIE } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
@@ -9,9 +11,9 @@ type WsKind = "exec" | "console" | "node";
 
 export async function GET(request: NextRequest): Promise<NextResponse> {
   const { env, issues } = getServerEnv();
-  if (issues.length > 0 || !env.API_URL) {
+  if (issues.length > 0 || (!env.internalSocket && !env.API_URL)) {
     return NextResponse.json(
-      { error: "Engine API_URL is not configured." },
+      { error: "Engine transport is not available." },
       { status: 503 },
     );
   }
@@ -43,22 +45,28 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   }
 
   try {
-    const apiBase = env.API_URL.replace(/\/+$/, "");
-    const ticketRes = await fetch(`${apiBase}/v1/auth/ws-ticket`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${sessionToken}`,
-      },
-      body: JSON.stringify(
+    const apiBase = (env.API_URL || "http://127.0.0.1:9090").replace(/\/+$/, "");
+    const bodyBuf = Buffer.from(
+      JSON.stringify(
         kind === "node"
           ? { kind, node_id: nodeId }
           : { kind, service_id: serviceId },
       ),
-      cache: "no-store",
+      "utf8",
+    );
+    const ticketRes = await pooledRequest(`${apiBase}/v1/auth/ws-ticket`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${sessionToken}`,
+        "Content-Length": String(bodyBuf.byteLength),
+      },
+      body: bodyBuf,
+      socketPath: env.internalSocket,
+      timeoutMs: 10_000,
     });
 
-    if (!ticketRes.ok) {
+    if (ticketRes.status < 200 || ticketRes.status >= 300) {
       const text = await ticketRes.text().catch(() => "");
       let msg = `Engine returned HTTP ${ticketRes.status} requesting terminal ticket.`;
       try {
@@ -70,9 +78,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
       return NextResponse.json({ error: msg }, { status: ticketRes.status });
     }
 
-    const payload = (await ticketRes.json().catch(() => null)) as
-      | { ticket?: string }
-      | null;
+    const payload = await ticketRes.json<{ ticket?: string }>().catch(() => null);
     const ticket = payload?.ticket?.trim() ?? "";
     if (!ticket) {
       return NextResponse.json(
@@ -81,7 +87,11 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
       );
     }
 
-    const parsed = new URL(env.API_URL);
+    // In unified single-hostname appliance mode, connect WebSockets over the real public origin
+    // (wss://<hostname>/v1/...) instead of the internal loopback 127.0.0.1:9090 address.
+    const publicOrigin = getPublicOrigin(request, env.PANEL_URL);
+    const wsBase = env.internalSocket ? publicOrigin : apiBase;
+    const parsed = new URL(wsBase);
     parsed.protocol = parsed.protocol === "https:" ? "wss:" : "ws:";
     const base = parsed.pathname.replace(/\/+$/, "");
     parsed.pathname =
@@ -96,8 +106,8 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     );
   } catch {
     return NextResponse.json(
-      { error: "Invalid engine API_URL." },
-      { status: 500 },
+      { error: "Failed to negotiate terminal WebSocket URL." },
+      { status: 502 },
     );
   }
 }
