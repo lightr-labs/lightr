@@ -42,7 +42,7 @@ func DefaultQueueConfig() QueueConfig {
 	return QueueConfig{
 		Concurrency:   1,
 		TimeoutSec:    1800,
-		MaxRetries:    0,
+		MaxRetries:    2,
 		BackoffSec:    5,
 		RetentionDays: 30,
 		MaxHistory:    500,
@@ -410,8 +410,44 @@ func (q *Queue) execute(item *queueItem, reb Rebuilder) {
 		fn = rebuilt
 	}
 
-	aj.emit("stdout", fmt.Sprintf("[stage:start] starting %s job %s", item.job.Kind, item.job.ID[:min(len(item.job.ID), 8)]))
-	code, runErr := fn(jobCtx, aj.emit, item.job)
+	cfg := q.GetConfig()
+	maxAttempts := 1 + cfg.MaxRetries
+	if maxAttempts < 1 {
+		maxAttempts = 1
+	}
+	backoff := time.Duration(cfg.BackoffSec) * time.Second
+	if backoff <= 0 {
+		backoff = 5 * time.Second
+	}
+	aj.emit("stdout", fmt.Sprintf("[stage:start] starting %s job %s (max_attempts=%d)", item.job.Kind, item.job.ID[:min(len(item.job.ID), 8)], maxAttempts))
+	var code int64
+	var runErr error
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		code, runErr = fn(jobCtx, aj.emit, item.job)
+		if jobCtx.Err() != nil || (runErr == nil && code == 0) {
+			break
+		}
+		if attempt >= maxAttempts {
+			break
+		}
+		wait := backoff * time.Duration(attempt)
+		if wait > 60*time.Second {
+			wait = 60 * time.Second
+		}
+		msg := fmt.Sprintf("exit code %d", code)
+		if runErr != nil {
+			msg = runErr.Error()
+		}
+		aj.emit("stderr", fmt.Sprintf("[stage:retry] attempt %d/%d failed (%s); retrying in %s", attempt, maxAttempts, msg, wait))
+		select {
+		case <-jobCtx.Done():
+			break
+		case <-time.After(wait):
+		}
+		if jobCtx.Err() != nil {
+			break
+		}
+	}
 	status := core.JobSucceeded
 	switch {
 	case errors.Is(jobCtx.Err(), context.DeadlineExceeded):

@@ -6,6 +6,7 @@ import {
   RefreshIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
@@ -319,6 +320,7 @@ export function DnsInlineCheck({
   onResult,
   className,
 }: DnsInlineCheckProps) {
+  const qc = useQueryClient();
   const verifyDomain = useVerifyDomain();
   const dnsCheck = useDNSCheck();
   const verifyRef = useRef(verifyDomain.mutateAsync);
@@ -374,6 +376,13 @@ export function DnsInlineCheck({
       setState({ host: probeInput, result: res, error: null, checking: false });
       onResultRef.current?.(res);
     } catch (err) {
+      const status = (err as { status?: number })?.status;
+      if (domainId && status === 404) {
+        // Preview domain may have rotated after a build; refresh list so the new active domain shows.
+        void qc.invalidateQueries({ queryKey: ["domains"] });
+        setState({ host: probeInput, result: null, error: null, checking: false });
+        return;
+      }
       setState((prev) => ({
         host: probeInput,
         result: prev.host === probeInput ? prev.result : null,
@@ -381,7 +390,7 @@ export function DnsInlineCheck({
         checking: false,
       }));
     }
-  }, [domainId, dnsProviderId, orgId, probeInput, valid]);
+  }, [domainId, dnsProviderId, orgId, probeInput, qc, valid]);
 
   const initialAutoRef = useRef<string>("");
 

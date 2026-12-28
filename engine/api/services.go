@@ -1353,7 +1353,11 @@ func (s *Server) makeDeployFunc(sv *core.Service, opt deployOpt) jobs.JobFunc {
 			}
 		}
 		if s.d.Caddy != nil {
-			_ = s.d.Caddy.Sync(jCtx)
+			if cErr := s.d.Caddy.SyncWithRetry(jCtx, 3); cErr != nil {
+				emit("stderr", "[stage:caddy] sync failed: "+cErr.Error())
+			} else {
+				emit("stdout", "[stage:caddy] routes and TLS configuration synced")
+			}
 		}
 		if sv.Kind == "database" && s.d.Router != nil {
 			_ = s.d.Router.Reconcile(jCtx)

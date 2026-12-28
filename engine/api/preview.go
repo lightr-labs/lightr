@@ -464,11 +464,15 @@ func (s *Server) servicePreviewProxy(w http.ResponseWriter, r *http.Request) {
 				req.Header.Del(k)
 			}
 		}
+		req.Header.Set("Accept-Encoding", "identity")
 		req.Header.Set("X-Forwarded-Proto", "http")
 		req.Header.Set("X-Forwarded-Prefix", panelPrefix)
 	}
 	rp.ModifyResponse = func(resp *http.Response) error {
 		resp.Header.Del("X-Frame-Options")
+		resp.Header.Del("Cross-Origin-Embedder-Policy")
+		resp.Header.Del("Cross-Origin-Opener-Policy")
+		resp.Header.Del("Cross-Origin-Resource-Policy")
 		for _, hdr := range []string{"Content-Security-Policy", "Content-Security-Policy-Report-Only"} {
 			if val := resp.Header.Get(hdr); val != "" {
 				cleaned := StripFrameBlockingCSP(val)

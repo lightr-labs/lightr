@@ -1,3 +1,4 @@
+import { gunzipSync, inflateSync } from "node:zlib";
 import { NextResponse, type NextRequest } from "next/server";
 
 import { getServerEnv } from "@/lib/env";
@@ -115,7 +116,7 @@ function rewriteLocationHeader(loc: string, panelPrefix: string): string {
   return loc;
 }
 
-async function readStreamText(stream: ReadableStream<Uint8Array>): Promise<string> {
+async function readStreamBuffer(stream: ReadableStream<Uint8Array>): Promise<Buffer> {
   const reader = stream.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
@@ -131,13 +132,24 @@ async function readStreamText(stream: ReadableStream<Uint8Array>): Promise<strin
   } finally {
     reader.releaseLock();
   }
-  const merged = new Uint8Array(total);
+  const merged = Buffer.allocUnsafe(total);
   let offset = 0;
   for (const chunk of chunks) {
     merged.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return new TextDecoder("utf-8", { fatal: false }).decode(merged);
+  return merged;
+}
+
+function decodeBodyIfEncoded(buf: Buffer, encoding: string): Buffer {
+  const enc = encoding.toLowerCase();
+  try {
+    if (enc.includes("gzip")) return gunzipSync(buf);
+    if (enc.includes("deflate")) return inflateSync(buf);
+  } catch {
+    // Fall back to original buffer if upstream mislabeled encoding.
+  }
+  return buf;
 }
 
 async function handle(
@@ -207,12 +219,16 @@ async function handle(
 
     const outHeaders = new Headers();
     const cspHeaders: string[] = [];
+    const upstreamEncoding = upstream.headers.get("content-encoding") || "";
     upstream.headers.forEach((value, key) => {
       const low = key.toLowerCase();
       if (
         HOP_BY_HOP_HEADERS.has(low) ||
         low === "set-cookie" ||
-        low === "x-frame-options"
+        low === "x-frame-options" ||
+        low === "cross-origin-embedder-policy" ||
+        low === "cross-origin-opener-policy" ||
+        low === "cross-origin-resource-policy"
       ) {
         return;
       }
@@ -243,17 +259,24 @@ async function handle(
 
     const contentType = (outHeaders.get("content-type") || "").toLowerCase();
     if (contentType.includes("text/html")) {
-      const rawHtml = await readStreamText(upstream.body);
-      const rewritten = rewriteHtmlRootPaths(rawHtml, panelPrefix);
+      const rawBuf = decodeBodyIfEncoded(await readStreamBuffer(upstream.body), upstreamEncoding);
+      const rewritten = rewriteHtmlRootPaths(rawBuf.toString("utf8"), panelPrefix);
       return new NextResponse(rewritten, {
         status: upstream.status,
         headers: outHeaders,
       });
     }
     if (contentType.includes("text/css")) {
-      const rawCss = await readStreamText(upstream.body);
-      const rewritten = rewriteCssRootPaths(rawCss, panelPrefix);
+      const rawBuf = decodeBodyIfEncoded(await readStreamBuffer(upstream.body), upstreamEncoding);
+      const rewritten = rewriteCssRootPaths(rawBuf.toString("utf8"), panelPrefix);
       return new NextResponse(rewritten, {
+        status: upstream.status,
+        headers: outHeaders,
+      });
+    }
+    if (upstreamEncoding.includes("gzip") || upstreamEncoding.includes("deflate")) {
+      const rawBuf = decodeBodyIfEncoded(await readStreamBuffer(upstream.body), upstreamEncoding);
+      return new NextResponse(new Uint8Array(rawBuf), {
         status: upstream.status,
         headers: outHeaders,
       });
