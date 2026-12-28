@@ -366,6 +366,12 @@ export function DomainsView({ initialTab = "domains" }: { initialTab?: "domains"
               <div className="flex flex-col gap-1.5">
                 <Label className="text-xs">Hostname</Label>
                 <Input
+                  type="text"
+                  inputMode="url"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  autoComplete="off"
+                  spellCheck={false}
                   placeholder="app.example.com"
                   value={newHost}
                   onChange={(e) => setNewHost(e.target.value)}
@@ -423,6 +429,12 @@ export function DomainsView({ initialTab = "domains" }: { initialTab?: "domains"
           </DialogHeader>
           <div className="flex flex-col gap-3">
             <Input
+              type="text"
+              inputMode="url"
+              autoCapitalize="none"
+              autoCorrect="off"
+              autoComplete="off"
+              spellCheck={false}
               placeholder="app.example.com or *.preview.example.com"
               value={probeHost}
               onChange={(e) => setProbeHost(e.target.value)}

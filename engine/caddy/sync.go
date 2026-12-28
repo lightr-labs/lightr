@@ -254,33 +254,83 @@ func (c *Client) Compile(ctx context.Context) (map[string]any, error) {
 		}
 	}
 
+	var extraWildcardDNS []WildcardDNSPolicy
+	enableOnDemand := false
+	if allSettings, err := c.db.ListSettings(ctx); err == nil {
+		dbBases := make(map[string]string)
+		dbProvs := make(map[string]string)
+		for _, st := range allSettings {
+			val := strings.TrimSpace(st.Value)
+			if val == "" {
+				continue
+			}
+			switch {
+			case st.Key == "db_wildcard_domain":
+				dbBases[""] = val
+			case strings.HasPrefix(st.Key, "db_wildcard_domain:"):
+				dbBases[strings.TrimPrefix(st.Key, "db_wildcard_domain:")] = val
+			case st.Key == "db_dns_provider_id":
+				dbProvs[""] = val
+			case strings.HasPrefix(st.Key, "db_dns_provider_id:"):
+				dbProvs[strings.TrimPrefix(st.Key, "db_dns_provider_id:")] = val
+			}
+		}
+		for scope, base := range dbBases {
+			provID := dbProvs[scope]
+			if provID == "" {
+				enableOnDemand = true
+				continue
+			}
+			prov, err := c.db.GetProvider(ctx, provID)
+			if err != nil || prov.Kind != "dns" || prov.Driver != "cloudflare" {
+				enableOnDemand = true
+				continue
+			}
+			raw := prov.ConfigPlain
+			if prov.Encrypted && c.cipher != nil {
+				raw, _ = c.cipher.Decrypt(prov.ConfigEnc, crypto.AAD("providers", "config_enc", prov.ID))
+			}
+			var dc struct {
+				APIToken string `json:"api_token"`
+			}
+			_ = json.Unmarshal([]byte(raw), &dc)
+			if dc.APIToken != "" {
+				extraWildcardDNS = append(extraWildcardDNS, WildcardDNSPolicy{Base: base, APIToken: dc.APIToken})
+			} else {
+				enableOnDemand = true
+			}
+		}
+	}
+
 	panelAddr := ""
 	if c.cfg.Mode != "worker" && strings.TrimSpace(c.cfg.PanelAddr) != "" {
 		panelAddr = strings.TrimSpace(c.cfg.PanelAddr)
 	}
 	return Compile(Options{
-		AdminListen:        strings.TrimPrefix(strings.TrimPrefix(c.adminURL, "http://"), "https://"),
-		APIHostname:        c.cfg.Hostname,
-		APIAddr:            c.cfg.APIAddr,
-		PanelAddr:          panelAddr,
-		ACMEEmail:          c.cfg.ACMEEmail,
-		AccessLog:        c.accessLog,
-		HasRateLimit:     c.HasRateLimit(ctx),
-		HasCloudflareDNS: c.HasCloudflareDNS(ctx),
-		TrustedProxies:   extraProxies,
-		PreviewAskURL:    LoopbackAskURL(c.cfg.APIAddr, "/internal/caddy/ask"),
-		PreviewAuthURL:   "http://" + c.cfg.APIAddr + "/v1/preview/auth",
-		PreviewWildcard:    previewBase,
-		PreviewDNSToken:    previewDNSTok,
-		ExtraOnDemandHosts: extraOnDemand,
-		Domains:            httpDomains,
-		Upstreams:        upstreams,
-		Multi:            multi,
-		Proxies:          proxies,
-		CustomCerts:      customCerts,
-		DNSTokens:        dnsTokens,
-		Rules:            byDom,
-		Cipher:           c.cipher,
+		AdminListen:              strings.TrimPrefix(strings.TrimPrefix(c.adminURL, "http://"), "https://"),
+		APIHostname:              c.cfg.Hostname,
+		APIAddr:                  c.cfg.APIAddr,
+		PanelAddr:                panelAddr,
+		ACMEEmail:                c.cfg.ACMEEmail,
+		AccessLog:                c.accessLog,
+		HasRateLimit:             c.HasRateLimit(ctx),
+		HasCloudflareDNS:         c.HasCloudflareDNS(ctx),
+		TrustedProxies:           extraProxies,
+		PreviewAskURL:            LoopbackAskURL(c.cfg.APIAddr, "/internal/caddy/ask"),
+		PreviewAuthURL:           LoopbackAskURL(c.cfg.APIAddr, "/internal/caddy/preview-auth"),
+		PreviewWildcard:          previewBase,
+		PreviewDNSToken:          previewDNSTok,
+		ExtraWildcardDNSPolicies: extraWildcardDNS,
+		EnableOnDemandTLS:        enableOnDemand,
+		ExtraOnDemandHosts:       extraOnDemand,
+		Domains:                  httpDomains,
+		Upstreams:                upstreams,
+		Multi:                    multi,
+		Proxies:                  proxies,
+		CustomCerts:              customCerts,
+		DNSTokens:                dnsTokens,
+		Rules:                    byDom,
+		Cipher:                   c.cipher,
 	})
 }
 

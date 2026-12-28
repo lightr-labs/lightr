@@ -115,7 +115,12 @@ export function DatabaseDomainPanel({
         setLiveResult(updated.check);
       }
       setSaveSeq((s) => s + 1);
-      toast.success("Default database domain saved.");
+      const caddyErr = (updated as { caddy_error?: string }).caddy_error;
+      if (caddyErr) {
+        toast.error(`Saved, but Caddy reload failed: ${caddyErr}`);
+      } else {
+        toast.success("Default database domain saved.");
+      }
     } catch (err) {
       toast.error(errorMessage(err));
     }
@@ -127,7 +132,7 @@ export function DatabaseDomainPanel({
         <div>
           <CardTitle className="text-sm font-semibold">Default database wildcard domain</CardTitle>
           <CardDescription className="mt-0.5 text-xs">
-            Assigns permanent 6-character hostnames (&lt;6randc&gt;.db.example.com) when external access is enabled on databases. Completely separate from preview domains.
+            Automatically assigns a unique hostname under this domain to every database.
           </CardDescription>
         </div>
         <StateBadge
@@ -146,9 +151,20 @@ export function DatabaseDomainPanel({
               </span>
               <Input
                 id="db-wildcard-domain"
+                type="text"
+                inputMode="url"
+                autoCapitalize="none"
+                autoCorrect="off"
+                autoComplete="off"
+                spellCheck={false}
                 placeholder="db.example.com"
                 value={domainDraft !== null ? domainDraft : savedDomain}
-                onChange={(e) => setDomainDraft(normalizeHostname(e.target.value, true))}
+                onChange={(e) => setDomainDraft(e.target.value)}
+                onBlur={() => {
+                  if (domainDraft !== null) {
+                    setDomainDraft(normalizeHostname(domainDraft, true));
+                  }
+                }}
                 onPaste={(e) => {
                   const pasted = e.clipboardData.getData("text");
                   if (pasted) {
@@ -156,14 +172,14 @@ export function DatabaseDomainPanel({
                     setDomainDraft(normalizeHostname(pasted, true));
                   }
                 }}
-                className="h-full border-0 bg-transparent font-mono text-xs shadow-none focus-visible:ring-0"
+                className="h-full rounded-none border-0 bg-transparent font-mono text-xs shadow-none focus-visible:ring-0"
               />
             </div>
             {effectiveDomain && (
               <div className="flex items-center justify-between gap-2 rounded-md border border-border/70 bg-muted/35 px-3 py-2 text-[11px]">
-                <span className="text-muted-foreground">Database hostname format</span>
+                <span className="text-muted-foreground">Resulting wildcard</span>
                 <span className="font-mono font-medium text-foreground">
-                  &lt;6char&gt;.{effectiveDomain}
+                  *.{effectiveDomain}
                 </span>
               </div>
             )}
@@ -221,9 +237,11 @@ export function DatabaseDomainPanel({
 
         {validDomain ? (
           <DnsInlineCheck
-            key={`${effectiveDomain}:${tlsMode}:${saveSeq}`}
+            key={`${effectiveDomain}:${tlsMode}:${effectiveProvider}:${saveSeq}`}
             hostname={effectiveDomain}
             wildcard
+            dnsProviderId={isManualDns ? "" : effectiveProvider}
+            orgId={activeOrg?.id}
             initialResult={activeCheck}
             initialDnsStatus={verifiedState ? "verified" : "pending"}
             initialSslStatus={tlsReady ? "active" : activeCheck?.ssl_status}

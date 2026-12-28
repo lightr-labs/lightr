@@ -115,7 +115,12 @@ export function PreviewPanel({
         setLiveResult(updated.check);
       }
       setSaveSeq((s) => s + 1);
-      toast.success("Preview domain saved.");
+      const caddyErr = (updated as { caddy_error?: string }).caddy_error;
+      if (caddyErr) {
+        toast.error(`Saved, but Caddy reload failed: ${caddyErr}`);
+      } else {
+        toast.success("Preview domain saved.");
+      }
     } catch (err) {
       toast.error(errorMessage(err));
     }
@@ -146,9 +151,20 @@ export function PreviewPanel({
               </span>
               <Input
                 id="wildcard-domain"
+                type="text"
+                inputMode="url"
+                autoCapitalize="none"
+                autoCorrect="off"
+                autoComplete="off"
+                spellCheck={false}
                 placeholder="preview.example.com"
                 value={domainDraft !== null ? domainDraft : savedDomain}
-                onChange={(e) => setDomainDraft(normalizeHostname(e.target.value, true))}
+                onChange={(e) => setDomainDraft(e.target.value)}
+                onBlur={() => {
+                  if (domainDraft !== null) {
+                    setDomainDraft(normalizeHostname(domainDraft, true));
+                  }
+                }}
                 onPaste={(e) => {
                   const pasted = e.clipboardData.getData("text");
                   if (pasted) {
@@ -156,7 +172,7 @@ export function PreviewPanel({
                     setDomainDraft(normalizeHostname(pasted, true));
                   }
                 }}
-                className="h-full border-0 bg-transparent font-mono text-xs shadow-none focus-visible:ring-0"
+                className="h-full rounded-none border-0 bg-transparent font-mono text-xs shadow-none focus-visible:ring-0"
               />
             </div>
             {effectiveDomain && (
@@ -221,9 +237,11 @@ export function PreviewPanel({
 
         {validDomain ? (
           <DnsInlineCheck
-            key={`${effectiveDomain}:${tlsMode}:${saveSeq}`}
+            key={`${effectiveDomain}:${tlsMode}:${effectiveProvider}:${saveSeq}`}
             hostname={effectiveDomain}
             wildcard
+            dnsProviderId={isManualDns ? "" : effectiveProvider}
+            orgId={activeOrg?.id}
             initialResult={activeCheck}
             initialDnsStatus={verifiedState ? "verified" : "pending"}
             initialSslStatus={tlsReady ? "active" : activeCheck?.ssl_status}

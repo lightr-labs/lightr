@@ -6,6 +6,7 @@ import {
   RefreshIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
@@ -166,7 +167,8 @@ export function buildFallbackChecks(
     tlsDetail = parts.length > 0 ? `Active (${parts.join(", ")}).` : "Certificate active.";
   } else if (res.ssl_status === "error") {
     tlsStatus = "fail";
-    tlsDetail = "Certificate error or expired.";
+    const errText = (res as DNSResult & { tls_error?: string }).tls_error;
+    tlsDetail = errText || "Certificate error or expired.";
   } else if (isDnsVerified(res.status)) {
     tlsDetail = "Awaiting certificate issuance.";
   } else if (caaBlocked) {
@@ -221,9 +223,12 @@ export function DnsRecordsTable({
     );
   }
 
+  const hasAddr = records.some((r) => r.type === "A" || r.type === "AAAA");
+  const hasCname = records.some((r) => r.type === "CNAME");
+
   return (
     <div className={cn("overflow-hidden rounded-md border bg-background", className)}>
-      <div className="grid grid-cols-[58px_minmax(0,1fr)_minmax(0,1.2fr)_32px] items-center gap-2 border-b bg-muted/40 px-2.5 py-1.5 text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground">
+      <div className="grid grid-cols-[64px_minmax(0,1fr)_minmax(0,1.2fr)_32px] items-center gap-2 border-b bg-muted/40 px-2.5 py-1.5 text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground">
         <span>Type</span>
         <span>Host</span>
         <span>Target</span>
@@ -236,9 +241,9 @@ export function DnsRecordsTable({
           return (
             <div
               key={rowKey}
-              className="grid grid-cols-[58px_minmax(0,1fr)_minmax(0,1.2fr)_32px] items-center gap-2 px-2.5 py-1.5 text-[11.5px]"
+              className="grid grid-cols-[64px_minmax(0,1fr)_minmax(0,1.2fr)_32px] items-center gap-2 px-2.5 py-1.5 text-[11.5px]"
             >
-              <span className="inline-flex w-fit rounded border bg-muted/50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-foreground">
+              <span className="inline-flex w-fit items-center gap-1 rounded border bg-muted/50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-foreground">
                 {rec.type}
               </span>
               <span className="min-w-0 truncate font-mono text-foreground" title={rec.name}>
@@ -264,6 +269,12 @@ export function DnsRecordsTable({
           );
         })}
       </div>
+      {hasAddr && hasCname && (
+        <div className="border-t bg-muted/25 px-2.5 py-1.5 text-[10.5px] text-muted-foreground">
+          Add <span className="font-mono text-foreground">A / AAAA</span> <strong>or</strong>{" "}
+          <span className="font-mono text-foreground">CNAME</span> — never both on the same host.
+        </div>
+      )}
     </div>
   );
 }
@@ -272,6 +283,8 @@ export interface DnsInlineCheckProps {
   hostname: string;
   domainId?: string;
   wildcard?: boolean;
+  dnsProviderId?: string;
+  orgId?: string;
   initialResult?: DNSResult | null;
   initialDnsStatus?: string;
   initialSslStatus?: string;
@@ -291,6 +304,8 @@ export function DnsInlineCheck({
   hostname,
   domainId,
   wildcard = false,
+  dnsProviderId,
+  orgId,
   initialResult = null,
   initialDnsStatus,
   initialSslStatus,
@@ -305,6 +320,7 @@ export function DnsInlineCheck({
   onResult,
   className,
 }: DnsInlineCheckProps) {
+  const qc = useQueryClient();
   const verifyDomain = useVerifyDomain();
   const dnsCheck = useDNSCheck();
   const verifyRef = useRef(verifyDomain.mutateAsync);
@@ -352,10 +368,23 @@ export function DnsInlineCheck({
     try {
       const res = domainId
         ? await verifyRef.current(domainId)
-        : await checkRef.current(probeInput);
+        : await checkRef.current({
+            hostname: probeInput,
+            dns_provider_id: dnsProviderId,
+            org_id: orgId,
+          });
       setState({ host: probeInput, result: res, error: null, checking: false });
       onResultRef.current?.(res);
     } catch (err) {
+      const status = (err as { status?: number })?.status;
+      if (domainId && status === 404) {
+        // Preview domain may have rotated after a build; refresh all domain caches immediately.
+        void qc.invalidateQueries({ queryKey: ["domains"] });
+        void qc.invalidateQueries({ queryKey: ["domains-meta"] });
+        void qc.invalidateQueries({ queryKey: ["service"] });
+        setState({ host: probeInput, result: null, error: null, checking: false });
+        return;
+      }
       setState((prev) => ({
         host: probeInput,
         result: prev.host === probeInput ? prev.result : null,
@@ -363,7 +392,7 @@ export function DnsInlineCheck({
         checking: false,
       }));
     }
-  }, [domainId, probeInput, valid]);
+  }, [domainId, dnsProviderId, orgId, probeInput, qc, valid]);
 
   const initialAutoRef = useRef<string>("");
 

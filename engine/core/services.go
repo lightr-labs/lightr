@@ -126,8 +126,9 @@ type DBSpec struct {
 	PasswordEnc    string      `json:"password_enc,omitempty"`
 	PasswordPlain  string      `json:"password_plain,omitempty"`
 	Encrypted      bool        `json:"encrypted"`
-	ExposeExternal bool        `json:"expose_external,omitempty"`
-	ExternalPort   int         `json:"external_port,omitempty"`
+	ExposeExternal   bool        `json:"expose_external,omitempty"`
+	ExternalDisabled bool        `json:"external_disabled,omitempty"`
+	ExternalPort     int         `json:"external_port,omitempty"`
 	TLSEnabled     bool        `json:"tls_enabled,omitempty"`
 	ShmSizeMB      int         `json:"shm_size_mb,omitempty"`
 	VolumePath     string      `json:"volume_path,omitempty"`

@@ -52,6 +52,12 @@ func (c *Config) ApplyDefaults() {
 	c.Hostname = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(c.Hostname)), ".")
 	c.ACMEEmail = strings.TrimSpace(c.ACMEEmail)
 	c.UIOrigin = strings.TrimRight(strings.TrimSpace(c.UIOrigin), "/")
+	if c.Hostname != "" && c.Hostname != "localhost" && c.Hostname != "127.0.0.1" {
+		lowUI := strings.ToLower(c.UIOrigin)
+		if lowUI == "" || strings.Contains(lowUI, "://127.0.0.1") || strings.Contains(lowUI, "://localhost") {
+			c.UIOrigin = "https://" + c.Hostname
+		}
+	}
 	c.CaddyAdminURL = strings.TrimRight(strings.TrimSpace(c.CaddyAdminURL), "/")
 	if strings.TrimSpace(c.DataDir) == "" {
 		c.DataDir = DefaultDataDir

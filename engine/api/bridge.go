@@ -13,14 +13,52 @@ import (
 
 const bridgeHeader = "X-Lightr-Bridge-Secret"
 
-func (s *Server) uiOrigin(ctx context.Context) string {
-	if st, err := s.d.DB.GetSetting(ctx, "ui_origin"); err == nil && strings.TrimSpace(st.Value) != "" {
-		return strings.TrimRight(strings.TrimSpace(st.Value), "/")
-	}
+func isLoopbackOrigin(raw string) bool {
+	low := strings.ToLower(strings.TrimSpace(raw))
+	return strings.Contains(low, "://127.0.0.1") || strings.Contains(low, "://localhost") || strings.Contains(low, "://[::1]")
+}
+
+func isLoopbackHostname(raw string) bool {
+	low := strings.ToLower(strings.TrimSpace(raw))
+	return low == "" || low == "127.0.0.1" || low == "localhost" || low == "::1"
+}
+
+func (s *Server) panelHost(ctx context.Context) string {
 	if s.d.Config != nil {
-		return strings.TrimRight(strings.TrimSpace(s.d.Config.UIOrigin), "/")
+		if h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(s.d.Config.Hostname)), "."); !isLoopbackHostname(h) {
+			return h
+		}
+	}
+	if st, err := s.d.DB.GetSetting(ctx, "hostname"); err == nil {
+		if h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(st.Value)), "."); !isLoopbackHostname(h) {
+			return h
+		}
 	}
 	return ""
+}
+
+func (s *Server) uiOrigin(ctx context.Context) string {
+	var fallback string
+	if st, err := s.d.DB.GetSetting(ctx, "ui_origin"); err == nil && strings.TrimSpace(st.Value) != "" {
+		v := strings.TrimRight(strings.TrimSpace(st.Value), "/")
+		if !isLoopbackOrigin(v) {
+			return v
+		}
+		fallback = v
+	}
+	if s.d.Config != nil && strings.TrimSpace(s.d.Config.UIOrigin) != "" {
+		v := strings.TrimRight(strings.TrimSpace(s.d.Config.UIOrigin), "/")
+		if !isLoopbackOrigin(v) {
+			return v
+		}
+		if fallback == "" {
+			fallback = v
+		}
+	}
+	if host := s.panelHost(ctx); host != "" {
+		return "https://" + host
+	}
+	return fallback
 }
 
 func (s *Server) requireBridge(next http.HandlerFunc) http.HandlerFunc {

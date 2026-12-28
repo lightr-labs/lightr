@@ -1705,7 +1705,7 @@ func TestZeroIPCodesAndProtectedPreviews(t *testing.T) {
 		t.Fatalf("caddy.Compile preview: %v", err)
 	}
 	cb, _ := json.Marshal(comp)
-	if !strings.Contains(string(cb), "/internal/caddy/preview-auth") || !strings.Contains(string(cb), "/__lightr_preview_cb") || !strings.Contains(string(cb), "/v1/preview/ask") {
+	if !strings.Contains(string(cb), "/internal/caddy/preview-auth") || !strings.Contains(string(cb), "/__lightr_preview_cb") || !strings.Contains(string(cb), "/internal/caddy/ask") {
 		t.Fatalf("missing preview forward_auth / callback / ask in caddy config: %s", string(cb))
 	}
 

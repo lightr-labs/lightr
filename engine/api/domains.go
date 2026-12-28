@@ -216,6 +216,7 @@ func (s *Server) dnsCheck(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Hostname      string `json:"hostname"`
 		DNSProviderID string `json:"dns_provider_id"`
+		OrgID         string `json:"org_id"`
 	}
 	if err := readJSON(w, r, &req); err != nil || strings.TrimSpace(req.Hostname) == "" {
 		writeErr(w, http.StatusBadRequest, "hostname is required")
@@ -226,9 +227,10 @@ func (s *Server) dnsCheck(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(raw, "*.") {
 		provID := strings.TrimSpace(req.DNSProviderID)
 		if provID == "" {
-			base, _, savedProv := s.previewConfig(r.Context())
 			cleanRaw := strings.TrimSuffix(strings.TrimPrefix(raw, "*."), ".")
-			if base != "" && cleanRaw == strings.TrimSuffix(strings.TrimPrefix(strings.ToLower(base), "*."), ".") {
+			if base, _, savedProv := s.previewConfig(r.Context()); base != "" && cleanRaw == strings.TrimSuffix(strings.TrimPrefix(strings.ToLower(base), "*."), ".") {
+				provID = savedProv
+			} else if base, _, savedProv := s.dbDomainConfig(r.Context(), strings.TrimSpace(req.OrgID)); base != "" && cleanRaw == strings.TrimSuffix(strings.TrimPrefix(strings.ToLower(base), "*."), ".") {
 				provID = savedProv
 			}
 		}

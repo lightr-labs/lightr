@@ -51,7 +51,7 @@ jobs:
       - name: Configure Go toolchain
         uses: actions/setup-go@v5
         with:
-          go-version-file: engine/go.mod
+          go-version: "stable"
           cache-dependency-path: engine/go.sum
 
       - name: Run vet and race test suite
@@ -79,7 +79,7 @@ jobs:
       - name: Configure Go toolchain
         uses: actions/setup-go@v5
         with:
-          go-version-file: engine/go.mod
+          go-version: "stable"
           cache-dependency-path: engine/go.sum
 
       - name: Build and publish rc pre-release
@@ -182,15 +182,21 @@ jobs:
       - name: Configure Go toolchain
         uses: actions/setup-go@v5
         with:
-          go-version-file: engine/go.mod
+          go-version: "stable"
           cache-dependency-path: engine/go.sum
 
       - name: Configure Node.js toolchain
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "lts/*"
           cache: npm
           cache-dependency-path: panel/package-lock.json
+
+      - name: Upgrade npm to latest
+        run: |
+          npm install -g npm@latest --no-audit --no-fund
+          node -v
+          npm -v
 
       - name: Build unified appliance release (engine + standalone panel)
         env:
@@ -204,7 +210,7 @@ jobs:
           echo "==> Building Next.js standalone panel"
           (
             cd panel
-            npm ci
+            npm ci --legacy-peer-deps
             NEXT_TELEMETRY_DISABLED=1 npm run build
           )
           test -f panel/.next/standalone/server.js

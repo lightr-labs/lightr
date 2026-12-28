@@ -51,7 +51,7 @@ jobs:
       - name: Configure Go toolchain
         uses: actions/setup-go@v5
         with:
-          go-version-file: engine/go.mod
+          go-version: "stable"
           cache-dependency-path: engine/go.sum
 
       - name: Run vet, race tests, and unversioned static build checks

@@ -63,7 +63,7 @@ var dbEngines = map[string]DBEngine{
 		SupportedVersions: []string{"9.7", "8.4"},
 		DefaultPort: 3306, NativePort: 3306,
 		DefaultUser: "root", URIScheme: "mysql",
-		VolumePath: "/var/lib/mysql", Healthcheck: []string{"CMD", "mysqladmin", "ping", "-h", "localhost"},
+		VolumePath: "/var/lib/mysql", Healthcheck: []string{"CMD-SHELL", "mysqladmin ping -h 127.0.0.1 --silent"},
 		TLSEnv: true, CLIBin: "mysql", DumpBin: "mysqldump",
 	},
 	"mariadb": {
@@ -100,7 +100,7 @@ var dbEngines = map[string]DBEngine{
 		SupportedVersions: []string{"26", "25"},
 		DefaultPort: 8123, NativePort: 9000, HTTPPort: 8123,
 		DefaultUser: "default", DefaultDB: "default", URIScheme: "clickhouse",
-		VolumePath: "/var/lib/clickhouse", Healthcheck: []string{"CMD", "wget", "--spider", "-q", "http://127.0.0.1:8123/ping"},
+		VolumePath: "/var/lib/clickhouse", Healthcheck: []string{"CMD-SHELL", "wget --spider -q http://127.0.0.1:8123/ping || curl -fsS http://127.0.0.1:8123/ping >/dev/null"},
 		TLSEnv: true, CLIBin: "clickhouse-client", DumpBin: "clickhouse-client",
 	},
 }
@@ -674,7 +674,7 @@ func DBConsoleCmd(engine, user, dbName, password string) (cmd []string, env []st
 		}
 		if password != "" {
 			env = append(env, "MDB_PASS="+password)
-			cmd = []string{"sh", "-c", `exec mongosh -u "$1" --authenticationDatabase admin -p "$MDB_PASS" "$2"`, "_", user, dbName}
+			cmd = []string{"sh", "-c", `if [ -n "$2" ]; then exec mongosh -u "$1" --authenticationDatabase admin -p "$MDB_PASS" "$2"; else exec mongosh -u "$1" --authenticationDatabase admin -p "$MDB_PASS"; fi`, "_", user, dbName}
 		}
 		return cmd, env, nil
 	case "clickhouse":
@@ -780,7 +780,7 @@ func DBQueryCmd(engine, user, dbName, password, query string) (cmd []string, env
 	case "mongo":
 		if password != "" {
 			env = append(env, "MDB_PASS="+password)
-			cmd = []string{"sh", "-c", `exec mongosh --quiet -u "$1" --authenticationDatabase admin -p "$MDB_PASS" "$2" --eval "$3"`, "_", user, dbName, q}
+			cmd = []string{"sh", "-c", `if [ -n "$2" ]; then exec mongosh --quiet -u "$1" --authenticationDatabase admin -p "$MDB_PASS" "$2" --eval "$3"; else exec mongosh --quiet -u "$1" --authenticationDatabase admin -p "$MDB_PASS" --eval "$3"; fi`, "_", user, dbName, q}
 		} else {
 			cmd = []string{"mongosh", "--quiet"}
 			if user != "" {

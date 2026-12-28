@@ -17,9 +17,8 @@ export function useHostMetrics(opts?: { enabled?: boolean; poll?: boolean }) {
       if (error || !data) throw parseApiError(response.status, error, response.headers);
       return data;
     },
-    refetchInterval: opts?.poll ? 10_000 : false,
-    refetchIntervalInBackground: false,
-    staleTime: 15_000,
+    refetchInterval: false,
+    staleTime: 0,
   });
 }
 
@@ -34,9 +33,8 @@ export function useServiceStats(serviceId: string | null) {
       if (error || !data) throw parseApiError(response.status, error, response.headers);
       return data;
     },
-    refetchInterval: 5_000,
-    refetchIntervalInBackground: false,
-    staleTime: 4_000,
+    refetchInterval: false,
+    staleTime: 0,
   });
 }
 

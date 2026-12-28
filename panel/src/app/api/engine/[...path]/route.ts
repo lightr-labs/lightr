@@ -117,13 +117,21 @@ async function forward(
   }
 
   try {
+    const q = request.nextUrl.searchParams;
+    const isPersistentStream =
+      target.pathname.endsWith("/stream") ||
+      target.pathname.endsWith("/logs") ||
+      q.get("stream") === "1" ||
+      q.get("stream") === "true" ||
+      q.get("follow") === "true";
+
     const upstream = await pooledRequest(target.toString(), {
       method: request.method,
       headers,
       body: outgoingBody,
       signal: request.signal,
       stream: true,
-      timeoutMs: 300_000,
+      timeoutMs: isPersistentStream ? 0 : 300_000,
       socketPath: env.internalSocket,
     });
 

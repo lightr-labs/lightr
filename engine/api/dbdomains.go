@@ -126,6 +126,20 @@ func (s *Server) setDatabaseDomain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dnsProvID := strings.TrimSpace(req.DNSProviderID)
+	if dnsProvID != "" {
+		prov, ok := s.requireProviderAccess(w, r, dnsProvID, "admin")
+		if !ok {
+			return
+		}
+		if prov.Kind != "dns" || prov.Driver != "cloudflare" {
+			writeErr(w, http.StatusBadRequest, "wildcard DNS-01 requires a Cloudflare DNS provider")
+			return
+		}
+		if s.d.Caddy != nil && !s.d.Caddy.HasCloudflareDNS(ctx) {
+			writeErr(w, http.StatusBadRequest, "installed Caddy binary is missing dns.providers.cloudflare module; switch to Manual DNS or install xcaddy with Cloudflare plugin")
+			return
+		}
+	}
 	tlsMode := s.previewTLSMode(dnsProvID)
 	var v4, v6, serverHost string
 	if s.d.DNS != nil {
@@ -151,19 +165,30 @@ func (s *Server) setDatabaseDomain(w http.ResponseWriter, r *http.Request) {
 	_, _ = s.d.DB.SetSetting(ctx, dbDomainSettingKey(settingDBVer, orgID), verStr)
 	_, _ = s.d.DB.SetSetting(ctx, dbDomainSettingKey(settingDBDNS, orgID), dnsProvID)
 
+	assignedDatabases := s.reconcileAutoDBDomains(ctx, orgID)
+	var caddyErr string
 	if s.d.Caddy != nil {
-		_ = s.d.Caddy.Sync(ctx)
+		if err := s.d.Caddy.Sync(ctx); err != nil {
+			caddyErr = err.Error()
+		}
+	}
+	if s.d.Router != nil {
+		_ = s.d.Router.Reconcile(ctx)
 	}
 	resp := map[string]any{
-		"org_id":           orgID,
-		"wildcard_domain":  base,
-		"verified":         verified,
-		"dns_provider_id":  dnsProvID,
-		"tls_mode":         tlsMode,
-		"server_ipv4":      v4,
-		"server_ipv6":      v6,
-		"server_hostname":  serverHost,
-		"required_records": dns.BuildRequiredRecords(base, v4, v6, serverHost, true),
+		"org_id":             orgID,
+		"wildcard_domain":    base,
+		"verified":           verified,
+		"dns_provider_id":    dnsProvID,
+		"tls_mode":           tlsMode,
+		"server_ipv4":        v4,
+		"server_ipv6":        v6,
+		"server_hostname":    serverHost,
+		"required_records":   dns.BuildRequiredRecords(base, v4, v6, serverHost, true),
+		"assigned_databases": assignedDatabases,
+	}
+	if caddyErr != "" {
+		resp["caddy_error"] = caddyErr
 	}
 	if chk != nil {
 		resp["check"] = chk
@@ -194,8 +219,83 @@ func (s *Server) findPrimaryDBDomain(ctx context.Context, serviceID string) *cor
 	return nil
 }
 
+func (s *Server) mysqlExternalInUse(ctx context.Context, excludeID string) bool {
+	allSvcs, err := s.d.DB.ListServices(ctx, "", "database")
+	if err != nil {
+		return false
+	}
+	for _, other := range allSvcs {
+		if other.ID == excludeID {
+			continue
+		}
+		oe := strings.ToLower(strings.TrimSpace(other.Engine))
+		if oe != "mysql" && oe != "mariadb" {
+			continue
+		}
+		var oSpec core.DBSpec
+		if json.Unmarshal([]byte(other.SpecJSON), &oSpec) == nil && oSpec.ExposeExternal {
+			return true
+		}
+	}
+	return false
+}
+
+// autoEnableDBAccess automatically assigns a permanent hostname under the org's
+// Default Database Domain and enables external access unless the user explicitly disabled it.
+func (s *Server) autoEnableDBAccess(ctx context.Context, sv *core.Service) (*core.Domain, bool, error) {
+	if sv == nil || sv.Kind != "database" {
+		return nil, false, nil
+	}
+	var dsp core.DBSpec
+	_ = json.Unmarshal([]byte(sv.SpecJSON), &dsp)
+	if dsp.ExternalDisabled {
+		return s.findPrimaryDBDomain(ctx, sv.ID), false, nil
+	}
+	dom, err := s.ensureAutoDBDomain(ctx, sv)
+	if err != nil || dom == nil {
+		return dom, false, err
+	}
+	if dsp.ExposeExternal {
+		return dom, false, nil
+	}
+	eng := strings.ToLower(strings.TrimSpace(sv.Engine))
+	if (eng == "mysql" || eng == "mariadb") && s.mysqlExternalInUse(ctx, sv.ID) {
+		return dom, false, nil
+	}
+	dsp.ExposeExternal = true
+	dsp.ExternalPort = docker.DBExternalPort(sv.Engine)
+	dsp.TLSEnabled = eng != "mysql" && eng != "mariadb"
+	raw, err := json.Marshal(dsp)
+	if err != nil {
+		return dom, false, err
+	}
+	sv.SpecJSON = string(raw)
+	if err := s.d.DB.UpdateService(ctx, sv); err != nil {
+		return dom, false, err
+	}
+	return dom, true, nil
+}
+
+// reconcileAutoDBDomains assigns a permanent unique hostname under the configured
+// Default Database Domain and enables external access for every database that the
+// user has not explicitly disabled.
+func (s *Server) reconcileAutoDBDomains(ctx context.Context, orgID string) int {
+	svcs, err := s.d.DB.ListServices(ctx, orgID, "database")
+	if err != nil {
+		return 0
+	}
+	assigned := 0
+	for i := range svcs {
+		dom, changed, err := s.autoEnableDBAccess(ctx, &svcs[i])
+		if err == nil && dom != nil && changed {
+			assigned++
+		}
+	}
+	return assigned
+}
+
 // updateDatabaseDomain gives full lifecycle control over a database's external hostname:
-// edit_prefix (<label>.<db_base>), regenerate (<6randc>.<db_base>), or custom (<fqdn>).
+// edit_prefix (<label>.<db_base>), regenerate (<random>.<db_base>), or custom (<fqdn>).
 func (s *Server) updateDatabaseDomain(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	sv, ok := s.requireServiceAccess(w, r, r.PathValue("id"), "admin")
@@ -258,13 +358,13 @@ func (s *Server) updateDatabaseDomain(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if targetHost == "" {
-			writeErr(w, http.StatusConflict, "could not allocate unique 6-char database hostname")
+			writeErr(w, http.StatusConflict, "could not allocate unique database hostname")
 			return
 		}
 	case "custom":
 		host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(req.Hostname)), ".")
 		if host == "" || !validHostnameRe.MatchString(host) || net.ParseIP(host) != nil {
-			writeErr(w, http.StatusBadRequest, "enter a valid custom DNS hostname (e.g. pg.customer.com)")
+			writeErr(w, http.StatusBadRequest, "enter a valid custom DNS hostname (e.g. pg.example.com)")
 			return
 		}
 		targetHost = host
@@ -339,6 +439,7 @@ func (s *Server) deleteDatabaseDomain(w http.ResponseWriter, r *http.Request) {
 	var dsp core.DBSpec
 	_ = json.Unmarshal([]byte(sv.SpecJSON), &dsp)
 	dsp.ExposeExternal = false
+	dsp.ExternalDisabled = true
 	dsp.ExternalPort = 0
 	dsp.TLSEnabled = false
 	if raw, err := json.Marshal(dsp); err == nil {

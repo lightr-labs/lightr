@@ -73,15 +73,23 @@ func TestManagedExternalDBPortPool(t *testing.T) {
 }
 
 func TestDBMinimalCapsAndPG19VolumePath(t *testing.T) {
-	required := []string{"CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID"}
+	required := []string{"CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID", "SETPCAP"}
 	for _, capName := range required {
 		if !slices.Contains(docker.DBMinimalCaps, capName) {
 			t.Fatalf("DBMinimalCaps missing required cap %q: %v", capName, docker.DBMinimalCaps)
 		}
 	}
+	for _, capName := range []string{"CHOWN", "SETGID", "SETUID", "SETPCAP", "NET_BIND_SERVICE"} {
+		if !slices.Contains(docker.AppMinimalCaps, capName) {
+			t.Fatalf("AppMinimalCaps missing required cap %q: %v", capName, docker.AppMinimalCaps)
+		}
+	}
 	for _, forbidden := range []string{"NET_RAW", "SYS_ADMIN", "SYS_PTRACE", "ALL"} {
 		if slices.Contains(docker.DBMinimalCaps, forbidden) {
 			t.Fatalf("DBMinimalCaps must not include %q", forbidden)
+		}
+		if slices.Contains(docker.AppMinimalCaps, forbidden) {
+			t.Fatalf("AppMinimalCaps must not include %q", forbidden)
 		}
 	}
 	if got := docker.DBVolumePath("postgres", "19"); got != "/var/lib/postgresql" {

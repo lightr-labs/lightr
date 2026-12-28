@@ -31,6 +31,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { useHostMetrics } from "@/lib/api/live";
+import { useStream } from "@/lib/stream";
 import {
   useJobs,
   useMonitorAlerts,
@@ -112,6 +113,15 @@ function usePingLatency(enabled: boolean) {
   });
 }
 
+interface LiveTelemetryFrame {
+  cpu?: number;
+  load?: { load1?: number; load5?: number; load15?: number };
+  uptime_sec?: number;
+  docker_active?: boolean;
+  mem?: { used?: number; total?: number; pct?: number };
+  disk?: { used?: number; total?: number; pct?: number };
+}
+
 export function OverviewView({
   initialStatus,
 }: {
@@ -124,6 +134,14 @@ export function OverviewView({
     enabled: isConnected,
     poll: false,
   });
+  const liveStream = useStream<LiveTelemetryFrame>({
+    url: "/api/engine/v1/system/stream",
+    enabled: isConnected,
+    maxItems: 1,
+    reconnect: true,
+    resetOnReconnect: false,
+  });
+  const live = liveStream.items[liveStream.items.length - 1];
   const { data: latency } = usePingLatency(isConnected);
   const { data: workloads = [], isLoading: workloadsLoading } = useServices("app", activeOrg?.id);
   const { data: databases = [], isLoading: dbsLoading } = useServices("database", activeOrg?.id);
@@ -135,13 +153,38 @@ export function OverviewView({
   const { data: alerts } = useMonitorAlerts();
 
   const metrics = (rawMetrics ?? {}) as EngineMetricsShape;
-  const cpuVal = typeof metrics.cpu_percent === "number" ? metrics.cpu_percent : undefined;
-  const memPct = typeof metrics.memory?.pct === "number" ? metrics.memory.pct : undefined;
-  const memUsed = metrics.memory?.used;
-  const memTotal = metrics.memory?.total;
-  const diskPct = typeof metrics.disk?.pct === "number" ? metrics.disk.pct : undefined;
-  const diskUsed = metrics.disk?.used;
-  const diskTotal = metrics.disk?.total;
+  const cpuVal =
+    typeof live?.cpu === "number"
+      ? live.cpu
+      : typeof metrics.cpu_percent === "number"
+        ? metrics.cpu_percent
+        : undefined;
+  const load1 =
+    typeof live?.load?.load1 === "number"
+      ? live.load.load1
+      : typeof metrics.load?.load1 === "number"
+        ? metrics.load.load1
+        : undefined;
+  const memPct =
+    typeof live?.mem?.pct === "number"
+      ? live.mem.pct
+      : typeof metrics.memory?.pct === "number"
+        ? metrics.memory.pct
+        : undefined;
+  const memUsed = live?.mem?.used ?? metrics.memory?.used;
+  const memTotal = live?.mem?.total ?? metrics.memory?.total;
+  const diskPct =
+    typeof live?.disk?.pct === "number"
+      ? live.disk.pct
+      : typeof metrics.disk?.pct === "number"
+        ? metrics.disk.pct
+        : undefined;
+  const diskUsed = live?.disk?.used ?? metrics.disk?.used;
+  const diskTotal = live?.disk?.total ?? metrics.disk?.total;
+  const dockerActive =
+    typeof live?.docker_active === "boolean" ? live.docker_active : isConnected;
+  const uptimeSec =
+    typeof live?.uptime_sec === "number" ? live.uptime_sec : initialStatus.uptimeSec;
 
   const wRunning = workloads.filter((s) => s.state === "running").length;
   const wBuilding = workloads.filter((s) => s.state === "building" || s.state === "deploying").length;
@@ -204,8 +247,8 @@ export function OverviewView({
             </div>
             <MeterBar pct={cpuVal} />
             <span className="mt-1.5 block text-[11px] text-muted-foreground tabular-nums">
-              {typeof metrics.load?.load1 === "number"
-                ? `Load ${metrics.load.load1.toFixed(2)}`
+              {typeof load1 === "number"
+                ? `Load ${load1.toFixed(2)}`
                 : "Utilization"}
             </span>
           </CardContent>
@@ -254,14 +297,14 @@ export function OverviewView({
             <div className="flex items-center justify-between">
               <span className="text-muted-foreground">Docker</span>
               <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
-                <StatusDot state={isConnected ? "connected" : "unreachable"} />
-                {isConnected ? "Active" : "Offline"}
+                <StatusDot state={dockerActive ? "connected" : "unreachable"} />
+                {dockerActive ? "Active" : "Offline"}
               </span>
             </div>
             <div className="flex items-center justify-between">
               <span className="text-muted-foreground">Uptime</span>
               <span className="font-medium tabular-nums text-foreground">
-                {formatUptime(initialStatus.uptimeSec)}
+                {formatUptime(uptimeSec)}
               </span>
             </div>
             <div className="flex items-center justify-between">

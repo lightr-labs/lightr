@@ -139,39 +139,95 @@ func Clone(ctx context.Context, db *core.DB, cipher *crypto.Cipher, providerID, 
 		}
 	}
 
-	args := []string{
+	runGitStream := func(args []string) (string, error) {
+		cmd := exec.CommandContext(ctx, "git", args...)
+		cmd.Env = env
+		stderr, err := cmd.StderrPipe()
+		if err != nil {
+			return "", err
+		}
+		if err := cmd.Start(); err != nil {
+			return "", err
+		}
+		var lastErrLine string
+		var sawMissingBranch bool
+		sc := bufio.NewScanner(stderr)
+		sc.Buffer(make([]byte, 32*1024), 512*1024)
+		for sc.Scan() {
+			line := redactor.Scrub(sc.Text())
+			if emit != nil {
+				emit("stderr", "[stage:clone] "+line)
+			}
+			low := strings.ToLower(line)
+			if strings.Contains(low, "remote branch") && strings.Contains(low, "not found") {
+				sawMissingBranch = true
+				lastErrLine = line
+			} else if strings.Contains(low, "fatal:") {
+				lastErrLine = line
+			}
+		}
+		scanErr := sc.Err()
+		if err := cmd.Wait(); err != nil {
+			if sawMissingBranch && lastErrLine != "" {
+				return lastErrLine, fmt.Errorf("%s", lastErrLine)
+			}
+			if lastErrLine != "" {
+				return lastErrLine, fmt.Errorf("%s (%s)", lastErrLine, redactor.Scrub(err.Error()))
+			}
+			return "", fmt.Errorf("%s", redactor.Scrub(err.Error()))
+		}
+		return lastErrLine, scanErr
+	}
+
+	baseGitFlags := []string{
 		"-c", "protocol.ext.allow=never",
 		"-c", "protocol.file.allow=never",
 		"-c", "core.hooksPath=/dev/null",
-		"clone", "--depth", "1", "--progress",
 	}
-	if branch != "" {
-		args = append(args, "--branch", branch)
-	}
-	args = append(args, "--", cloneURL, destDir)
 
-	cmd := exec.CommandContext(ctx, "git", args...)
-	cmd.Env = env
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return "", err
+	buildCloneArgs := func(br string) []string {
+		a := append([]string(nil), baseGitFlags...)
+		a = append(a, "clone", "--depth", "1", "--progress")
+		if br != "" {
+			a = append(a, "--branch", br)
+		}
+		a = append(a, "--", cloneURL, destDir)
+		return a
 	}
-	if err := cmd.Start(); err != nil {
-		return "", err
-	}
-	sc := bufio.NewScanner(stderr)
-	for sc.Scan() {
-		if emit != nil {
-			emit("stderr", "[stage:clone] "+redactor.Scrub(sc.Text()))
+
+	if errLine, err := runGitStream(buildCloneArgs(branch)); err != nil {
+		lowErr := strings.ToLower(errLine + " " + err.Error())
+		if branch != "" && (branch == "main" || branch == "master") && strings.Contains(lowErr, "remote branch") && strings.Contains(lowErr, "not found") {
+			if emit != nil {
+				emit("stdout", fmt.Sprintf("[stage:clone] branch %q not found; retrying with repository default branch", branch))
+			}
+			_ = os.RemoveAll(destDir)
+			if _, err2 := runGitStream(buildCloneArgs("")); err2 != nil {
+				return "", fmt.Errorf("git clone failed: %s", redactor.Scrub(err2.Error()))
+			}
+		} else {
+			return "", fmt.Errorf("git clone failed: %s", redactor.Scrub(err.Error()))
 		}
 	}
-	scanErr := sc.Err()
-	if err := cmd.Wait(); err != nil {
-		return "", fmt.Errorf("git clone failed: %s", redactor.Scrub(err.Error()))
+
+	if info, stErr := os.Stat(filepath.Join(destDir, ".gitmodules")); stErr == nil && info.Mode().IsRegular() {
+		if emit != nil {
+			emit("stdout", "[stage:clone] initializing git submodules")
+		}
+		subShallow := append([]string(nil), baseGitFlags...)
+		subShallow = append(subShallow, "-C", destDir, "submodule", "update", "--init", "--recursive", "--depth", "2", "--progress")
+		if _, err := runGitStream(subShallow); err != nil {
+			if emit != nil {
+				emit("stdout", "[stage:clone] shallow submodule fetch failed; retrying full submodule fetch")
+			}
+			subFull := append([]string(nil), baseGitFlags...)
+			subFull = append(subFull, "-C", destDir, "submodule", "update", "--init", "--recursive", "--progress")
+			if _, err2 := runGitStream(subFull); err2 != nil {
+				return "", fmt.Errorf("git submodule update failed: %s", redactor.Scrub(err2.Error()))
+			}
+		}
 	}
-	if scanErr != nil {
-		return "", fmt.Errorf("git clone log scan failed: %w", scanErr)
-	}
+
 	out, err := exec.CommandContext(ctx, "git", "-C", destDir, "rev-parse", "HEAD").Output()
 	if err != nil {
 		return "", nil

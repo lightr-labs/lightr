@@ -23,21 +23,41 @@ var CloudflareTrustedCIDRs = []string{
 	"2405:8100::/32", "2a06:98c0::/29", "2c0f:f248::/32",
 }
 
+// LoopbackDial normalizes an API listen address (e.g. ":9090", "0.0.0.0:9090", "127.0.0.1:9090")
+// to a concrete loopback dial address so Caddy always reaches internal handlers via 127.0.0.1.
+func LoopbackDial(apiAddr string) string {
+	addr := strings.TrimSpace(apiAddr)
+	if addr == "" {
+		return "127.0.0.1:9090"
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || strings.TrimSpace(port) == "" {
+		return "127.0.0.1:9090"
+	}
+	host = strings.TrimSpace(host)
+	if host == "" || host == "0.0.0.0" || host == "::" || strings.EqualFold(host, "localhost") {
+		return "127.0.0.1:" + strings.TrimSpace(port)
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		return net.JoinHostPort(ip.String(), strings.TrimSpace(port))
+	}
+	return "127.0.0.1:" + strings.TrimSpace(port)
+}
+
 // LoopbackAskURL builds a strict loopback On-Demand TLS ask URL from an API listen address.
 func LoopbackAskURL(apiAddr, path string) string {
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path
 	}
-	addr := strings.TrimSpace(apiAddr)
-	if addr == "" {
-		return "http://127.0.0.1:9090" + path
-	}
-	_, port, err := net.SplitHostPort(addr)
-	if err != nil || strings.TrimSpace(port) == "" {
-		return "http://127.0.0.1:9090" + path
-	}
-	return "http://127.0.0.1:" + strings.TrimSpace(port) + path
+	return "http://" + LoopbackDial(apiAddr) + path
 }
+
+// WildcardDNSPolicy configures a DNS-01 ACME certificate policy for a wildcard base domain.
+type WildcardDNSPolicy struct {
+	Base     string
+	APIToken string
+}
+
 // CertPair holds materialized PEM certificate and private key file paths for Caddy load_files.
 type CertPair struct {
 	CertFile string
@@ -56,9 +76,11 @@ type Options struct {
 	TrustedProxies   []string
 	PreviewAskURL      string
 	PreviewAuthURL     string
-	PreviewWildcard    string
-	PreviewDNSToken    string
-	ExtraOnDemandHosts []string
+	PreviewWildcard          string
+	PreviewDNSToken          string
+	ExtraWildcardDNSPolicies []WildcardDNSPolicy
+	EnableOnDemandTLS        bool
+	ExtraOnDemandHosts       []string
 	Domains          []core.Domain
 	Upstreams        map[string]string
 	Multi            map[string][]string // optional replica upstream dials per domain ID
@@ -85,10 +107,7 @@ func Compile(opts Options) (map[string]any, error) {
 		}
 	}
 	apiHost := normalizeHost(opts.APIHostname)
-	apiAddr := strings.TrimSpace(opts.APIAddr)
-	if apiAddr == "" {
-		apiAddr = "127.0.0.1:9090"
-	}
+	apiAddr := LoopbackDial(opts.APIAddr)
 
 	domains := make([]core.Domain, len(opts.Domains))
 	copy(domains, opts.Domains)
@@ -395,26 +414,53 @@ func Compile(opts Options) (map[string]any, error) {
 		})
 	}
 	policies = append(policies, dnsPolicies...)
+	seenWC := make(map[string]bool)
 	if opts.HasCloudflareDNS && opts.PreviewDNSToken != "" && opts.PreviewWildcard != "" {
-		wc := "*." + normalizeWildcardBase(opts.PreviewWildcard)
-		issuer := map[string]any{
-			"module": "acme",
-			"challenges": map[string]any{"dns": map[string]any{
-				"provider": map[string]any{"name": "cloudflare", "api_token": opts.PreviewDNSToken},
-			}},
+		base := normalizeWildcardBase(opts.PreviewWildcard)
+		if base != "" {
+			seenWC[base] = true
+			wc := "*." + base
+			issuer := map[string]any{
+				"module": "acme",
+				"challenges": map[string]any{"dns": map[string]any{
+					"provider": map[string]any{"name": "cloudflare", "api_token": opts.PreviewDNSToken},
+				}},
+			}
+			if em := strings.TrimSpace(opts.ACMEEmail); em != "" {
+				issuer["email"] = em
+			}
+			policies = append(policies, map[string]any{
+				"subjects": []string{wc},
+				"issuers":  []map[string]any{issuer},
+			})
 		}
-		if em := strings.TrimSpace(opts.ACMEEmail); em != "" {
-			issuer["email"] = em
+	}
+	if opts.HasCloudflareDNS {
+		for _, wp := range opts.ExtraWildcardDNSPolicies {
+			base := normalizeWildcardBase(wp.Base)
+			if base == "" || wp.APIToken == "" || seenWC[base] {
+				continue
+			}
+			seenWC[base] = true
+			issuer := map[string]any{
+				"module": "acme",
+				"challenges": map[string]any{"dns": map[string]any{
+					"provider": map[string]any{"name": "cloudflare", "api_token": wp.APIToken},
+				}},
+			}
+			if em := strings.TrimSpace(opts.ACMEEmail); em != "" {
+				issuer["email"] = em
+			}
+			policies = append(policies, map[string]any{
+				"subjects": []string{"*." + base},
+				"issuers":  []map[string]any{issuer},
+			})
 		}
-		policies = append(policies, map[string]any{
-			"subjects": []string{wc},
-			"issuers":  []map[string]any{issuer},
-		})
 	}
 	if len(onDemandSubjects) > 0 {
 		askURL := opts.PreviewAskURL
 		if askURL == "" {
-			askURL = "http://" + apiAddr + "/v1/preview/ask"
+			askURL = LoopbackAskURL(apiAddr, "/internal/caddy/ask")
 		}
 		issuer := map[string]any{"module": "acme"}
 		if em := strings.TrimSpace(opts.ACMEEmail); em != "" {
@@ -429,8 +475,8 @@ func Compile(opts Options) (map[string]any, error) {
 			"on_demand": map[string]any{"ask": askURL},
 			"policies":  policies,
 		}
-	} else if opts.PreviewWildcard != "" && !(opts.HasCloudflareDNS && opts.PreviewDNSToken != "") {
-		// Manual DNS wildcard preview mode: configure On-Demand TLS ask allowlist upfront
+	} else if (opts.PreviewWildcard != "" && !(opts.HasCloudflareDNS && opts.PreviewDNSToken != "")) || opts.EnableOnDemandTLS {
+		// Manual DNS wildcard preview/database mode: configure On-Demand TLS ask allowlist upfront
 		// without adding an impossible HTTP-01 wildcard (*.base) subject.
 		askURL := opts.PreviewAskURL
 		if askURL == "" {

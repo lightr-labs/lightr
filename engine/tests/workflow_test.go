@@ -1249,3 +1249,127 @@ func TestAutoPreviewRandomPrefixAndProxyFrameStrip(t *testing.T) {
 		t.Fatalf("expected rewritten Location %q, got %q", wantLoc, got)
 	}
 }
+
+func TestSelectDockerfileTarget(t *testing.T) {
+	cases := []struct {
+		name        string
+		dockerfile  string
+		wantTarget  string
+		wantSkipped string
+	}{
+		{
+			name: "uptime_kuma_multistage",
+			dockerfile: strings.Join([]string{
+				"FROM louislam/uptime-kuma:builder-go3 AS build_healthcheck",
+				"FROM louislam/uptime-kuma:base3 AS build",
+				"FROM $BASE_IMAGE AS release",
+				"FROM release AS rootless",
+				"FROM release AS nightly",
+				"FROM nightly AS nightly-rootless",
+				"FROM louislam/uptime-kuma:base3 AS pr-test3",
+				"FROM louislam/uptime-kuma:base3 AS upload-artifact",
+			}, "\n"),
+			wantTarget:  "release",
+			wantSkipped: "upload-artifact",
+		},
+		{
+			name:        "single_stage",
+			dockerfile:  "FROM node:22-alpine\nCMD [\"node\", \"index.js\"]\n",
+			wantTarget:  "",
+			wantSkipped: "",
+		},
+		{
+			name:        "normal_builder_runner",
+			dockerfile:  "FROM node:22 AS builder\nRUN npm run build\nFROM node:22-alpine AS runner\nCMD [\"node\", \"server.js\"]\n",
+			wantTarget:  "",
+			wantSkipped: "",
+		},
+		{
+			name:        "trailing_test_prefers_app",
+			dockerfile:  "FROM golang:1.24 AS builder\nFROM alpine:3.20 AS app\nFROM golang:1.24 AS test\n",
+			wantTarget:  "app",
+			wantSkipped: "test",
+		},
+		{
+			name:        "platform_flag_and_lint_stage",
+			dockerfile:  "FROM --platform=$BUILDPLATFORM node:22 AS builder\nFROM nginx:alpine AS prod\nFROM node:22 AS lint\n",
+			wantTarget:  "prod",
+			wantSkipped: "lint",
+		},
+		{
+			name:        "inline_comment_on_from_stage",
+			dockerfile:  "FROM node:22 AS builder # build stage\nFROM node:22-alpine AS runner # runtime\nFROM node:22 AS upload-artifact # ci only\n",
+			wantTarget:  "runner",
+			wantSkipped: "upload-artifact",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gotTarget, gotSkipped := build.SelectDockerfileTarget(tc.dockerfile)
+			if gotTarget != tc.wantTarget || gotSkipped != tc.wantSkipped {
+				t.Fatalf("SelectDockerfileTarget() = (%q, %q), want (%q, %q)", gotTarget, gotSkipped, tc.wantTarget, tc.wantSkipped)
+			}
+		})
+	}
+}
+
+func TestBuilderInstallCmdAndAutoFallback(t *testing.T) {
+	rpCmd, err := build.InstallCmd("railpack")
+	if err != nil || !strings.Contains(rpCmd, " -y") {
+		t.Fatalf("unexpected railpack install cmd: %q (err=%v)", rpCmd, err)
+	}
+	nxCmd, err := build.InstallCmd("nixpacks")
+	if err != nil || !strings.Contains(nxCmd, " -y") {
+		t.Fatalf("unexpected nixpacks install cmd: %q (err=%v)", nxCmd, err)
+	}
+	pkCmd, err := build.InstallCmd("pack")
+	if err != nil || strings.Contains(pkCmd, "releases/latest/download/pack-linux.tgz") || !strings.Contains(pkCmd, "pack-${TAG}-") {
+		t.Fatalf("unexpected pack install cmd: %q (err=%v)", pkCmd, err)
+	}
+
+	// Simulate PATH containing only nixpacks (no railpack, no pack).
+	binDir := t.TempDir()
+	nxBin := filepath.Join(binDir, "nixpacks")
+	if err := os.WriteFile(nxBin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatalf("write fake nixpacks: %v", err)
+	}
+	t.Setenv("PATH", binDir)
+	chosen, note := build.ResolveAvailableAuto("railpack")
+	if chosen != "nixpacks" || note == "" {
+		t.Fatalf("expected fallback railpack -> nixpacks, got (%q, %q)", chosen, note)
+	}
+
+	// Simulate PATH with no CLI builders installed.
+	t.Setenv("PATH", t.TempDir())
+	chosen, note = build.ResolveAvailableAuto("railpack")
+	if chosen != "railpack" || note != "" {
+		t.Fatalf("expected unchanged railpack when none installed, got (%q, %q)", chosen, note)
+	}
+
+	// Ensure pack alias resolves cleanly and MinimalHostEnv includes /usr/local/bin & DOCKER_BUILDKIT=1.
+	if b, err := build.Lookup("pack"); err != nil || b.Name() != "buildpacks" {
+		t.Fatalf("expected pack alias -> buildpacks, got (%v, %v)", b, err)
+	}
+	t.Setenv("PATH", "/usr/bin:/bin")
+	t.Setenv("DOCKER_BUILDKIT", "")
+	envStr := strings.Join(build.MinimalHostEnv(), "\n")
+	if !strings.Contains(envStr, "/usr/local/bin") {
+		t.Fatalf("MinimalHostEnv missing /usr/local/bin: %s", envStr)
+	}
+	if !strings.Contains(envStr, "DOCKER_BUILDKIT=1") {
+		t.Fatalf("MinimalHostEnv missing DOCKER_BUILDKIT=1: %s", envStr)
+	}
+
+	// Ensure docker/dockerfile is auto-detected with repo root as build context (e.g. uptime-kuma).
+	kumaDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(kumaDir, "package.json"), []byte(`{"name":"uptime-kuma"}`), 0o600)
+	_ = os.MkdirAll(filepath.Join(kumaDir, "docker"), 0o755)
+	_ = os.WriteFile(filepath.Join(kumaDir, "docker", "dockerfile"), []byte("FROM node:22 AS release\nFROM node:22 AS upload-artifact\n"), 0o600)
+	det, err := build.Detect(kumaDir, "", nil)
+	if err != nil {
+		t.Fatalf("detect error: %v", err)
+	}
+	if det.Engine != "dockerfile" || det.RootDir != "." || !strings.EqualFold(det.Dockerfile, "docker/dockerfile") {
+		t.Fatalf("expected dockerfile / root '.' / 'docker/dockerfile', got %+v", det)
+	}
+}

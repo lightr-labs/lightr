@@ -18,9 +18,10 @@ import {
   StopIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { HttpAccessPanel } from "@/components/domains/access";
@@ -77,12 +78,32 @@ import {
 import { BUILD_ENGINES } from "@/lib/learning";
 
 export function WorkloadPage({ id }: { id: string }) {
+  const qc = useQueryClient();
   const router = useRouter();
   const { href } = useOrgContext();
   const { data: service, isLoading, error } = useService(id);
   const { data: buildData } = useBuilds(id);
   const { data: serviceJobs = [] } = useServiceJobs(id);
   const { data: domainMeta } = useDomainsWithTarget(id);
+  const prevStateRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const cur = service?.state;
+    const prev = prevStateRef.current;
+    prevStateRef.current = cur;
+    if (
+      prev &&
+      cur &&
+      prev !== cur &&
+      (prev === "queued" || prev === "building" || prev === "deploying" || prev === "restarting") &&
+      (cur === "running" || cur === "failed" || cur === "stopped")
+    ) {
+      void qc.invalidateQueries({ queryKey: ["domains"] });
+      void qc.invalidateQueries({ queryKey: ["domains-meta"] });
+      void qc.invalidateQueries({ queryKey: ["builds"] });
+      void qc.invalidateQueries({ queryKey: ["service-jobs"] });
+      void qc.invalidateQueries({ queryKey: ["jobs"] });
+    }
+  }, [qc, service?.state]);
   const { data: envs = [] } = useEnvs(id);
   const { data: mounts = [] } = useMounts(id);
   const { data: rules = [] } = useRules();
@@ -149,11 +170,21 @@ export function WorkloadPage({ id }: { id: string }) {
   };
   const displayName = service.name?.trim() || service.code;
   const endpoint = service.port > 0 ? `${service.code}:${service.port}` : service.code;
-  const isRunning = service.state === "running" || service.state === "deploying";
+  const isRunning =
+    service.state === "running" ||
+    service.state === "deploying" ||
+    service.state === "redeploying";
   const builds = buildData?.builds ?? [];
+  const activeDeployJob = serviceJobs.find(
+    (j) => j.status === "running" && (j.kind === "deploy" || j.kind === "rollback"),
+  );
   const queuedJobs = serviceJobs.filter((j) => j.status === "queued" && (j.kind === "deploy" || j.kind === "rollback"));
   const queuePos = svcMeta.queue_position || queuedJobs[0]?.queue_position || 0;
   const queuedJobId = svcMeta.queued_job_id || queuedJobs[0]?.id || "";
+  const headerState =
+    activeDeployJob && service.state === "running"
+      ? "redeploying"
+      : service.state;
   const effectiveName = draftName || displayName;
   const effectiveEnv = draftEnv || service.environment;
   const effectiveEngine = draftEngine || service.engine;
@@ -204,8 +235,8 @@ export function WorkloadPage({ id }: { id: string }) {
               <h1 className="truncate text-xl font-semibold tracking-tight text-foreground">
                 {displayName}
               </h1>
-              <StateBadge state={service.state} queuePosition={queuePos} />
-              {queuePos > 0 && service.state !== "queued" && (
+              <StateBadge state={headerState} queuePosition={queuePos} />
+              {queuePos > 0 && headerState !== "queued" && (
                 <StateBadge state="queued" queuePosition={queuePos} />
               )}
               {queuePos > 0 && (

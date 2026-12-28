@@ -193,6 +193,20 @@ func (s *Server) setPreviewDomain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dnsProvID := strings.TrimSpace(req.DNSProviderID)
+	if dnsProvID != "" {
+		prov, ok := s.requireProviderAccess(w, r, dnsProvID, "admin")
+		if !ok {
+			return
+		}
+		if prov.Kind != "dns" || prov.Driver != "cloudflare" {
+			writeErr(w, http.StatusBadRequest, "wildcard DNS-01 requires a Cloudflare DNS provider")
+			return
+		}
+		if s.d.Caddy != nil && !s.d.Caddy.HasCloudflareDNS(r.Context()) {
+			writeErr(w, http.StatusBadRequest, "installed Caddy binary is missing dns.providers.cloudflare module; switch to Manual DNS or install xcaddy with Cloudflare plugin")
+			return
+		}
+	}
 	tlsMode := s.previewTLSMode(dnsProvID)
 	var v4, v6, serverHost string
 	if s.d.DNS != nil {
@@ -218,8 +232,11 @@ func (s *Server) setPreviewDomain(w http.ResponseWriter, r *http.Request) {
 	_, _ = s.d.DB.SetSetting(r.Context(), settingPreviewVer, verStr)
 	_, _ = s.d.DB.SetSetting(r.Context(), settingPreviewDNS, dnsProvID)
 	assignedPreviews, _ := caddy.ReconcileAutoPreviewDomains(r.Context(), s.d.DB)
+	var caddyErr string
 	if s.d.Caddy != nil {
-		_ = s.d.Caddy.Sync(r.Context())
+		if err := s.d.Caddy.Sync(r.Context()); err != nil {
+			caddyErr = err.Error()
+		}
 	}
 	resp := map[string]any{
 		"wildcard_domain":   base,
@@ -231,6 +248,9 @@ func (s *Server) setPreviewDomain(w http.ResponseWriter, r *http.Request) {
 		"server_hostname":   serverHost,
 		"required_records":  dns.BuildRequiredRecords(base, v4, v6, serverHost, true),
 		"assigned_previews": assignedPreviews,
+	}
+	if caddyErr != "" {
+		resp["caddy_error"] = caddyErr
 	}
 	if chk != nil {
 		resp["check"] = chk
@@ -444,11 +464,15 @@ func (s *Server) servicePreviewProxy(w http.ResponseWriter, r *http.Request) {
 				req.Header.Del(k)
 			}
 		}
+		req.Header.Set("Accept-Encoding", "identity")
 		req.Header.Set("X-Forwarded-Proto", "http")
 		req.Header.Set("X-Forwarded-Prefix", panelPrefix)
 	}
 	rp.ModifyResponse = func(resp *http.Response) error {
 		resp.Header.Del("X-Frame-Options")
+		resp.Header.Del("Cross-Origin-Embedder-Policy")
+		resp.Header.Del("Cross-Origin-Opener-Policy")
+		resp.Header.Del("Cross-Origin-Resource-Policy")
 		for _, hdr := range []string{"Content-Security-Policy", "Content-Security-Policy-Report-Only"} {
 			if val := resp.Header.Get(hdr); val != "" {
 				cleaned := StripFrameBlockingCSP(val)
@@ -464,7 +488,7 @@ func (s *Server) servicePreviewProxy(w http.ResponseWriter, r *http.Request) {
 				resp.Header.Set("Location", panelPrefix+loc)
 			} else if lu, err := url.Parse(loc); err == nil && (lu.Scheme == "http" || lu.Scheme == "https") {
 				lh := strings.ToLower(lu.Hostname())
-				if lu.Host == target.Host || lh == "localhost" || lh == "127.0.0.1" || lh == "::1" || (sv.ContainerIP != "" && lh == sv.ContainerIP) {
+				if lu.Host == target.Host || lh == "localhost" || lh == "127.0.0.1" || lh == "0.0.0.0" || lh == "::1" || (sv.ContainerIP != "" && lh == sv.ContainerIP) {
 					rel := lu.RequestURI()
 					if !strings.HasPrefix(rel, "/") {
 						rel = "/" + rel
@@ -576,9 +600,10 @@ func (s *Server) previewAuth(w http.ResponseWriter, r *http.Request) {
 		fwdURI = "/"
 	}
 	previewURL := "https://" + fwdHost + fwdURI
-	hubHost := ""
-	if s.d.Config != nil {
-		hubHost = s.d.Config.Hostname
+	hubHost := s.panelHost(r.Context())
+	if hubHost == "" {
+		writeErr(w, http.StatusServiceUnavailable, "panel hostname is not configured")
+		return
 	}
 	dest := "https://" + hubHost + "/v1/preview/handoff?redirect=" + url.QueryEscape(previewURL)
 	http.Redirect(w, r, dest, http.StatusFound)
@@ -606,10 +631,7 @@ func (s *Server) previewHandoff(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusUnauthorized, "login required")
 			return
 		}
-		loginBase := ""
-		if s.d.Config != nil && s.d.Config.UIOrigin != "" {
-			loginBase = s.d.Config.UIOrigin
-		}
+		loginBase := s.uiOrigin(r.Context())
 		http.Redirect(w, r, loginBase+"/login?next="+url.QueryEscape(r.URL.RequestURI()), http.StatusFound)
 		return
 	}

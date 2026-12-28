@@ -21,22 +21,46 @@ export function isHttpsRequest(request: NextRequest, panelUrl?: string): boolean
   return Boolean(panelUrl?.toLowerCase().startsWith("https://"));
 }
 
+function isLoopbackHost(raw: string): boolean {
+  const host = raw.split(":")[0]?.trim().toLowerCase() ?? "";
+  return host === "" || host === "localhost" || host === "127.0.0.1" || host === "[::1]";
+}
+
+function isLoopbackOriginUrl(raw: string): boolean {
+  try {
+    return isLoopbackHost(new URL(raw).hostname);
+  } catch {
+    return isLoopbackHost(raw);
+  }
+}
+
 /**
  * Resolves the real public origin seen by the browser behind Caddy / reverse proxies.
  * Uses X-Forwarded-Proto + X-Forwarded-Host, falling back to Host, PANEL_URL, or nextUrl.origin.
  */
 export function getPublicOrigin(request: NextRequest, panelUrl?: string): string {
   const proto = isHttpsRequest(request, panelUrl) ? "https" : "http";
+  const cleanPanel = panelUrl ? normalizeOrigin(panelUrl) : "";
+  const panelIsPublic = Boolean(cleanPanel && !isLoopbackOriginUrl(cleanPanel));
   const fwdHost = firstHeaderValue(request.headers.get("x-forwarded-host"));
-  if (fwdHost) {
+  if (fwdHost && !isLoopbackHost(fwdHost)) {
     return normalizeOrigin(`${proto}://${fwdHost}`);
   }
   const host = firstHeaderValue(request.headers.get("host"));
+  if (host && !isLoopbackHost(host)) {
+    return normalizeOrigin(`${proto}://${host}`);
+  }
+  if (panelIsPublic) {
+    return cleanPanel;
+  }
+  if (fwdHost) {
+    return normalizeOrigin(`${proto}://${fwdHost}`);
+  }
   if (host) {
     return normalizeOrigin(`${proto}://${host}`);
   }
-  if (panelUrl) {
-    return normalizeOrigin(panelUrl);
+  if (cleanPanel) {
+    return cleanPanel;
   }
   return normalizeOrigin(request.nextUrl.origin);
 }

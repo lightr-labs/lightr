@@ -354,11 +354,8 @@ export function useJobs(serviceId?: string) {
       const res = await apiJson<{ jobs: S["JobDTO"][] }>(`/v1/jobs?${qs.toString()}`);
       return res.jobs ?? [];
     },
-    staleTime: 10_000,
-    refetchInterval: (query) => {
-      const list = query.state.data ?? [];
-      return list.some((j) => j.status === "queued" || j.status === "running") ? 3_000 : false;
-    },
+    staleTime: 0,
+    refetchInterval: false,
   });
 }
 
@@ -1058,8 +1055,9 @@ export interface ServiceMetricsDTO {
 export function useServiceMetrics(
   serviceId: string | undefined,
   range: "15m" | "1h" | "6h" | "24h",
-  live: boolean,
+  _live?: boolean,
 ) {
+  void _live;
   return useQuery<ServiceMetricsDTO, ApiError>({
     queryKey: ["service-metrics", serviceId ?? "", range],
     enabled: Boolean(serviceId),
@@ -1068,9 +1066,8 @@ export function useServiceMetrics(
         `/v1/services/${encodeURIComponent(serviceId ?? "")}/metrics?range=${encodeURIComponent(range)}`,
         { method: "GET" },
       ),
-    refetchInterval: live ? 10_000 : false,
-    refetchIntervalInBackground: false,
-    staleTime: 8_000,
+    refetchInterval: false,
+    staleTime: 0,
     retry: false,
   });
 }

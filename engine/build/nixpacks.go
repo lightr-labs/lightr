@@ -3,7 +3,6 @@ package build
 import (
 	"context"
 	"fmt"
-	"os/exec"
 	"sort"
 )
 
@@ -12,7 +11,8 @@ type Nixpacks struct{}
 func (n *Nixpacks) Name() string { return "nixpacks" }
 
 func (n *Nixpacks) Build(ctx context.Context, req Request, log LogFunc) (Result, error) {
-	if _, err := exec.LookPath("nixpacks"); err != nil {
+	bin, ok := lookupBuilderBin("nixpacks")
+	if !ok {
 		return Result{}, fmt.Errorf("nixpacks CLI is not installed on this server; install it via Settings/Builders or POST /v1/builders/install ({\"builder\":\"nixpacks\"})")
 	}
 	appDir := req.AppDir
@@ -45,7 +45,7 @@ func (n *Nixpacks) Build(ctx context.Context, req Request, log LogFunc) (Result,
 		args = append(args, "--start-cmd", req.StartCmd)
 	}
 	rLog := redactLog(log, req.Env, req.Redactor)
-	if err := runCmd(ctx, appDir, procEnv, "nixpacks", args, "build", rLog); err != nil {
+	if err := runCmd(ctx, appDir, procEnv, bin, args, "build", rLog); err != nil {
 		return Result{}, fmt.Errorf("nixpacks build: %w", err)
 	}
 	return Result{ImageTag: req.ImageTag}, nil

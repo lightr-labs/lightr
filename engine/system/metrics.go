@@ -11,6 +11,8 @@ import (
 
 	"github.com/shirou/gopsutil/v4/cpu"
 	"github.com/shirou/gopsutil/v4/disk"
+	"github.com/shirou/gopsutil/v4/host"
+	"github.com/shirou/gopsutil/v4/load"
 	"github.com/shirou/gopsutil/v4/mem"
 	psnet "github.com/shirou/gopsutil/v4/net"
 
@@ -143,6 +145,12 @@ func StreamTelemetry(ctx context.Context, db *core.DB, dkr *docker.Client, w htt
 		if p, err := cpu.PercentWithContext(ctx, 0, false); err == nil && len(p) > 0 {
 			snap["cpu"] = p[0]
 		}
+		if ld, err := load.AvgWithContext(ctx); err == nil && ld != nil {
+			snap["load"] = map[string]any{"load1": ld.Load1, "load5": ld.Load5, "load15": ld.Load15}
+		}
+		if up, err := host.UptimeWithContext(ctx); err == nil && up > 0 {
+			snap["uptime_sec"] = up
+		}
 		if vm, err := mem.VirtualMemoryWithContext(ctx); err == nil && vm != nil {
 			snap["mem"] = map[string]any{"used": vm.Used, "total": vm.Total, "pct": vm.UsedPercent}
 		}
@@ -172,11 +180,14 @@ func StreamTelemetry(ctx context.Context, db *core.DB, dkr *docker.Client, w htt
 		}
 		if dkr != nil {
 			if cl, err := dkr.List(ctx, true); err == nil {
+				snap["docker_active"] = true
 				states := make([]map[string]any, 0, len(cl.Items))
 				for _, c := range cl.Items {
 					states = append(states, map[string]any{"id": c.ID, "state": c.State, "status": c.Status})
 				}
 				snap["containers"] = states
+			} else {
+				snap["docker_active"] = false
 			}
 		}
 		b, _ := json.Marshal(snap)
@@ -189,7 +200,7 @@ func StreamTelemetry(ctx context.Context, db *core.DB, dkr *docker.Client, w htt
 	if err := emit(); err != nil {
 		return nil
 	}
-	t := time.NewTicker(2 * time.Second)
+	t := time.NewTicker(1 * time.Second)
 	defer t.Stop()
 	for {
 		select {
