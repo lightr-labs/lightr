@@ -270,7 +270,7 @@ export function LogsPanel({
 
           {showJobPicker && (
             <Select value={effectiveJobId} onValueChange={setPickedJobId}>
-              <SelectTrigger className="h-8 w-full font-mono text-xs sm:w-[165px]">
+              <SelectTrigger className="h-8 w-full font-mono text-xs sm:w-[210px]">
                 <SelectValue placeholder="Select job" />
               </SelectTrigger>
               <SelectContent>
@@ -301,14 +301,14 @@ export function LogsPanel({
             </Select>
           )}
 
-          <div className="relative min-w-[160px] flex-1 sm:w-[180px] sm:flex-none">
+          <div className="relative min-w-[160px] flex-1 sm:w-[210px] sm:flex-none">
             <HugeiconsIcon
               icon={Search01Icon}
               className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
               strokeWidth={1.75}
             />
             <Input
-              placeholder="Filter regex or text"
+              placeholder="Filter logs..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               className="h-8 pl-8 font-mono text-xs"

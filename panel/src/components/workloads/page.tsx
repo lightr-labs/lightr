@@ -170,11 +170,21 @@ export function WorkloadPage({ id }: { id: string }) {
   };
   const displayName = service.name?.trim() || service.code;
   const endpoint = service.port > 0 ? `${service.code}:${service.port}` : service.code;
-  const isRunning = service.state === "running" || service.state === "deploying";
+  const isRunning =
+    service.state === "running" ||
+    service.state === "deploying" ||
+    service.state === "redeploying";
   const builds = buildData?.builds ?? [];
+  const activeDeployJob = serviceJobs.find(
+    (j) => j.status === "running" && (j.kind === "deploy" || j.kind === "rollback"),
+  );
   const queuedJobs = serviceJobs.filter((j) => j.status === "queued" && (j.kind === "deploy" || j.kind === "rollback"));
   const queuePos = svcMeta.queue_position || queuedJobs[0]?.queue_position || 0;
   const queuedJobId = svcMeta.queued_job_id || queuedJobs[0]?.id || "";
+  const headerState =
+    activeDeployJob && service.state === "running"
+      ? "redeploying"
+      : service.state;
   const effectiveName = draftName || displayName;
   const effectiveEnv = draftEnv || service.environment;
   const effectiveEngine = draftEngine || service.engine;
@@ -225,8 +235,8 @@ export function WorkloadPage({ id }: { id: string }) {
               <h1 className="truncate text-xl font-semibold tracking-tight text-foreground">
                 {displayName}
               </h1>
-              <StateBadge state={service.state} queuePosition={queuePos} />
-              {queuePos > 0 && service.state !== "queued" && (
+              <StateBadge state={headerState} queuePosition={queuePos} />
+              {queuePos > 0 && headerState !== "queued" && (
                 <StateBadge state="queued" queuePosition={queuePos} />
               )}
               {queuePos > 0 && (

@@ -33,6 +33,7 @@ function toneForState(state: string): Tone {
     s === "pending" ||
     s === "building" ||
     s === "deploying" ||
+    s === "redeploying" ||
     s === "restarting" ||
     s === "issuing" ||
     s === "unconfigured" ||
@@ -72,6 +73,13 @@ export function StateBadge({
     (state.toLowerCase() === "queued" && queuePosition && queuePosition > 0
       ? `Queued (#${queuePosition})`
       : state);
+  const sLower = state.toLowerCase();
+  const isBusy =
+    sLower === "building" ||
+    sLower === "deploying" ||
+    sLower === "redeploying" ||
+    sLower === "restarting" ||
+    sLower === "issuing";
   return (
     <span
       className={cn(
@@ -81,7 +89,7 @@ export function StateBadge({
       )}
     >
       <span
-        className={cn("size-1.5 shrink-0 rounded-full", DOT_CLASS[tone])}
+        className={cn("size-1.5 shrink-0 rounded-full", DOT_CLASS[tone], isBusy && "animate-pulse")}
         aria-hidden="true"
       />
       <span>{resolvedLabel}</span>

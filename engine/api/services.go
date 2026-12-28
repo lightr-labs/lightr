@@ -980,24 +980,39 @@ func (s *Server) makeDeployFunc(sv *core.Service, opt deployOpt) jobs.JobFunc {
 		if latest, lErr := s.d.DB.GetService(jCtx, sv.ID); lErr == nil && latest != nil {
 			sv = latest
 		}
+		prevState := sv.State
 		activeState := "deploying"
-		if sv.Kind == "app" {
+		if prevState == "running" {
+			activeState = "redeploying"
+		} else if sv.Kind == "app" {
 			activeState = "building"
 		}
-		if sv.State != "running" {
-			sv.State = activeState
-			_ = s.d.DB.UpdateService(jCtx, sv)
-		}
+		sv.State = activeState
+		_ = s.d.DB.UpdateService(jCtx, sv)
 		if sv.OrgID != "" && s.bus != nil {
 			s.bus.Publish(BusEvent{OrgID: sv.OrgID, Type: "service.state", Resource: "services", ResourceID: sv.ID, Status: activeState, Message: sv.Name + " " + activeState})
 		}
 		emit("stdout", fmt.Sprintf("[stage:prepare] %s %s (kind=%s engine=%s)", activeState, sv.Name, sv.Kind, sv.Engine))
 		defer func() {
-			if (retErr != nil || retCode != 0) && sv.ContainerID == "" {
-				sv.State = "failed"
+			if retErr != nil || retCode != 0 {
+				if sv.ContainerID == "" {
+					sv.State = "failed"
+					_ = s.d.DB.UpdateService(context.Background(), sv)
+					if sv.OrgID != "" && s.bus != nil {
+						s.bus.Publish(BusEvent{OrgID: sv.OrgID, Type: "service.state", Resource: "services", ResourceID: sv.ID, Status: "failed", Message: sv.Name + " deploy failed"})
+					}
+				} else if prevState == "running" {
+					sv.State = "running"
+					_ = s.d.DB.UpdateService(context.Background(), sv)
+					if sv.OrgID != "" && s.bus != nil {
+						s.bus.Publish(BusEvent{OrgID: sv.OrgID, Type: "service.state", Resource: "services", ResourceID: sv.ID, Status: "running", Message: sv.Name + " redeploy failed; previous container still running"})
+					}
+				}
+			} else if sv.State != "running" {
+				sv.State = "running"
 				_ = s.d.DB.UpdateService(context.Background(), sv)
 				if sv.OrgID != "" && s.bus != nil {
-					s.bus.Publish(BusEvent{OrgID: sv.OrgID, Type: "service.state", Resource: "services", ResourceID: sv.ID, Status: "failed", Message: sv.Name + " deploy failed"})
+					s.bus.Publish(BusEvent{OrgID: sv.OrgID, Type: "service.state", Resource: "services", ResourceID: sv.ID, Status: "running", Message: sv.Name + " running"})
 				}
 			}
 			if s.d.Notify != nil {
