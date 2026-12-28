@@ -68,6 +68,7 @@ export async function POST(request: NextRequest) {
           method: "GET",
           headers: { Authorization: `Bearer ${env.API_KEY}`, Accept: "application/json" },
           signal: controller.signal,
+          socketPath: env.internalSocket,
         }),
         pooledRequest(
           `${targetUrl}/v1/release/handshake?frontend_version=${encodeURIComponent(panelVersion)}`,
@@ -75,6 +76,7 @@ export async function POST(request: NextRequest) {
             method: "GET",
             headers: { Authorization: `Bearer ${env.API_KEY}`, Accept: "application/json" },
             signal: controller.signal,
+            socketPath: env.internalSocket,
           },
         ),
       ]);

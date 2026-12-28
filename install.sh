@@ -1,21 +1,22 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Idempotent single-command installer and in-place upgrader for lightr.
-# Compatible with GitHub Releases (default) or any static HTTPS host (cPanel, object storage, CDN).
+# Idempotent A-to-Z on-server installer and in-place upgrader for lightr.
+# By default, captures the current files from the target git branch (default: rc),
+# installs Docker, Caddy, Node.js 22 LTS, and Go directly on this server, builds
+# the engine and standalone panel locally on this machine, and starts one systemd unit.
 #
-# Environment variables (all optional):
-#   RELEASE_BASE_URL   Custom base URL hosting <channel>/manifest.json and <version>/lightr-<version>-linux-<arch>.tar.gz
-#   CHANNEL            Release channel: stable | rc (default: stable)
-#   VERSION            Optional explicit version X.Y.Z to install (default: 1.0.0 for direct GitHub release / manifest latest)
+# Optional environment overrides:
+#   GIT_REPO           Git repository URL (default: https://github.com/lightr-labs/lightr.git)
+#   BRANCH             Branch to install from (default: rc)
 #   INSTALL_DIR        Install root (default: /opt/lightr)
 #   DATA_DIR           Persistent state directory (default: /var/lib/lightr)
 #   CONFIG_DIR         Persistent config directory (default: /etc/lightr)
+#   GO_VERSION         Go toolchain version to install if missing (default: 1.27.4)
 
-CHANNEL="${CHANNEL:-stable}"
-RELEASE_BASE_URL="${RELEASE_BASE_URL:-}"
-VERSION="${VERSION:-}"
-GITHUB_REPO="${GITHUB_REPO:-lightr-labs/lightr}"
+GIT_REPO="${GIT_REPO:-https://github.com/lightr-labs/lightr.git}"
+BRANCH="${BRANCH:-rc}"
+GO_VERSION="${GO_VERSION:-1.27.4}"
 INSTALL_DIR="${INSTALL_DIR:-/opt/lightr}"
 DATA_DIR="${DATA_DIR:-/var/lib/lightr}"
 CONFIG_DIR="${CONFIG_DIR:-/etc/lightr}"
@@ -26,14 +27,6 @@ if [[ "$(id -u)" -ne 0 ]]; then
   echo "error: run install.sh as root (e.g. sudo bash install.sh)" >&2
   exit 1
 fi
-
-case "${CHANNEL}" in
-  rc|stable) ;;
-  *)
-    echo "error: CHANNEL must be 'rc' or 'stable' (got '${CHANNEL}')" >&2
-    exit 1
-    ;;
-esac
 
 UNAME_ARCH="$(uname -m)"
 case "${UNAME_ARCH}" in
@@ -49,16 +42,85 @@ need_cmd() {
   command -v "$1" >/dev/null 2>&1
 }
 
+ensure_base_tools() {
+  if need_cmd apt-get; then
+    local missing=()
+    for bin in curl tar awk git; do
+      need_cmd "${bin}" || missing+=("${bin}")
+    done
+    if (( ${#missing[@]} > 0 )); then
+      apt-get update -y
+      apt-get install -y curl tar gawk git ca-certificates gnupg
+    fi
+  elif need_cmd dnf; then
+    for bin in curl tar awk git; do
+      if ! need_cmd "${bin}"; then
+        dnf install -y curl tar gawk git ca-certificates
+        break
+      fi
+    done
+  fi
+  for bin in curl tar awk git; do
+    if ! need_cmd "${bin}"; then
+      echo "error: required command '${bin}' is missing" >&2
+      exit 1
+    fi
+  done
+}
+
+ensure_docker() {
+  if need_cmd docker; then
+    echo "      OK: $(docker --version)"
+    systemctl enable --now docker >/dev/null 2>&1 || true
+    return 0
+  fi
+  echo "      Installing Docker Engine + Compose + Buildx..."
+  curl -fsSL https://get.docker.com | sh
+  systemctl enable --now docker
+  echo "      OK: $(docker --version)"
+}
+
+ensure_caddy() {
+  if need_cmd caddy; then
+    echo "      OK: caddy $(caddy version | awk '{print $1}')"
+  else
+    echo "      Installing Caddy..."
+    if need_cmd apt-get; then
+      apt-get update -y
+      apt-get install -y debian-keyring debian-archive-keyring apt-transport-https curl gnupg
+      curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+      curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' > /etc/apt/sources.list.d/caddy-stable.list
+      chmod o+r /usr/share/keyrings/caddy-stable-archive-keyring.gpg /etc/apt/sources.list.d/caddy-stable.list
+      apt-get update -y
+      apt-get install -y caddy
+    elif need_cmd dnf; then
+      dnf install -y 'dnf-command(copr)' && dnf copr enable -y @caddy/caddy && dnf install -y caddy
+    else
+      echo "error: install Caddy manually and re-run install.sh" >&2
+      exit 1
+    fi
+  fi
+  if [[ ! -f /etc/caddy/Caddyfile ]]; then
+    mkdir -p /etc/caddy
+    cat > /etc/caddy/Caddyfile <<'CADDYEOF'
+{
+  admin 127.0.0.1:2019
+}
+CADDYEOF
+  fi
+  systemctl enable --now caddy >/dev/null 2>&1 || true
+}
+
 ensure_node_lts() {
   if need_cmd node; then
     local major
     major="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
     if [[ "${major}" -ge 20 ]]; then
-      echo "==> Node.js $(node -v) detected"
+      echo "      OK: Node.js $(node -v)"
       return 0
     fi
   fi
-  echo "==> Installing Node.js 22 LTS"
+  echo "      Installing Node.js 22 LTS..."
   if need_cmd apt-get; then
     curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
     apt-get install -y nodejs
@@ -68,133 +130,108 @@ ensure_node_lts() {
     echo "error: install Node.js >= 20 LTS manually and re-run install.sh" >&2
     exit 1
   fi
+  echo "      OK: Node.js $(node -v)"
 }
 
-check_prereqs() {
-  for bin in curl tar awk; do
-    if ! need_cmd "${bin}"; then
-      echo "error: required command '${bin}' is missing" >&2
-      exit 1
-    fi
-  done
-  if ! need_cmd docker; then
-    echo "warning: docker not found — install Docker Engine before running workloads" >&2
+ensure_go() {
+  export PATH="/usr/local/go/bin:${PATH}"
+  if need_cmd go; then
+    local cur
+    cur="$(go version | awk '{print $3}')"
+    echo "      OK: ${cur}"
+    return 0
   fi
-  if ! need_cmd caddy; then
-    echo "warning: caddy not found — install Caddy for automatic HTTPS routing" >&2
-  fi
-  ensure_node_lts
+  echo "      Installing Go ${GO_VERSION} (${ARCH})..."
+  local go_tar="/tmp/go${GO_VERSION}.linux-${ARCH}.tar.gz"
+  curl -fL --progress-bar "https://go.dev/dl/go${GO_VERSION}.linux-${ARCH}.tar.gz" -o "${go_tar}"
+  rm -rf /usr/local/go
+  tar -C /usr/local -xzf "${go_tar}"
+  rm -f "${go_tar}"
+  echo "      OK: $(/usr/local/go/bin/go version)"
 }
 
-sha256_file() {
-  if need_cmd sha256sum; then
-    sha256sum "$1" | awk '{print $1}'
-  else
-    shasum -a 256 "$1" | awk '{print $1}'
+resolve_access_url() {
+  local cfg_host=""
+  if [[ -f "${CONFIG_DIR}/config.yaml" ]]; then
+    cfg_host="$(awk -F: '/^[[:space:]]*hostname[[:space:]]*:/ {sub(/^[[:space:]]*hostname[[:space:]]*:[[:space:]]*/, ""); gsub(/["'\'' ]/, ""); print; exit}' "${CONFIG_DIR}/config.yaml" 2>/dev/null || true)"
   fi
-}
-
-json_get() {
-  local file="$1" key="$2"
-  node -e "const fs=require('fs');const d=JSON.parse(fs.readFileSync(process.argv[1],'utf8'));const v=d[process.argv[2]];if(v!==undefined&&v!==null)process.stdout.write(String(v));" "$file" "$key"
+  if [[ -n "${cfg_host}" && "${cfg_host}" != "localhost" && "${cfg_host}" != "127.0.0.1" ]]; then
+    echo "https://${cfg_host}"
+    return 0
+  fi
+  local pub_ip=""
+  pub_ip="$(curl -4fsS --max-time 3 https://api.ipify.org 2>/dev/null || true)"
+  if [[ -z "${pub_ip}" ]]; then
+    pub_ip="$(hostname -I 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i !~ /^127\./ && $i !~ /:/){print $i; exit}}' || true)"
+  fi
+  if [[ -n "${pub_ip}" ]]; then
+    echo "http://${pub_ip}"
+    return 0
+  fi
+  echo "http://<server-ip>"
 }
 
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/lightr-install.XXXXXX")"
 trap 'rm -rf "${TMP_DIR}"' EXIT
+SRC_DIR="${TMP_DIR}/src"
 
-echo "[1/7] Checking prerequisites (arch=${ARCH}, channel=${CHANNEL})"
-check_prereqs
+echo "[1/7] Installing & checking server prerequisites (arch=${ARCH}, branch=${BRANCH})"
+ensure_base_tools
+ensure_docker
+ensure_caddy
+ensure_node_lts
+ensure_go
 
-TARBALL_URL=""
-EXPECTED_SHA=""
-BASE=""
-if [[ -n "${RELEASE_BASE_URL}" ]]; then
-  BASE="${RELEASE_BASE_URL%/}"
-  MANIFEST_FILE="${TMP_DIR}/manifest.json"
-  if [[ -z "${VERSION}" ]]; then
-    echo "[2/7] Fetching manifest from ${BASE}/${CHANNEL}/manifest.json"
-    curl -fsSL "${BASE}/${CHANNEL}/manifest.json" -o "${MANIFEST_FILE}"
-    VERSION="$(json_get "${MANIFEST_FILE}" version)"
-    TARBALL_URL="$(json_get "${MANIFEST_FILE}" tarball_url)"
-    EXPECTED_SHA="$(json_get "${MANIFEST_FILE}" sha256)"
-  else
-    echo "[2/7] Fetching manifest for v${VERSION} from ${BASE}/${VERSION}/manifest.json"
-    if curl -fsSL "${BASE}/${VERSION}/manifest.json" -o "${MANIFEST_FILE}" 2>/dev/null; then
-      TARBALL_URL="$(json_get "${MANIFEST_FILE}" tarball_url)"
-      EXPECTED_SHA="$(json_get "${MANIFEST_FILE}" sha256)"
-    else
-      TARBALL_URL="${BASE}/${VERSION}/lightr-${VERSION}-linux-${ARCH}.tar.gz"
-    fi
-  fi
-else
-  if [[ -z "${VERSION}" ]]; then
-    echo "[2/7] Resolving latest stable release from github.com/${GITHUB_REPO}"
-    LATEST_TAG="$(curl -fsSL "https://api.github.com/repos/${GITHUB_REPO}/releases/latest" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);process.stdout.write(String(j.tag_name||''));})")"
-    VERSION="${LATEST_TAG#v}"
-  else
-    echo "[2/7] Using explicit release v${VERSION} from github.com/${GITHUB_REPO}"
-  fi
-  BASE="https://github.com/${GITHUB_REPO}/releases/download/v${VERSION}"
-  MANIFEST_FILE="${TMP_DIR}/manifest.json"
-  if curl -fsSL "${BASE}/manifest.json" -o "${MANIFEST_FILE}" 2>/dev/null; then
-    EXPECTED_SHA="$(json_get "${MANIFEST_FILE}" sha256)"
-  fi
-  TARBALL_URL="${BASE}/lightr-${VERSION}-linux-${ARCH}.tar.gz"
-fi
+echo "[2/7] Fetching current ${BRANCH} source files from ${GIT_REPO}"
+git clone --depth 1 --branch "${BRANCH}" "${GIT_REPO}" "${SRC_DIR}"
+VERSION="$(tr -d '[:space:]' < "${SRC_DIR}/VERSION")"
+COMMIT="$(git -C "${SRC_DIR}" rev-parse --short=7 HEAD)"
+echo "      OK: version=${VERSION} commit=${COMMIT}"
 
-if [[ -z "${VERSION}" ]]; then
-  echo "error: could not resolve target version from manifest" >&2
-  exit 1
-fi
-if [[ ! "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-  echo "error: version must strictly match X.Y.Z with no pre-release suffix (got '${VERSION}')" >&2
-  exit 1
-fi
-
-TAR_NAME="lightr-${VERSION}-linux-${ARCH}.tar.gz"
-if [[ -z "${TARBALL_URL}" ]]; then
-  TARBALL_URL="${BASE}/${VERSION}/${TAR_NAME}"
-elif [[ "${TARBALL_URL}" != http://* && "${TARBALL_URL}" != https://* ]]; then
-  TARBALL_URL="${BASE}/${VERSION}/${TARBALL_URL}"
-fi
-
-TAR_FILE="${TMP_DIR}/${TAR_NAME}"
-echo "[3/7] Downloading ${TARBALL_URL}"
-curl -fL --progress-bar "${TARBALL_URL}" -o "${TAR_FILE}"
-
-if [[ -z "${EXPECTED_SHA}" ]]; then
-  for cs_url in "${BASE}/checksums.txt" "${BASE}/${VERSION}/checksums.txt"; do
-    if curl -fsSL "${cs_url}" -o "${TMP_DIR}/checksums.txt" 2>/dev/null; then
-      EXPECTED_SHA="$(grep " ${TAR_NAME}\$" "${TMP_DIR}/checksums.txt" | awk '{print $1}' | head -n 1 || true)"
-      [[ -n "${EXPECTED_SHA}" ]] && break
-    fi
-  done
-fi
-
-if [[ -z "${EXPECTED_SHA}" ]]; then
-  echo "error: missing SHA-256 checksum for ${TAR_NAME}; refusing unverified install" >&2
-  exit 1
-fi
-
-echo "[4/7] Verifying SHA-256 checksum"
-ACTUAL_SHA="$(sha256_file "${TAR_FILE}")"
-if [[ "${ACTUAL_SHA}" != "${EXPECTED_SHA}" ]]; then
-  echo "error: SHA-256 mismatch (expected=${EXPECTED_SHA}, actual=${ACTUAL_SHA})" >&2
-  exit 1
-fi
-echo "      OK: ${ACTUAL_SHA}"
-
-echo "[5/7] Extracting to ${INSTALL_DIR}/releases/${VERSION}"
+echo "[3/7] Building Go engine on server (${VERSION})"
 RELEASE_DIR="${INSTALL_DIR}/releases/${VERSION}"
+STAGE_DIR="${RELEASE_DIR}.new"
 mkdir -p "${INSTALL_DIR}/releases" "${DATA_DIR}" "${CONFIG_DIR}"
-rm -rf "${RELEASE_DIR}.new"
-mkdir -p "${RELEASE_DIR}.new"
-tar -xzf "${TAR_FILE}" -C "${RELEASE_DIR}.new"
-chmod +x "${RELEASE_DIR}.new/lightr"
+rm -rf "${STAGE_DIR}"
+mkdir -p "${STAGE_DIR}/panel"
+(
+  cd "${SRC_DIR}/engine"
+  GO_BIN="$(command -v go)"
+  GOTOOLCHAIN=auto CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" "${GO_BIN}" build \
+    -trimpath -buildvcs=false \
+    -ldflags="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT}" \
+    -o "${STAGE_DIR}/lightr" ./cmd
+)
+chmod +x "${STAGE_DIR}/lightr"
+echo "      OK: ${STAGE_DIR}/lightr"
 
+echo "[4/7] Building Next.js standalone panel on server"
+(
+  cd "${SRC_DIR}/panel"
+  npm ci --no-audit --no-fund
+  NEXT_TELEMETRY_DISABLED=1 npm run build
+)
+if [[ ! -f "${SRC_DIR}/panel/.next/standalone/server.js" ]]; then
+  echo "error: panel standalone build missing server.js" >&2
+  exit 1
+fi
+cp -a "${SRC_DIR}/panel/.next/standalone/." "${STAGE_DIR}/panel/"
+rm -f "${STAGE_DIR}/panel/.env" "${STAGE_DIR}/panel/.env.local" "${STAGE_DIR}/panel/.env."*.local
+if [[ -d "${SRC_DIR}/panel/.next/static" ]]; then
+  mkdir -p "${STAGE_DIR}/panel/.next/static"
+  cp -a "${SRC_DIR}/panel/.next/static/." "${STAGE_DIR}/panel/.next/static/"
+fi
+if [[ -d "${SRC_DIR}/panel/public" ]]; then
+  mkdir -p "${STAGE_DIR}/panel/public"
+  cp -a "${SRC_DIR}/panel/public/." "${STAGE_DIR}/panel/public/"
+fi
+cp -f "${SRC_DIR}/VERSION" "${STAGE_DIR}/VERSION"
+cp -f "${SRC_DIR}/install.sh" "${STAGE_DIR}/install.sh"
+chmod +x "${STAGE_DIR}/install.sh"
+
+echo "[5/7] Activating ${INSTALL_DIR}/current -> releases/${VERSION}"
 rm -rf "${RELEASE_DIR}"
-mv "${RELEASE_DIR}.new" "${RELEASE_DIR}"
-
+mv "${STAGE_DIR}" "${RELEASE_DIR}"
 ln -sfn "${RELEASE_DIR}" "${INSTALL_DIR}/current"
 ln -sfn "${INSTALL_DIR}/current/lightr" "${BIN_LINK}"
 
@@ -206,14 +243,12 @@ panel_addr: 127.0.0.1:3000
 panel_dir: ${INSTALL_DIR}/current/panel
 internal_socket: /run/lightr/internal.sock
 data_dir: ${DATA_DIR}
-$( [[ -n "${RELEASE_BASE_URL}" ]] && echo "release_base_url: ${BASE}" )
 EOF
   chmod 0600 "${CONFIG_DIR}/config.yaml"
 else
   echo "[6/7] Preserving existing ${CONFIG_DIR}/config.yaml"
 fi
 
-echo "[7/7] Restarting lightr.service and waiting for /healthz"
 cat > "${UNIT_PATH}" <<EOF
 [Unit]
 Description=lightr Unified Control Plane Appliance
@@ -254,29 +289,30 @@ SyslogIdentifier=lightr
 WantedBy=multi-user.target
 EOF
 
+echo "[7/7] Starting lightr.service and waiting for health check"
 systemctl daemon-reload
 systemctl enable lightr >/dev/null 2>&1 || true
 systemctl restart lightr
 
 HEALTH_OK=0
-for i in $(seq 1 20); do
+for i in $(seq 1 25); do
   if curl -fsS http://127.0.0.1:9090/healthz >/dev/null 2>&1; then
     HEALTH_OK=1
-    echo "      OK: /healthz healthy (attempt ${i}/20)"
+    echo "      OK: engine healthy (attempt ${i}/25)"
     break
   fi
-  echo "      waiting for /healthz (${i}/20)..."
+  echo "      waiting for engine (${i}/25)..."
   sleep 1
 done
-
 if [[ "${HEALTH_OK}" -ne 1 ]]; then
   echo "error: lightr failed health check — inspect: journalctl -u lightr -n 50 --no-pager" >&2
   exit 1
 fi
 
+ACCESS_URL="$(resolve_access_url)"
 echo ""
-echo "Installed lightr v${VERSION} (${CHANNEL})"
+echo "Installed lightr v${VERSION} (${BRANCH} @ ${COMMIT}) directly on server"
+echo "  Access URL:       ${ACCESS_URL}"
 echo "  Data preserved:   ${DATA_DIR}"
 echo "  Config preserved: ${CONFIG_DIR}/config.yaml"
 echo "  Service status:   systemctl status lightr --no-pager"
-echo "  First-run setup:  open your server hostname in a browser"
