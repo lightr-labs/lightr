@@ -62,7 +62,7 @@ jobs:
 
   publish_rc:
     needs: verify
-    if: github.repository == 'lightr-labs/lightr' && github.ref == 'refs/heads/rc' && (github.event_name == 'push' || inputs.promote_stable == false)
+    if: false
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -165,7 +165,7 @@ jobs:
 
   promote_stable:
     needs: verify
-    if: github.repository == 'lightr-labs/lightr' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/rc' && inputs.promote_stable == true
+    if: github.repository == 'lightr-labs/lightr' && github.ref == 'refs/heads/rc'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -249,7 +249,11 @@ jobs:
             fi
           done
           cp dist/release/manifest-amd64.json dist/release/manifest.json
+          cp -f install.sh dist/release/install.sh
           (cd dist/release && sha256sum * > checksums.txt)
+
+          # Clean up any stray -rc pre-release/tag so only pure vX.Y.Z exists.
+          gh release delete "${TAG}-rc" --repo lightr-labs/lightr --yes --cleanup-tag >/dev/null 2>&1 || true
 
           PREV_TAG="$(git tag --list 'v*' --sort=-creatordate | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -vxF "$TAG" | head -n1 || true)"
           bash .github/actions/release-notes/generate.sh \
@@ -265,7 +269,7 @@ jobs:
           gh release create "$TAG" dist/release/* \
             --repo lightr-labs/lightr \
             --target "$GITHUB_SHA" \
-            --title "light ${VER}" \
+            --title "v${VER}" \
             --prerelease=false \
             --latest \
             --notes-file dist/release/notes.md
