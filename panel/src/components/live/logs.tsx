@@ -35,8 +35,9 @@ type SourceKind = "service" | "job";
 type Channel = "all" | "stdout" | "stderr";
 
 const LEADING_TS_RE = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z)\s+(.*)$/;
+const ERR_RE = /\b(fatal|panic|error|exception|operation not permitted|permission denied)\b|^err\b|\berr:/i;
 const WARN_RE = /\b(warn|warning)\b/i;
-const ERR_RE = /\b(err|error|fatal|panic|operation not permitted|permission denied|exception)\b/i;
+const INFO_RE = /\b(log|info|notice|hint|debug)\s*:/i;
 
 function normalizeLogLine(row: LogLine): { time: string; message: string } {
   const raw = row.line ?? "";
@@ -47,11 +48,23 @@ function normalizeLogLine(row: LogLine): { time: string; message: string } {
   return { time, message };
 }
 
-function lineToneClass(stream: string | undefined, message: string): string {
-  if (ERR_RE.test(message)) return "text-rose-400";
-  if (WARN_RE.test(message)) return "text-amber-300";
-  if (stream === "stderr") return "text-rose-300/90";
-  return "text-zinc-200";
+function classifySeverity(
+  stream: string | undefined,
+  message: string,
+): { badge: string; badgeClass: string; textClass: string } {
+  if (ERR_RE.test(message)) {
+    return { badge: "ERR", badgeClass: "text-rose-400", textClass: "text-rose-400" };
+  }
+  if (WARN_RE.test(message)) {
+    return { badge: "WARN", badgeClass: "text-amber-400", textClass: "text-amber-300" };
+  }
+  if (INFO_RE.test(message)) {
+    return { badge: "LOG", badgeClass: "text-zinc-500", textClass: "text-zinc-200" };
+  }
+  if (stream === "stderr") {
+    return { badge: "LOG", badgeClass: "text-zinc-400", textClass: "text-zinc-200" };
+  }
+  return { badge: "OUT", badgeClass: "text-zinc-500", textClass: "text-zinc-200" };
 }
 
 export function LogsPanel({
@@ -114,7 +127,12 @@ export function LogsPanel({
     url,
     enabled: Boolean(url),
     maxItems: 1000,
-    reconnect: following && (source === "service" || selectedJob?.status === "running" || selectedJob?.status === "queued"),
+    reconnect:
+      following &&
+      (source === "service" ||
+        !selectedJob ||
+        selectedJob.status === "running" ||
+        selectedJob.status === "queued"),
     resetOnReconnect: true,
     dedupeKey: (item) => {
       if (item.event === "heartbeat") return null;
@@ -177,6 +195,14 @@ export function LogsPanel({
           ? "error"
           : "idle";
 
+  const statusLabel =
+    !following
+      ? "Paused"
+      : state === "live"
+        ? "Live"
+        : state === "closed" && source === "job"
+          ? "Complete"
+          : state;
   const showServicePicker = !initialServiceId && services.length > 0;
   const showJobPicker = source === "job" && jobs.length > 0;
 
@@ -281,7 +307,7 @@ export function LogsPanel({
 
         <div className="flex flex-wrap items-center justify-between gap-2 xl:justify-end">
           <div className="flex items-center gap-2">
-            <StateBadge state={statusTone} label={state} />
+            <StateBadge state={statusTone} label={statusLabel} />
             {(state === "error" || state === "closed") && (
               <Button
                 variant="outline"
@@ -406,6 +432,7 @@ export function LogsPanel({
           <div className="flex flex-col">
             {rows.map((row, idx) => {
               const { time, message } = normalizeLogLine(row);
+              const sev = classifySeverity(row.stream, message);
               return (
                 <div
                   key={`${row.seq ?? idx}-${time}-${idx}`}
@@ -421,17 +448,17 @@ export function LogsPanel({
                   )}
                   <span
                     className={cn(
-                      "w-8 shrink-0 select-none text-[10.5px] font-medium uppercase",
-                      row.stream === "stderr" ? "text-rose-400" : "text-zinc-500",
+                      "w-10 shrink-0 select-none text-[10.5px] font-medium uppercase",
+                      sev.badgeClass,
                     )}
                   >
-                    {row.stream === "stderr" ? "ERR" : "OUT"}
+                    {sev.badge}
                   </span>
                   <span
                     className={cn(
                       "min-w-0 flex-1",
                       wrap ? "whitespace-pre-wrap break-words" : "whitespace-pre",
-                      lineToneClass(row.stream, message),
+                      sev.textClass,
                     )}
                   >
                     {message}

@@ -55,6 +55,7 @@ type Result struct {
 	SSLStatus         string       `json:"ssl_status"`
 	SSLIssuer         string       `json:"ssl_issuer,omitempty"`
 	SSLExpiry         string       `json:"ssl_expiry,omitempty"`
+	TLSError          string       `json:"tls_error,omitempty"`
 	Error             string       `json:"error,omitempty"`
 	CheckedAt         string       `json:"checked_at"`
 }
@@ -206,11 +207,19 @@ func BuildChecks(res Result) []CheckItem {
 		}
 	case "error":
 		tlsStatus = "fail"
-		tlsDetail = "Certificate error or expired."
+		if res.TLSError != "" {
+			tlsDetail = res.TLSError
+		} else {
+			tlsDetail = "Certificate error or expired."
+		}
 	default:
 		if res.Status == "verified" || res.Status == "cloudflare_proxied" {
 			tlsStatus = "pending"
-			tlsDetail = "Awaiting certificate issuance."
+			if res.TLSError != "" {
+				tlsDetail = res.TLSError
+			} else {
+				tlsDetail = "Awaiting certificate issuance."
+			}
 		} else if !res.CAAAllowed {
 			tlsStatus = "fail"
 			tlsDetail = "Blocked by CAA policy."
@@ -418,7 +427,7 @@ func (v *Verifier) Check(ctx context.Context, hostname string) Result {
 	res := Classify(host, v4, v6, ips, caa, lerr)
 	res.CNAME = cname
 	if res.Status == "verified" || res.Status == "cloudflare_proxied" {
-		res.SSLIssuer, res.SSLExpiry, res.SSLStatus = ProbeTLS(ctx, host)
+		res.SSLIssuer, res.SSLExpiry, res.SSLStatus, res.TLSError = ProbeTLSDetail(ctx, host)
 	}
 	res.Checks = BuildChecks(res)
 	return res

@@ -297,6 +297,10 @@ func DBInitEnv(engine, user, dbName, password string) []string {
 		if password != "" {
 			out = append(out, "POSTGRES_PASSWORD="+password)
 		}
+		out = append(out,
+			"POSTGRES_HOST_AUTH_METHOD=scram-sha-256",
+			"POSTGRES_INITDB_ARGS=--auth-local=scram-sha-256 --auth-host=scram-sha-256",
+		)
 		return out
 	case "mysql":
 		var out []string

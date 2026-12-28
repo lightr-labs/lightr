@@ -11,7 +11,7 @@ All unidirectional live streams send non-buffering headers (`Cache-Control: no-c
 ## 2. Live Container Runtime Logs Stream (`GET /v1/services/{id}/logs`)
 
 - Implemented in `engine/docker/logs.go` (`StreamServiceLogs`). Demuxes non-TTY Docker streams with `stdcopy.StdCopy`, parses and strips leading Docker RFC3339Nano timestamps via `SplitDockerTimestamp` (emitting one clean timestamp per frame), compiles `search` regex once per stream, guards writes with a mutex, redacts service secrets, emits `15s` keepalive heartbeats, and performs seamless zero-downtime handoff when a deployment replaces the active container (emitting `{"event":"container_switched","old_id":"...","new_id":"...","ts":"..."}` without disconnecting the client).
-- Panel clients replace/deduplicate buffered tail snapshots on reconnect (`resetOnReconnect: true` + `dedupeKey`) so historical lines never duplicate across reconnects.
+- Panel clients replace/deduplicate buffered tail snapshots on reconnect (`resetOnReconnect: true` + `dedupeKey`) so historical lines never duplicate across reconnects. Severity badges classify line content (`FATAL:`/`ERROR:`/`ERR`/`PANIC` -> red `ERR`; `WARN`/`WARNING:` -> amber `WARN`; `LOG:`/`INFO:`/`NOTICE:` and non-error `stderr` -> neutral `LOG`) while keeping the `all`/`out`/`err` stream filter bound to the underlying Docker stream. Project logs open in `Live` following mode by default and stay connected while jobs are `queued`/`running`.
 - Query parameters: `tail` (default `200`), `follow` (default `true`), `since`, `stream` (`all`/`stdout`/`stderr`), `search`. Forwards transparently for remote worker services.
 
 ## 3. Live Domain Access Logs Stream (`GET /v1/domains/{id}/logs`)

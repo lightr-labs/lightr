@@ -18,7 +18,7 @@ Unbuilt local Go runs default safely to `0.0.0-dev`.
 
 ## Three-Branch Release Flow (`test` → `beta` → `rc`)
 
-- **`test` (`.github/workflows/test.yml`)**: Runs on push to `test` and PRs targeting `test`, `beta`, or `rc`. Verifies 3-file parity, runs `go vet`, `-race` tests, and static Linux `amd64`/`arm64` builds injecting `<VERSION>-test`, emits checksums and manifest (`"channel": "test"`), and publishes/updates `v<VERSION>-test` (`prerelease: true`, `make_latest: false`).
+- **`test` (`.github/workflows/test.yml`)**: Unversioned CI verification only — runs on push to `test` and PRs targeting `test`, `beta`, or `rc`. Runs `go vet`, `-race` tests, and static Linux `amd64`/`arm64` build checks (`test-<short_sha>`) with **no versioned tags or GitHub Releases** on `test`. Version parity/scope checks run exclusively for `beta` and `rc` PRs and releases.
 - **`beta` (`.github/workflows/beta.yml`)**: Runs on push to `beta`. Verifies 3-file parity, runs `go vet` and `-race` tests, builds static Linux `amd64`/`arm64` binaries injecting `<VERSION>-beta`, emits checksums and manifest (`"channel": "beta"`), and publishes/updates `v<VERSION>-beta` (`prerelease: true`, `make_latest: false`).
 - **`rc` (`.github/workflows/rc.yml`)**:
   - **RC Pre-Release**: On push to `rc` (or manual dispatch with `promote_stable=false`), verifies parity and version progression, runs `go vet` and `-race` tests, builds static Linux `amd64`/`arm64` binaries injecting `<VERSION>-rc`, emits checksums and manifest (`"channel": "rc"`), and publishes/updates `v<VERSION>-rc` (`prerelease: true`, `make_latest: false`).

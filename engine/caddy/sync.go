@@ -53,6 +53,45 @@ func atomicWriteCertFile(path string, data []byte, perm os.FileMode) error {
 	return nil
 }
 
+// ResolveServiceUpstreams returns concrete ip:port dials for a domain's backing service.
+// When port is 0 ("auto"), it prefers replica port -> service port -> domain port -> 8080 (for
+// auto-port app containers with a live bridge IP) so Caddy routes are never silently dropped.
+func ResolveServiceUpstreams(s core.Service, d core.Domain) []string {
+	resolvePort := func(repPort int) int {
+		if repPort > 0 {
+			return repPort
+		}
+		if s.Port > 0 {
+			return s.Port
+		}
+		if d.Port > 0 {
+			return d.Port
+		}
+		if s.Kind == "app" && s.AutoPort {
+			return 8080
+		}
+		return 0
+	}
+	if reps := core.ParseReplicas(s.ReplicasJSON); len(reps) > 0 {
+		var dials []string
+		for _, rp := range reps {
+			p := resolvePort(rp.Port)
+			if rp.IP != "" && p > 0 {
+				dials = append(dials, fmt.Sprintf("%s:%d", rp.IP, p))
+			}
+		}
+		if len(dials) > 0 {
+			return dials
+		}
+	}
+	if s.ContainerIP != "" {
+		if p := resolvePort(0); p > 0 {
+			return []string{fmt.Sprintf("%s:%d", s.ContainerIP, p)}
+		}
+	}
+	return nil
+}
+
 func (c *Client) Compile(ctx context.Context) (map[string]any, error) {
 	domains, err := c.db.ListDomains(ctx, "")
 	if err != nil {
@@ -77,34 +116,9 @@ func (c *Client) Compile(ctx context.Context) (map[string]any, error) {
 					proxies[d.ID] = sp.Proxy
 				}
 			}
-			if reps := core.ParseReplicas(s.ReplicasJSON); len(reps) > 0 {
-				var dials []string
-				for _, rp := range reps {
-					p := rp.Port
-					if p <= 0 {
-						p = s.Port
-					}
-					if p <= 0 {
-						p = d.Port
-					}
-					if rp.IP != "" && p > 0 {
-						dials = append(dials, fmt.Sprintf("%s:%d", rp.IP, p))
-					}
-				}
-				if len(dials) > 0 {
-					multi[d.ID] = dials
-					upstreams[d.ID] = dials[0]
-					continue
-				}
-			}
-			if s.ContainerIP != "" {
-				port := s.Port
-				if port <= 0 {
-					port = d.Port
-				}
-				if port > 0 {
-					upstreams[d.ID] = fmt.Sprintf("%s:%d", s.ContainerIP, port)
-				}
+			if dials := ResolveServiceUpstreams(s, d); len(dials) > 0 {
+				multi[d.ID] = dials
+				upstreams[d.ID] = dials[0]
 			}
 		}
 	}
