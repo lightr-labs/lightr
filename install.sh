@@ -236,72 +236,119 @@ resolve_access_url() {
   echo "http://<server-ip>"
 }
 
+elapsed_since() {
+  local start="$1"
+  echo "$(( $(date +%s) - start ))s"
+}
+
+INSTALL_START="$(date +%s)"
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/lightr-install.XXXXXX")"
 trap 'rm -rf "${TMP_DIR}"' EXIT
 SRC_DIR="${TMP_DIR}/src"
 
-echo "[1/7] Installing & checking server prerequisites (arch=${ARCH}, branch=${BRANCH})"
+echo "[1/7] Installing & checking server prerequisites (arch=${ARCH}, branch=${BRANCH}, repo=${GIT_REPO})"
+STEP_START="$(date +%s)"
 ensure_base_tools
 ensure_docker
 ensure_caddy
 ensure_node_lts
 ensure_go
+echo "      done in $(elapsed_since "${STEP_START}")"
 
 echo "[2/7] Fetching current ${BRANCH} source files from ${GIT_REPO}"
-git clone --depth 1 --branch "${BRANCH}" "${GIT_REPO}" "${SRC_DIR}"
+STEP_START="$(date +%s)"
+git clone --depth 1 --progress --branch "${BRANCH}" "${GIT_REPO}" "${SRC_DIR}"
 VERSION="$(tr -d '[:space:]' < "${SRC_DIR}/VERSION")"
 COMMIT="$(git -C "${SRC_DIR}" rev-parse --short=7 HEAD)"
-echo "      OK: version=${VERSION} commit=${COMMIT}"
+COMMIT_MSG="$(git -C "${SRC_DIR}" log -1 --format='%s')"
+FILE_COUNT="$(git -C "${SRC_DIR}" ls-files | wc -l | tr -d '[:space:]')"
+echo "      OK: version=${VERSION} commit=${COMMIT} files=${FILE_COUNT} (${COMMIT_MSG})"
+echo "      done in $(elapsed_since "${STEP_START}")"
 
-echo "[3/7] Building Go engine on server (${VERSION})"
 RELEASE_DIR="${INSTALL_DIR}/releases/${VERSION}"
 STAGE_DIR="${RELEASE_DIR}.new"
 mkdir -p "${INSTALL_DIR}/releases" "${DATA_DIR}" "${CONFIG_DIR}"
 rm -rf "${STAGE_DIR}"
 mkdir -p "${STAGE_DIR}/panel"
+
+echo "[3/7] Building Go engine on server (version=${VERSION}, commit=${COMMIT}, arch=linux/${ARCH})"
+STEP_START="$(date +%s)"
+GO_BIN="$(command -v go)"
+echo "      toolchain: $("${GO_BIN}" version)"
+echo "      flags:     CGO_ENABLED=0 GOOS=linux GOARCH=${ARCH} -trimpath -buildvcs=false"
+echo "      output:    ${STAGE_DIR}/lightr"
 (
   cd "${SRC_DIR}/engine"
-  GO_BIN="$(command -v go)"
-  GOTOOLCHAIN=auto CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" "${GO_BIN}" build \
+  echo "      -> downloading/verifying Go modules..."
+  GOTOOLCHAIN=auto "${GO_BIN}" mod download 2>&1 | sed 's/^/         [go-mod] /'
+  echo "      -> compiling engine packages (./cmd)..."
+  GOTOOLCHAIN=auto CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" "${GO_BIN}" build -v \
     -trimpath -buildvcs=false \
     -ldflags="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT}" \
-    -o "${STAGE_DIR}/lightr" ./cmd
+    -o "${STAGE_DIR}/lightr" ./cmd 2>&1 | sed 's/^/         [go] /'
 )
 chmod +x "${STAGE_DIR}/lightr"
-echo "      OK: ${STAGE_DIR}/lightr"
+BIN_SIZE="$(du -h "${STAGE_DIR}/lightr" | awk '{print $1}')"
+if need_cmd sha256sum; then
+  BIN_SHA="$(sha256sum "${STAGE_DIR}/lightr" | awk '{print $1}')"
+else
+  BIN_SHA="$(shasum -a 256 "${STAGE_DIR}/lightr" | awk '{print $1}')"
+fi
+echo "      OK: ${STAGE_DIR}/lightr (${BIN_SIZE}, sha256=${BIN_SHA:0:16}...)"
+echo "      done in $(elapsed_since "${STEP_START}")"
 
 echo "[4/7] Building Next.js standalone panel on server"
+STEP_START="$(date +%s)"
+echo "      runtime:   Node.js $(node -v), npm v$(npm -v)"
+echo "      source:    ${SRC_DIR}/panel"
+echo "      output:    ${STAGE_DIR}/panel"
 (
   cd "${SRC_DIR}/panel"
-  npm ci --no-audit --no-fund
+  echo "      -> installing dependencies (npm ci --no-audit --no-fund)..."
+  npm ci --no-audit --no-fund --progress=true
+  echo "      -> compiling Next.js standalone production bundle (npm run build)..."
   NEXT_TELEMETRY_DISABLED=1 npm run build
 )
 if [[ ! -f "${SRC_DIR}/panel/.next/standalone/server.js" ]]; then
   echo "error: panel standalone build missing server.js" >&2
   exit 1
 fi
+echo "      -> staging standalone server.js..."
 cp -a "${SRC_DIR}/panel/.next/standalone/." "${STAGE_DIR}/panel/"
+echo "      -> stripping local .env* files from staged panel..."
 rm -f "${STAGE_DIR}/panel/.env" "${STAGE_DIR}/panel/.env.local" "${STAGE_DIR}/panel/.env."*.local
 if [[ -d "${SRC_DIR}/panel/.next/static" ]]; then
+  echo "      -> copying .next/static assets..."
   mkdir -p "${STAGE_DIR}/panel/.next/static"
   cp -a "${SRC_DIR}/panel/.next/static/." "${STAGE_DIR}/panel/.next/static/"
 fi
 if [[ -d "${SRC_DIR}/panel/public" ]]; then
+  echo "      -> copying public/ assets..."
   mkdir -p "${STAGE_DIR}/panel/public"
   cp -a "${SRC_DIR}/panel/public/." "${STAGE_DIR}/panel/public/"
 fi
 cp -f "${SRC_DIR}/VERSION" "${STAGE_DIR}/VERSION"
 cp -f "${SRC_DIR}/install.sh" "${STAGE_DIR}/install.sh"
 chmod +x "${STAGE_DIR}/install.sh"
+PANEL_SIZE="$(du -sh "${STAGE_DIR}/panel" | awk '{print $1}')"
+echo "      OK: staged panel (${PANEL_SIZE}, server.js verified)"
+echo "      done in $(elapsed_since "${STEP_START}")"
 
 echo "[5/7] Activating ${INSTALL_DIR}/current -> releases/${VERSION}"
+STEP_START="$(date +%s)"
+if [[ -L "${INSTALL_DIR}/current" ]]; then
+  echo "      previous:  $(readlink -f "${INSTALL_DIR}/current" 2>/dev/null || readlink "${INSTALL_DIR}/current")"
+fi
 rm -rf "${RELEASE_DIR}"
 mv "${STAGE_DIR}" "${RELEASE_DIR}"
 ln -sfn "${RELEASE_DIR}" "${INSTALL_DIR}/current"
 ln -sfn "${INSTALL_DIR}/current/lightr" "${BIN_LINK}"
+echo "      symlink:   ${INSTALL_DIR}/current -> ${RELEASE_DIR}"
+echo "      binary:    ${BIN_LINK} -> ${INSTALL_DIR}/current/lightr"
+echo "      done in $(elapsed_since "${STEP_START}")"
 
 if [[ ! -f "${CONFIG_DIR}/config.yaml" ]]; then
-  echo "[6/7] Writing initial ${CONFIG_DIR}/config.yaml"
+  echo "[6/7] Writing initial ${CONFIG_DIR}/config.yaml and systemd unit"
   cat > "${CONFIG_DIR}/config.yaml" <<EOF
 api_addr: 127.0.0.1:9090
 panel_addr: 127.0.0.1:3000
@@ -310,8 +357,11 @@ internal_socket: /run/lightr/internal.sock
 data_dir: ${DATA_DIR}
 EOF
   chmod 0600 "${CONFIG_DIR}/config.yaml"
+  echo "      api_addr=127.0.0.1:9090 panel_addr=127.0.0.1:3000 data_dir=${DATA_DIR}"
+  echo "      internal_socket=/run/lightr/internal.sock mode=0600"
 else
-  echo "[6/7] Preserving existing ${CONFIG_DIR}/config.yaml"
+  echo "[6/7] Preserving existing ${CONFIG_DIR}/config.yaml and refreshing systemd unit"
+  echo "      config:    ${CONFIG_DIR}/config.yaml (preserved)"
 fi
 
 cat > "${UNIT_PATH}" <<EOF
@@ -353,17 +403,23 @@ SyslogIdentifier=lightr
 [Install]
 WantedBy=multi-user.target
 EOF
+echo "      unit:      ${UNIT_PATH} (updated)"
 
-echo "[7/7] Starting lightr.service and waiting for health check"
+echo "[7/7] Starting lightr.service and verifying health checks"
+STEP_START="$(date +%s)"
+echo "      -> systemctl daemon-reload"
 systemctl daemon-reload
+echo "      -> systemctl enable lightr"
 systemctl enable lightr >/dev/null 2>&1 || true
+echo "      -> systemctl restart lightr"
 systemctl restart lightr
 
 HEALTH_OK=0
+HEALTH_BODY=""
 for i in $(seq 1 25); do
-  if curl -fsS http://127.0.0.1:9090/healthz >/dev/null 2>&1; then
+  if HEALTH_BODY="$(curl -fsS --max-time 2 http://127.0.0.1:9090/healthz 2>/dev/null)"; then
     HEALTH_OK=1
-    echo "      OK: engine healthy (attempt ${i}/25)"
+    echo "      OK: engine /healthz healthy (attempt ${i}/25): ${HEALTH_BODY}"
     break
   fi
   echo "      waiting for engine (${i}/25)..."
@@ -373,11 +429,19 @@ if [[ "${HEALTH_OK}" -ne 1 ]]; then
   echo "error: lightr failed health check — inspect: journalctl -u lightr -n 50 --no-pager" >&2
   exit 1
 fi
+PANEL_CODE="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1:3000/ || echo "000")"
+echo "      panel:     http://127.0.0.1:3000/ (HTTP ${PANEL_CODE})"
+CADDY_STATE="$(systemctl is-active caddy 2>/dev/null || echo "unknown")"
+echo "      caddy:     ${CADDY_STATE}"
+echo "      done in $(elapsed_since "${STEP_START}")"
 
 ACCESS_URL="$(resolve_access_url)"
 echo ""
-echo "Installed lightr v${VERSION} (${BRANCH} @ ${COMMIT}) directly on server"
+echo "Installed lightr v${VERSION} (${BRANCH} @ ${COMMIT}) directly on server in $(elapsed_since "${INSTALL_START}")"
 echo "  Access URL:       ${ACCESS_URL}"
+echo "  Engine binary:    ${BIN_LINK} (${BIN_SIZE})"
+echo "  Panel bundle:     ${INSTALL_DIR}/current/panel (${PANEL_SIZE})"
+echo "  Toolchains:       $("${GO_BIN}" version | awk '{print $3}'), Node.js $(node -v), npm v$(npm -v)"
 echo "  Data preserved:   ${DATA_DIR}"
 echo "  Config preserved: ${CONFIG_DIR}/config.yaml"
 echo "  Service status:   systemctl status lightr --no-pager"
