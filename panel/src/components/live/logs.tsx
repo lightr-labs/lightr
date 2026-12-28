@@ -35,7 +35,8 @@ type SourceKind = "service" | "job";
 type Channel = "all" | "stdout" | "stderr";
 
 const LEADING_TS_RE = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z)\s+(.*)$/;
-const ERR_RE = /\b(fatal|panic|error|exception|operation not permitted|permission denied)\b|^err\b|\berr:/i;
+const ERR_RE =
+  /\b(fatal|panic|crit(?:ical)?|error|exception|operation not permitted|permission denied)\b|\bexit(?:ed)?\s+(?:with\s+)?(?:code|status)\s+[1-9]\d*\b|^err\b|\berr:/i;
 const WARN_RE = /\b(warn|warning)\b/i;
 const INFO_RE = /\b(log|info|notice|hint|debug)\s*:/i;
 
@@ -51,20 +52,20 @@ function normalizeLogLine(row: LogLine): { time: string; message: string } {
 function classifySeverity(
   stream: string | undefined,
   message: string,
-): { badge: string; badgeClass: string; textClass: string } {
+): { level: "error" | "warn" | "info"; badge: string; badgeClass: string; textClass: string } {
   if (ERR_RE.test(message)) {
-    return { badge: "ERR", badgeClass: "text-rose-400", textClass: "text-rose-400" };
+    return { level: "error", badge: "ERR", badgeClass: "text-rose-400", textClass: "text-rose-400" };
   }
   if (WARN_RE.test(message)) {
-    return { badge: "WARN", badgeClass: "text-amber-400", textClass: "text-amber-300" };
+    return { level: "warn", badge: "WARN", badgeClass: "text-amber-400", textClass: "text-amber-300" };
   }
   if (INFO_RE.test(message)) {
-    return { badge: "LOG", badgeClass: "text-zinc-500", textClass: "text-zinc-200" };
+    return { level: "info", badge: "LOG", badgeClass: "text-zinc-500", textClass: "text-zinc-200" };
   }
   if (stream === "stderr") {
-    return { badge: "LOG", badgeClass: "text-zinc-400", textClass: "text-zinc-200" };
+    return { level: "info", badge: "LOG", badgeClass: "text-zinc-400", textClass: "text-zinc-200" };
   }
-  return { badge: "OUT", badgeClass: "text-zinc-500", textClass: "text-zinc-200" };
+  return { level: "info", badge: "OUT", badgeClass: "text-zinc-500", textClass: "text-zinc-200" };
 }
 
 export function LogsPanel({
@@ -117,11 +118,11 @@ export function LogsPanel({
     const qs = new URLSearchParams({
       tail,
       follow: following ? "true" : "false",
-      stream: channel,
+      stream: "all",
     });
     if (search.trim()) qs.set("search", search.trim());
     return `/api/engine/v1/services/${encodeURIComponent(effectiveServiceId)}/logs?${qs.toString()}`;
-  }, [source, effectiveServiceId, effectiveJobId, hasContainer, tail, following, channel, search]);
+  }, [source, effectiveServiceId, effectiveJobId, hasContainer, tail, following, search]);
 
   const { items, state, error, clear, retry } = useStream<LogLine>({
     url,
@@ -144,7 +145,12 @@ export function LogsPanel({
     const needle = search.trim().toLowerCase();
     return items.filter((item) => {
       if (item.event === "heartbeat") return false;
-      if (channel !== "all" && item.stream && item.stream !== channel) return false;
+      const { message } = normalizeLogLine(item);
+      if (channel !== "all") {
+        const sev = classifySeverity(item.stream, message);
+        if (channel === "stderr" && sev.level !== "error") return false;
+        if (channel === "stdout" && sev.level === "error") return false;
+      }
       if (source === "job" && needle) {
         return (item.line ?? "").toLowerCase().includes(needle);
       }
@@ -162,8 +168,9 @@ export function LogsPanel({
     rows
       .map((row) => {
         const { time, message } = normalizeLogLine(row);
+        const sev = classifySeverity(row.stream, message);
         const prefix = showTimestamps ? `${time} ` : "";
-        return `${prefix}[${row.stream === "stderr" ? "ERR" : "OUT"}] ${message}`;
+        return `${prefix}[${sev.badge}] ${message}`;
       })
       .join("\n");
 
@@ -187,21 +194,25 @@ export function LogsPanel({
   };
 
   const statusTone =
-    state === "live"
-      ? "running"
-      : state === "connecting" || state === "reconnecting"
-        ? "pending"
-        : state === "error"
-          ? "error"
-          : "idle";
+    !following
+      ? "idle"
+      : source === "job" && state === "closed"
+        ? "idle"
+        : state === "live" || state === "paused"
+          ? "running"
+          : state === "connecting" || state === "reconnecting"
+            ? "pending"
+            : state === "error"
+              ? "error"
+              : "idle";
 
   const statusLabel =
     !following
       ? "Paused"
-      : state === "live"
-        ? "Live"
-        : state === "closed" && source === "job"
-          ? "Complete"
+      : source === "job" && state === "closed"
+        ? "Complete"
+        : state === "live" || state === "paused"
+          ? "Live"
           : state;
   const showServicePicker = !initialServiceId && services.length > 0;
   const showJobPicker = source === "job" && jobs.length > 0;
@@ -342,7 +353,7 @@ export function LogsPanel({
                 data-icon="inline-start"
                 strokeWidth={1.75}
               />
-              {following ? "Pause" : "Follow"}
+              {following ? "Pause" : "Resume"}
             </Button>
             <Button
               variant={wrap ? "secondary" : "ghost"}

@@ -400,7 +400,7 @@ export function AttachDomains({
                   </div>
                 </div>
                 {override?.error && (
-                  <div className="rounded-md border border-destructive/30 bg-destructive/5 px-2.5 py-1.5 font-mono text-[11px] text-destructive">
+                  <div className="rounded-md border border-destructive/30 bg-destructive/5 px-2.5 py-1.5 font-mono text-[11px] text-destructive break-words [overflow-wrap:anywhere]">
                     {override.error}
                   </div>
                 )}

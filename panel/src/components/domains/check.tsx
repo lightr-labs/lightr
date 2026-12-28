@@ -492,7 +492,7 @@ export function DnsInlineCheck({
       </div>
 
       {errorText && (
-        <div className="rounded-md border border-status-unreachable/30 bg-status-unreachable/8 px-2.5 py-1.5 text-[11px] text-status-unreachable">
+        <div className="rounded-md border border-status-unreachable/30 bg-status-unreachable/8 px-2.5 py-1.5 text-[11px] text-status-unreachable break-words [overflow-wrap:anywhere]">
           {errorText}
         </div>
       )}
@@ -510,7 +510,7 @@ export function DnsInlineCheck({
               />
               <div className="min-w-0 flex-1">
                 <span className="font-medium text-foreground">{chk.label}</span>
-                <span className="ml-1.5 break-words text-muted-foreground">{chk.detail}</span>
+                <span className="ml-1.5 break-words [overflow-wrap:anywhere] text-muted-foreground">{chk.detail}</span>
               </div>
             </div>
           ))}

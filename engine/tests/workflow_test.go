@@ -923,3 +923,58 @@ func TestPostgresSCRAMAuthAndCaddyAutoPortTLS(t *testing.T) {
 		t.Fatalf("compiled caddy config must omit empty ACME email: %s", js)
 	}
 }
+
+func TestCaddySyncFallbackOnUnwritableAccessLog(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	db, err := core.Open(ctx, filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer db.Close()
+
+	var mu sync.Mutex
+	var bodies []string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/load" || r.Method != http.MethodPost {
+			http.NotFound(w, r)
+			return
+		}
+		var raw bytes.Buffer
+		_, _ = raw.ReadFrom(r.Body)
+		mu.Lock()
+		attempt := len(bodies) + 1
+		bodies = append(bodies, raw.String())
+		mu.Unlock()
+		if attempt == 1 {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"loading config: loading new config: setting up custom log 'lightr_access': opening log writer using &logging.FileWriter{Filename:\"/var/lib/lightr/logs/caddy-access.log\"}: mkdir /var/lib/lightr/logs: permission denied"}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ts.Close()
+
+	cfg := &config.Config{
+		DataDir:       dir,
+		CaddyAdminURL: ts.URL,
+		Hostname:      "api.example.com",
+		APIAddr:       "127.0.0.1:9090",
+	}
+	client := caddy.NewClient(cfg, db, nil)
+	if err := client.Sync(ctx); err != nil {
+		t.Fatalf("expected Sync to recover cleanly without lightr_access log, got: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(bodies) != 2 {
+		t.Fatalf("expected 2 POST /load attempts (initial + fallback), got %d", len(bodies))
+	}
+	if !strings.Contains(bodies[0], "lightr_access") {
+		t.Fatalf("expected first POST /load payload to include lightr_access: %s", bodies[0])
+	}
+	if strings.Contains(bodies[1], "lightr_access") || strings.Contains(bodies[1], `"logging"`) {
+		t.Fatalf("expected retry POST /load payload to omit lightr_access and logging: %s", bodies[1])
+	}
+}

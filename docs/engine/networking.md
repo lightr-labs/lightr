@@ -52,7 +52,7 @@ Supported `rules.kind` values compiled to Caddy handlers:
 - `htaccess` is skipped in Caddy JSON and synced to disk under `mounts/<service-id>/.htaccess` (`files/htaccess.go`).
 - `HasRateLimit` inspects `caddy list-modules` for `http.handlers.rate_limit`. When absent, `rate_limit` compiles safely to a response header (`X-Lightr-RateLimit-Policy`) so Caddy never rejects the config.
 
-JSON access logs are written to `<data-dir>/logs/caddy-access.log` with rotation (`roll_size_mb: 10`, `roll_keep: 5`).
+JSON access logs prefer `/var/log/caddy/lightr-access.log` when writable/present on Linux (falling back to `<data-dir>/logs/caddy-access.log`) with rotation (`roll_size_mb: 10`, `roll_keep: 5`). If Caddy rejects `POST /load` due to an unwritable custom log path (`permission denied`, `read-only file system`, or `no such file or directory`), `caddy.Client.Sync` strips the optional `lightr_access` log block and retries immediately so routing and ACME TLS never fail.
 
 ## DNS Verifier (`engine/dns/`)
 

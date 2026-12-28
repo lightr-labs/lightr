@@ -274,7 +274,7 @@ func isAccessLogPermErr(err error) bool {
 		return false
 	}
 	low := strings.ToLower(err.Error())
-	return strings.Contains(low, "lightr_access") &&
+	return (strings.Contains(low, "lightr_access") || strings.Contains(low, "setting up custom log")) &&
 		(strings.Contains(low, "permission denied") || strings.Contains(low, "read-only file system") || strings.Contains(low, "no such file or directory"))
 }
 
