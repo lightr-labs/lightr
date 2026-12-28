@@ -213,6 +213,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/system/backups/{id}/analyze", s.requireRole("owner", s.analyzeSystemBackup))
 	s.mux.HandleFunc("POST /v1/system/backups/{id}/restore", s.requireRole("owner", s.restoreSystemBackup))
 
+	s.mux.HandleFunc("GET /internal/caddy/ask", s.caddyAsk)
 	s.mux.HandleFunc("GET /v1/preview/ask", s.rateLimit(s.previewAsk))
 	s.mux.HandleFunc("GET /v1/preview/auth", s.previewAuth)
 	s.mux.HandleFunc("GET /v1/preview/handoff", s.previewHandoff)
@@ -408,6 +409,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /v1/services/{id}/connection", s.auth(s.serviceConnection))
 	s.mux.HandleFunc("PATCH /v1/services/{id}/access", s.auth(s.updateServiceAccess))
 	s.mux.HandleFunc("GET /v1/services/{id}/logs", s.auth(s.serviceLogs))
+	s.mux.HandleFunc("/v1/services/{id}/preview-proxy", s.auth(s.servicePreviewProxy))
+	s.mux.HandleFunc("/v1/services/{id}/preview-proxy/{rest...}", s.auth(s.servicePreviewProxy))
 	s.mux.HandleFunc("POST /v1/projects/{id}/deploy", s.auth(s.deployService))
 	s.mux.HandleFunc("POST /v1/projects/{id}/start", s.auth(s.serviceAction("start")))
 	s.mux.HandleFunc("POST /v1/projects/{id}/stop", s.auth(s.serviceAction("stop")))

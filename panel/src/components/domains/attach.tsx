@@ -73,7 +73,6 @@ export function AttachDomains({
 
   const [exposeDraft, setExposeDraft] = useState<boolean | null>(null);
   const [extPortDraft, setExtPortDraft] = useState<string | null>(null);
-  const [tlsDraft, setTlsDraft] = useState<boolean | null>(null);
   const [restartNeeded, setRestartNeeded] = useState(false);
 
   const exposeExternal = exposeDraft ?? Boolean(connection?.expose_external);
@@ -82,7 +81,7 @@ export function AttachDomains({
     (connection?.external_port && connection.external_port > 0
       ? String(connection.external_port)
       : "");
-  const tlsEnabled = tlsDraft ?? (connection?.tls_enabled ?? true);
+  const tlsEnabled = Boolean(connection?.tls_enabled);
 
   const onAddDomain = async () => {
     const host = hostname.trim();
@@ -113,16 +112,15 @@ export function AttachDomains({
         id: serviceId,
         expose_external: exposeExternal,
         external_port: exposeExternal ? parsedPort : 0,
-        tls_enabled: exposeExternal ? tlsEnabled : false,
+        tls_enabled: false,
       });
       setExposeDraft(null);
       setExtPortDraft(null);
-      setTlsDraft(null);
       setRestartNeeded(Boolean(res.restart_required));
       toast.success(
         res.expose_external
-          ? `External TCP access assigned to port ${res.external_port}.`
-          : "External TCP access disabled.",
+          ? `External TCP active on 0.0.0.0:${res.external_port}.`
+          : "External TCP access disabled and host port closed.",
       );
     } catch (err) {
       toast.error(errorMessage(err));
@@ -221,9 +219,11 @@ export function AttachDomains({
                     className="h-8 font-mono text-xs"
                   />
                 </div>
-                <div className="flex items-center justify-between rounded-md border px-3 py-2 text-xs sm:mt-5">
-                  <span>Require TLS</span>
-                  <Switch checked={tlsEnabled} onCheckedChange={setTlsDraft} />
+                <div className="flex items-center justify-between rounded-md border bg-muted/30 px-3 py-2 text-xs sm:mt-5">
+                  <span className="text-muted-foreground">Transport</span>
+                  <span className="font-mono text-[11px] text-foreground">
+                    {tlsEnabled ? "TCP + TLS" : "Direct TCP (no TLS)"}
+                  </span>
                 </div>
               </div>
 
@@ -243,14 +243,16 @@ export function AttachDomains({
                       <HugeiconsIcon icon={Copy01Icon} className="size-3 text-muted-foreground" strokeWidth={1.75} />
                     </button>
                   </div>
-                  {connection?.external_url && (
+                  {(connection?.external_domain_url || connection?.external_url) && (
                     <div className="flex flex-col gap-1 border-t pt-2">
                       <div className="flex items-center justify-between">
-                        <span className="text-muted-foreground">External URI</span>
+                        <span className="text-muted-foreground">
+                          {connection?.external_domain ? "Custom domain URI" : "External URI"}
+                        </span>
                         <button
                           type="button"
                           onClick={() => {
-                            void navigator.clipboard.writeText(connection.external_url ?? "");
+                            void navigator.clipboard.writeText(connection.external_domain_url || connection.external_url || "");
                             toast.success("Copied external URI.");
                           }}
                           className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground"
@@ -260,7 +262,29 @@ export function AttachDomains({
                         </button>
                       </div>
                       <code className="block truncate font-mono text-[11px] text-foreground">
-                        {connection.external_url.replace(/:([^:@/]+)@/, ":••••••@")}
+                        {(connection.external_domain_url || connection.external_url || "").replace(/:([^:@/]+)@/, ":••••••@")}
+                      </code>
+                    </div>
+                  )}
+                  {(connection?.external_ip_uri || connection?.external_ip_url) &&
+                    (connection.external_ip_uri || connection.external_ip_url) !== (connection.external_domain_url || connection.external_url) && (
+                    <div className="flex flex-col gap-1 border-t pt-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-muted-foreground">Public IP URI</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void navigator.clipboard.writeText(connection.external_ip_uri || connection.external_ip_url || "");
+                            toast.success("Copied Public IP URI.");
+                          }}
+                          className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground"
+                        >
+                          <HugeiconsIcon icon={Copy01Icon} className="size-3" strokeWidth={1.75} />
+                          Copy
+                        </button>
+                      </div>
+                      <code className="block truncate font-mono text-[11px] text-foreground">
+                        {(connection.external_ip_uri || connection.external_ip_url || "").replace(/:([^:@/]+)@/, ":••••••@")}
                       </code>
                     </div>
                   )}

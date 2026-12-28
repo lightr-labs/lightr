@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"net/http/httputil"
 	"net/url"
 	"strings"
 	"sync"
@@ -137,9 +138,17 @@ func (s *Server) previewConfig(ctx context.Context) (base string, verified bool,
 	return base, verified, dnsProvID
 }
 
+func (s *Server) previewTLSMode(dnsProvID string) string {
+	if strings.TrimSpace(dnsProvID) != "" {
+		return "dns01"
+	}
+	return "on_demand_http01"
+}
+
 func (s *Server) getPreviewDomain(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	base, verified, dnsProvID := s.previewConfig(ctx)
+	tlsMode := s.previewTLSMode(dnsProvID)
 	var v4, v6, serverHost string
 	if s.d.DNS != nil {
 		v4, v6 = s.d.DNS.PublicIPs(ctx)
@@ -151,6 +160,7 @@ func (s *Server) getPreviewDomain(w http.ResponseWriter, r *http.Request) {
 		"wildcard_domain":  base,
 		"verified":         verified,
 		"dns_provider_id":  dnsProvID,
+		"tls_mode":         tlsMode,
 		"server_ipv4":      v4,
 		"server_ipv6":      v6,
 		"server_hostname":  serverHost,
@@ -158,7 +168,7 @@ func (s *Server) getPreviewDomain(w http.ResponseWriter, r *http.Request) {
 	}
 	wantCheck := r.URL.Query().Get("check") == "1" || r.URL.Query().Get("check") == "true"
 	if wantCheck && base != "" && s.d.DNS != nil {
-		chk := s.enrichDNSResult(s.d.DNS.CheckWildcard(ctx, base))
+		chk := s.enrichDNSResult(s.d.DNS.CheckWildcardWithMode(ctx, base, tlsMode))
 		resp["check"] = chk
 		resp["verified"] = chk.Status == "verified" || chk.Status == "cloudflare_proxied"
 	}
@@ -180,6 +190,8 @@ func (s *Server) setPreviewDomain(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "wildcard_domain is required")
 		return
 	}
+	dnsProvID := strings.TrimSpace(req.DNSProviderID)
+	tlsMode := s.previewTLSMode(dnsProvID)
 	var v4, v6, serverHost string
 	if s.d.DNS != nil {
 		v4, v6 = s.d.DNS.PublicIPs(r.Context())
@@ -192,7 +204,7 @@ func (s *Server) setPreviewDomain(w http.ResponseWriter, r *http.Request) {
 	if req.Verified != nil {
 		verified = *req.Verified
 	} else if s.d.DNS != nil {
-		res := s.enrichDNSResult(s.d.DNS.CheckWildcard(r.Context(), base))
+		res := s.enrichDNSResult(s.d.DNS.CheckWildcardWithMode(r.Context(), base, tlsMode))
 		chk = &res
 		verified = res.Status == "verified" || res.Status == "cloudflare_proxied"
 	}
@@ -202,14 +214,15 @@ func (s *Server) setPreviewDomain(w http.ResponseWriter, r *http.Request) {
 		verStr = "true"
 	}
 	_, _ = s.d.DB.SetSetting(r.Context(), settingPreviewVer, verStr)
-	_, _ = s.d.DB.SetSetting(r.Context(), settingPreviewDNS, strings.TrimSpace(req.DNSProviderID))
+	_, _ = s.d.DB.SetSetting(r.Context(), settingPreviewDNS, dnsProvID)
 	if s.d.Caddy != nil {
 		_ = s.d.Caddy.Sync(r.Context())
 	}
 	resp := map[string]any{
 		"wildcard_domain":  base,
 		"verified":         verified,
-		"dns_provider_id":  strings.TrimSpace(req.DNSProviderID),
+		"dns_provider_id":  dnsProvID,
+		"tls_mode":         tlsMode,
 		"server_ipv4":      v4,
 		"server_ipv6":      v6,
 		"server_hostname":  serverHost,
@@ -290,20 +303,136 @@ func (s *Server) deletePreview(w http.ResponseWriter, r *http.Request) {
 	delResp(w, err)
 }
 
-// previewAsk is Caddy's internal On-Demand TLS ask endpoint.
-// Approves ONLY hostnames matching an active registered preview domain.
-func (s *Server) previewAsk(w http.ResponseWriter, r *http.Request) {
-	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(r.URL.Query().Get("domain"))), ".")
-	if host == "" {
-		writeErr(w, http.StatusForbidden, "domain required")
+func (s *Server) isAllowedPreviewHost(ctx context.Context, rawHost string) bool {
+	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(rawHost)), ".")
+	if host == "" || strings.Contains(host, "*") {
+		return false
+	}
+	dom, err := s.d.DB.GetDomainByHostname(ctx, host)
+	if err != nil || dom.Kind != "preview" {
+		return false
+	}
+	if _, err := s.d.DB.GetService(ctx, dom.ServiceID); err != nil {
+		return false
+	}
+	if base, _, _ := s.previewConfig(ctx); base != "" {
+		cleanBase := strings.TrimSuffix(strings.TrimPrefix(strings.ToLower(strings.TrimSpace(base)), "*."), ".")
+		if cleanBase != "" && !strings.HasSuffix(host, "."+cleanBase) {
+			return false
+		}
+	}
+	return true
+}
+
+// caddyAsk is Caddy's strict loopback-only On-Demand TLS allowlist endpoint (/internal/caddy/ask).
+// Approves ONLY registered active project preview subdomains under the configured base domain.
+func (s *Server) caddyAsk(w http.ResponseWriter, r *http.Request) {
+	if !isLoopbackPeer(r) {
+		writeErr(w, http.StatusForbidden, "loopback only")
 		return
 	}
-	dom, err := s.d.DB.GetDomainByHostname(r.Context(), host)
-	if err != nil || dom.Kind != "preview" {
+	if !s.isAllowedPreviewHost(r.Context(), r.URL.Query().Get("domain")) {
 		writeErr(w, http.StatusForbidden, "domain not registered as active preview")
 		return
 	}
 	w.WriteHeader(http.StatusOK)
+}
+
+// previewAsk is Caddy's internal On-Demand TLS ask endpoint.
+// Approves ONLY hostnames matching an active registered preview domain.
+func (s *Server) previewAsk(w http.ResponseWriter, r *http.Request) {
+	if !s.isAllowedPreviewHost(r.Context(), r.URL.Query().Get("domain")) {
+		writeErr(w, http.StatusForbidden, "domain not registered as active preview")
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+// StripFrameBlockingCSP removes frame-ancestors directives from a CSP header value
+// while preserving all other security directives.
+func StripFrameBlockingCSP(raw string) string {
+	if strings.TrimSpace(raw) == "" {
+		return ""
+	}
+	parts := strings.Split(raw, ";")
+	kept := make([]string, 0, len(parts))
+	for _, p := range parts {
+		t := strings.TrimSpace(p)
+		if t == "" {
+			continue
+		}
+		low := strings.ToLower(t)
+		if low == "frame-ancestors" || strings.HasPrefix(low, "frame-ancestors ") {
+			continue
+		}
+		kept = append(kept, t)
+	}
+	return strings.Join(kept, "; ")
+}
+
+func (s *Server) servicePreviewProxy(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	sv, ok := s.requireServiceAccess(w, r, id, "viewer")
+	if !ok {
+		return
+	}
+	if s.forwardIfRemote(w, r, sv) {
+		return
+	}
+	dials := caddy.ResolveServiceUpstreams(*sv, core.Domain{Port: sv.Port})
+	if len(dials) == 0 {
+		writeErr(w, http.StatusServiceUnavailable, "no active container upstream")
+		return
+	}
+	target, err := url.Parse("http://" + dials[0])
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, "invalid upstream address")
+		return
+	}
+	prefix := "/v1/services/" + id + "/preview-proxy"
+	panelPrefix := "/api/preview/" + id
+
+	rp := httputil.NewSingleHostReverseProxy(target)
+	rp.Transport = &http.Transport{
+		DialContext:           (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
+		ResponseHeaderTimeout: 30 * time.Second,
+		IdleConnTimeout:       30 * time.Second,
+	}
+	origDir := rp.Director
+	rp.Director = func(req *http.Request) {
+		origDir(req)
+		trimmed := strings.TrimPrefix(req.URL.Path, prefix)
+		if trimmed == "" || !strings.HasPrefix(trimmed, "/") {
+			trimmed = "/" + trimmed
+		}
+		req.URL.Path = trimmed
+		req.URL.RawPath = ""
+		req.Host = target.Host
+		req.Header.Set("X-Forwarded-Proto", "http")
+		req.Header.Set("X-Forwarded-Prefix", panelPrefix)
+	}
+	rp.ModifyResponse = func(resp *http.Response) error {
+		resp.Header.Del("X-Frame-Options")
+		for _, hdr := range []string{"Content-Security-Policy", "Content-Security-Policy-Report-Only"} {
+			if val := resp.Header.Get(hdr); val != "" {
+				cleaned := StripFrameBlockingCSP(val)
+				if cleaned == "" {
+					resp.Header.Del(hdr)
+				} else {
+					resp.Header.Set(hdr, cleaned)
+				}
+			}
+		}
+		if loc := resp.Header.Get("Location"); strings.HasPrefix(loc, "/") && !strings.HasPrefix(loc, "//") && !strings.HasPrefix(loc, panelPrefix) {
+			resp.Header.Set("Location", panelPrefix+loc)
+		}
+		resp.Header.Set("Cache-Control", "no-store")
+		return nil
+	}
+	rp.ErrorHandler = func(rw http.ResponseWriter, _ *http.Request, pErr error) {
+		writeErr(rw, http.StatusBadGateway, "preview upstream unavailable: "+pErr.Error())
+	}
+	rp.ServeHTTP(w, r)
 }
 
 func (s *Server) activeSessionFromRequest(r *http.Request) (*core.Session, *core.User) {

@@ -84,7 +84,8 @@ All HTTP routes are registered in `engine/api/server.go` using standard-library 
 | `PUT` | `/v1/preview/domain` | Owner-only sets/verifies wildcard preview base domain and syncs Caddy |
 | `POST` | `/v1/services/{id}/preview` | Creates preview with random subdomain (requires verified wildcard preview domain) |
 | `DELETE` | `/v1/services/{id}/preview/{pid}` | Deletes preview service, container, and domain route |
-| `GET` | `/v1/preview/ask` | Caddy On-Demand TLS validator (approves active registered preview hostnames only) |
+| `GET` | `/internal/caddy/ask` | Strict loopback-only Caddy On-Demand TLS allowlist (approves active registered preview subdomains under the configured base domain only; `403` for non-loopback, wildcards, or unknown hosts) |
+| `GET` | `/v1/preview/ask` | Caddy On-Demand TLS validator sharing the same active registered preview allowlist |
 | `GET` | `/v1/preview/auth` | Caddy `forward_auth` endpoint (`200` on active session, `302` handoff for HTML, `401` for API) |
 | `GET` | `/v1/preview/handoff` | Issues single-use 30s HMAC-signed preview ticket for logged-in hub users |
 | `GET` | `/__lightr/callback` | Exchanges preview ticket for `HttpOnly; Secure; SameSite=Lax` preview cookie |
@@ -130,9 +131,10 @@ The obsolete intermediate folder-only `/v1/projects*` routes have been removed. 
 | `POST` | `/v1/services/{id}/stop` | Stops active container (marked intentional for event watcher). Alias: `POST /v1/projects/{id}/stop` |
 | `POST` | `/v1/services/{id}/restart` | Restarts active container. Alias: `POST /v1/projects/{id}/restart` |
 | `GET` | `/v1/databases/versions` | Returns cached official Docker Hub database tags (non-Alpine late-2026 defaults: PostgreSQL `19`, pgvector `pg19`, MySQL `9.7`, MariaDB `12.3`, Redis `8`, Valkey `9.2`, MongoDB `9.0`, ClickHouse `26`) |
-| `GET` | `/v1/services/{id}/connection` | Returns structured internal/external database connection fields (`internal_host`, `internal_port`, `database`, `username`, `password`, `internal_uri`, `internal_http_uri`, `external_enabled`, `external_host`, `external_ip`, `external_domain`, `external_port`, `external_uri`, `external_ip_uri`, `external_http_uri`) alongside legacy alias fields; URL-encodes credentials, inspects container env vars if SQLite fields are missing, and never forces TLS on internal private network URIs |
-| `PATCH` | `/v1/services/{id}/access` | Updates database `expose_external` (default `false`), auto-allocates from `20000-29999` when `external_port` is `0` or validates custom port against reserved/allocated/live ports (`409` on conflict), and returns `restart_required` |
+| `GET` | `/v1/services/{id}/connection` | Returns structured internal/external database connection fields (`internal_host`, `internal_port`, `database`, `username`, `password`, `internal_uri`, `internal_http_uri`, `external_enabled`, `external_host`, `external_ip`, `external_domain`, `external_port`, `external_uri`, `external_ip_uri`, `external_http_uri`) alongside legacy alias fields; URL-encodes credentials, inspects container env vars if SQLite fields are missing, always populates `external_ip_uri` when external TCP is enabled (promoting attached custom domain to `external_uri`), and never forces fake `?sslmode=require`, `rediss://`, or `?tls=true` on non-TLS direct TCP bindings |
+| `PATCH` | `/v1/services/{id}/access` | Updates database `expose_external` (default `false`), auto-allocates from `20000-29999` when `external_port` is `0` or validates custom port against reserved/allocated/live ports (`409` on conflict), immediately recreates the container with `0.0.0.0:<external_port> -> <internal_port>/tcp` (or empty `PortBindings` when disabled) preserving its named volume, verifies Docker inspect and live TCP dial before returning `200` (rolling back on error), keeps `tls_enabled: false` for direct TCP, and returns the live `connection` object with `restart_required: false` |
 | `GET` | `/v1/services/{id}/logs` | Streams demuxed NDJSON container logs (`tail`, `follow`, `since`, `stream`, `search`) |
+| `ANY` | `/v1/services/{id}/preview-proxy/{path...}` | Authenticated reverse proxy to a running container's upstream for the panel Safari preview iframe (strips `X-Frame-Options` and CSP `frame-ancestors`, rewrites root-relative redirects; proxied via server-side panel route `/api/preview/{id}/...` with no `API_KEY` exposure) |
 | `GET` | `/v1/services/{id}/exec` | Upgrades to interactive WebSocket PTY exec session |
 | `GET` | `/v1/services/{id}/console` | Upgrades to interactive WebSocket native DB CLI console (`psql`, `mysql`, `mariadb`, `redis-cli`, `valkey-cli`, `mongosh`, `clickhouse-client`) using `buildDBConnection` credentials (PostgreSQL/pgvector healthchecks, role init, backup/restore, console, and queries never connect as `root`) |
 | `POST` | `/v1/services/{id}/query` | Admin+ bounded non-interactive database query execution using `buildDBConnection` credentials (passwords passed strictly via env vars, `15s` timeout, max `500` rows, returns `{columns, rows, row_count, truncated, duration_ms, raw_output?, username?, database?, error?}` with actionable auth/role mismatch diagnostics) |
@@ -145,7 +147,7 @@ The obsolete intermediate folder-only `/v1/projects*` routes have been removed. 
 | `POST` | `/v1/services/{id}/magicdomain` | Registers magic domain (`<slug>.<wildcard_base>` when wildcard base is configured; never emits `sslip.io`) and syncs Caddy |
 | `GET` | `/v1/services/{id}/workflow` | Generates GitHub Actions YAML workflow (`mode`: `registry` or `direct`) using secrets/placeholders only |
 
-Native database URI formats (credentials safely URL-encoded; TLS schemes/parameters apply strictly to external URIs when `tls_enabled` is true):
+Native database URI formats (credentials safely URL-encoded; direct TCP bindings never force TLS params unless TLS is genuinely active on the listener):
 - PostgreSQL / pgvector: `postgresql://<user>:<pass>@<host>:<port>/<db>` (external TLS appends `?sslmode=require`)
 - MySQL / MariaDB: `mysql://<user>:<pass>@<host>:<port>/<db>` (external TLS appends `?tls=true`)
 - Redis / Valkey: `redis://:<pass>@<host>:<port>/0` or `redis://<host>:<port>/0` when passwordless (external TLS uses `rediss://`)

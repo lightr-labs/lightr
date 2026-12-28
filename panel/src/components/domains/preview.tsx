@@ -66,7 +66,12 @@ export function PreviewPanel({
   const effectiveDomain = normalizeHostname(domainDraft ?? savedDomain, true);
   const isEditing = domainDraft !== null && effectiveDomain !== savedDomain;
   const effectiveProvider =
-    providerDraft ?? data?.dns_provider_id ?? "manual";
+    providerDraft ?? (data?.dns_provider_id ? data.dns_provider_id : "manual");
+  const isManualDns = effectiveProvider === "manual" || !effectiveProvider;
+  const tlsMode = isManualDns ? "on_demand_http01" : "dns01";
+  const tlsModeLabel = isManualDns
+    ? "On-Demand HTTP-01 (per preview subdomain)"
+    : "Wildcard DNS-01";
 
   const serverIpv4 = data?.server_ipv4 || liveResult?.expected_ipv4 || fallbackIpv4;
   const serverIpv6 = data?.server_ipv6 || liveResult?.expected_ipv6 || fallbackIpv6;
@@ -83,6 +88,10 @@ export function PreviewPanel({
     ? isDnsVerified(activeCheck.status)
     : !isEditing && Boolean(data?.verified);
 
+  const tlsReady = isManualDns
+    ? verifiedState && activeCheck?.caa_allowed !== false
+    : activeCheck?.ssl_status === "active";
+
   const validDomain = isValidDomainInput(effectiveDomain, true);
   const fallbackRecords =
     !isEditing && data?.required_records && data.required_records.length > 0
@@ -98,12 +107,10 @@ export function PreviewPanel({
     try {
       const updated = await save.mutateAsync({
         wildcard_domain: clean,
-        dns_provider_id:
-          effectiveProvider && effectiveProvider !== "manual"
-            ? effectiveProvider
-            : undefined,
+        dns_provider_id: isManualDns ? "" : effectiveProvider,
       });
       setDomainDraft(null);
+      setProviderDraft(null);
       if (updated.check) {
         setLiveResult(updated.check);
       }
@@ -199,23 +206,33 @@ export function PreviewPanel({
                 </SelectGroup>
               </SelectContent>
             </Select>
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/70 bg-muted/35 px-3 py-2 text-[11px]">
+              <span className="text-muted-foreground">TLS mode</span>
+              <span className="flex items-center gap-2">
+                <span className="font-medium text-foreground">{tlsModeLabel}</span>
+                <StateBadge
+                  state={tlsReady ? "active" : "pending"}
+                  label={tlsReady ? (isManualDns ? "ready" : "active") : "pending"}
+                />
+              </span>
+            </div>
           </div>
         </div>
 
         {validDomain ? (
           <DnsInlineCheck
-            key={`${effectiveDomain}:${saveSeq}`}
+            key={`${effectiveDomain}:${tlsMode}:${saveSeq}`}
             hostname={effectiveDomain}
             wildcard
             initialResult={activeCheck}
             initialDnsStatus={verifiedState ? "verified" : "pending"}
-            initialSslStatus={activeCheck?.ssl_status}
+            initialSslStatus={tlsReady ? "active" : activeCheck?.ssl_status}
             serverIpv4={serverIpv4}
             serverIpv6={serverIpv6}
             serverHostname={serverHostname}
             autoCheck
             debounceMs={isEditing ? 550 : 0}
-            pollIntervalMs={isEditing ? 0 : 15_000}
+            pollIntervalMs={isEditing || tlsReady ? 0 : 15_000}
             showRecords
             onResult={(res) => setLiveResult(res)}
           />

@@ -235,23 +235,27 @@ func (s *Server) updateService(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, toServiceDTO(*sv))
 }
 
-func (s *Server) makeMagicDomain(ctx context.Context, name string) string {
-	var base string
+func (s *Server) makeMagicDomain(ctx context.Context, name string) (string, bool) {
 	if st, err := s.d.DB.GetSetting(ctx, "magic_base_domain"); err == nil && strings.TrimSpace(st.Value) != "" {
-		base = strings.TrimSpace(st.Value)
-	} else if st, err := s.d.DB.GetSetting(ctx, "preview_wildcard_domain"); err == nil && strings.TrimSpace(st.Value) != "" {
-		base = strings.TrimSpace(st.Value)
+		return caddy.MagicDomain(name, strings.TrimSpace(st.Value), ""), false
 	}
-	return caddy.MagicDomain(name, base, "")
+	if st, err := s.d.DB.GetSetting(ctx, "preview_wildcard_domain"); err == nil && strings.TrimSpace(st.Value) != "" {
+		return caddy.MagicDomain(name, strings.TrimSpace(st.Value), ""), true
+	}
+	return "", false
 }
 
 func (s *Server) attachMagicDomain(ctx context.Context, sv *core.Service) (*core.Domain, error) {
-	host := s.makeMagicDomain(ctx, sv.Name)
+	host, isPreview := s.makeMagicDomain(ctx, sv.Name)
 	if host == "" {
 		return nil, errors.New("no wildcard preview domain configured; attach a custom domain or configure preview domain")
 	}
+	kind := "prod"
+	if isPreview {
+		kind = "preview"
+	}
 	did, _ := crypto.NewID()
-	dom := &core.Domain{ID: did, ServiceID: sv.ID, Hostname: host, Port: sv.Port, HTTPS: true}
+	dom := &core.Domain{ID: did, ServiceID: sv.ID, Hostname: host, Kind: kind, Port: sv.Port, HTTPS: true}
 	if err := s.d.DB.CreateDomain(ctx, dom); err != nil {
 		return nil, err
 	}
@@ -534,6 +538,9 @@ func (s *Server) updateServiceAccess(w http.ResponseWriter, r *http.Request) {
 	var dsp core.DBSpec
 	_ = json.Unmarshal([]byte(sv.SpecJSON), &dsp)
 
+	// Direct Docker TCP port bindings do not configure server-side TLS inside database
+	// entrypoints; never persist or advertise fake TLS flags / ?sslmode=require.
+	dsp.TLSEnabled = false
 	if req.ExposeExternal {
 		used := map[int]string{}
 		if allSvcs, err := s.d.DB.ListServices(r.Context(), "", "database"); err == nil {
@@ -564,29 +571,175 @@ func (s *Server) updateServiceAccess(w http.ResponseWriter, r *http.Request) {
 		}
 		dsp.ExposeExternal = true
 		dsp.ExternalPort = chosenPort
-		dsp.TLSEnabled = req.TLSEnabled
 	} else {
 		dsp.ExposeExternal = false
 		dsp.ExternalPort = 0
-		dsp.TLSEnabled = false
 	}
+
 	raw, err := json.Marshal(dsp)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+
+	// Recreate the database container immediately with 0.0.0.0:<port> -> <internal>/tcp
+	// (or empty PortBindings when disabled), preserving its named volume, env, and network.
+	restartRequired := false
+	verified := false
+	if s.d.Docker != nil && sv.ContainerID != "" {
+		if err := s.recreateDatabaseAccess(r.Context(), sv, dsp); err != nil {
+			writeErr(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		verified = dsp.ExposeExternal && dsp.ExternalPort > 0
 	}
 	sv.SpecJSON = string(raw)
 	if err := s.d.DB.UpdateService(r.Context(), sv); err != nil {
 		safeErr(w, http.StatusInternalServerError, "failed to update access settings", err)
 		return
 	}
+	conn, _, _ := s.buildDBConnection(r.Context(), sv, true)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"service_id":       sv.ID,
 		"expose_external":  dsp.ExposeExternal,
 		"external_port":    dsp.ExternalPort,
-		"tls_enabled":      dsp.TLSEnabled,
-		"restart_required": sv.ContainerID != "",
+		"tls_enabled":      false,
+		"restart_required": restartRequired,
+		"verified":         verified,
+		"connection":       conn,
 	})
+}
+
+func (s *Server) recreateDatabaseAccess(ctx context.Context, sv *core.Service, dsp core.DBSpec) error {
+	oldCID := sv.ContainerID
+	insp, err := s.d.Docker.Inspect(ctx, oldCID)
+	if err != nil {
+		return fmt.Errorf("inspect database container: %w", err)
+	}
+	def, _ := docker.LookupDB(sv.Engine)
+	internalPort := sv.Port
+	if internalPort <= 0 {
+		internalPort = def.DefaultPort
+	}
+	img := sv.Image
+	var envList, cmd, health []string
+	var labels map[string]string
+	var binds []string
+	var shmSizeMB int
+	restartPolicy := "unless-stopped"
+	if insp.Container.Config != nil {
+		if insp.Container.Config.Image != "" {
+			img = insp.Container.Config.Image
+		}
+		envList = append([]string(nil), insp.Container.Config.Env...)
+		cmd = append([]string(nil), insp.Container.Config.Cmd...)
+		labels = insp.Container.Config.Labels
+		if insp.Container.Config.Healthcheck != nil && len(insp.Container.Config.Healthcheck.Test) > 0 {
+			health = append([]string(nil), insp.Container.Config.Healthcheck.Test...)
+		}
+	}
+	if insp.Container.HostConfig != nil {
+		binds = append([]string(nil), insp.Container.HostConfig.Binds...)
+		if insp.Container.HostConfig.ShmSize > 0 {
+			shmSizeMB = int(insp.Container.HostConfig.ShmSize / (1024 * 1024))
+		}
+		if rp := string(insp.Container.HostConfig.RestartPolicy.Name); rp != "" {
+			restartPolicy = rp
+		}
+	}
+	if len(binds) == 0 {
+		for _, m := range insp.Container.Mounts {
+			if m.Type == "volume" && m.Name != "" && m.Destination != "" {
+				binds = append(binds, m.Name+":"+m.Destination)
+			}
+		}
+	}
+	if len(binds) == 0 {
+		volPath := dsp.VolumePath
+		if volPath == "" {
+			volPath = docker.DBVolumePath(sv.Engine, dsp.Version)
+		}
+		if volPath != "" {
+			binds = []string{docker.DBNamedVolume(sv.ID) + ":" + volPath}
+		}
+	}
+	if len(health) == 0 {
+		health = docker.DBHealthcheck(sv.Engine, dsp.Username, dsp.DBName)
+	}
+	orgNet := docker.OrgNetwork(sv.OrgID)
+	hostPort := 0
+	bindPublic := false
+	if dsp.ExposeExternal && dsp.ExternalPort > 0 {
+		hostPort = dsp.ExternalPort
+		bindPublic = true
+	}
+
+	// Stop old container first so Docker frees its host port while preserving it for rollback.
+	_ = s.d.Docker.Stop(ctx, oldCID, 15)
+
+	rollback := func() {
+		_ = s.d.Docker.Start(context.Background(), oldCID)
+	}
+
+	sfx, _ := crypto.NewID()
+	cname := fmt.Sprintf("lightr_svc_%s_0_%s", sv.ID[:min(len(sv.ID), 6)], sfx[:4])
+	newCID, err := s.d.Docker.CreateAndStart(ctx, docker.Spec{
+		Name:          cname,
+		Image:         img,
+		Network:       orgNet,
+		Alias:         sv.Code,
+		Env:           envList,
+		Cmd:           cmd,
+		Binds:         binds,
+		CapAdd:        docker.DBMinimalCaps,
+		InternalPort:  internalPort,
+		HostPort:      hostPort,
+		BindPublic:    bindPublic,
+		ShmSizeMB:     shmSizeMB,
+		RestartPolicy: restartPolicy,
+		Healthcheck:   health,
+		Labels:        labels,
+	})
+	if err != nil {
+		rollback()
+		return fmt.Errorf("recreate database container failed: %w", err)
+	}
+
+	if bindPublic && hostPort > 0 {
+		if err := s.d.Docker.VerifyHostPortBound(ctx, newCID, internalPort, hostPort); err != nil {
+			_ = s.d.Docker.Remove(context.Background(), newCID)
+			rollback()
+			return err
+		}
+		if err := docker.VerifyTCPListen(ctx, "127.0.0.1", hostPort, 10*time.Second); err != nil {
+			_ = s.d.Docker.Remove(context.Background(), newCID)
+			rollback()
+			return err
+		}
+	}
+
+	newIP, _, _ := s.d.Docker.BridgeIP(ctx, newCID, orgNet)
+	// Remove old container only (volumes remain intact).
+	_ = s.d.Docker.Remove(context.Background(), oldCID)
+
+	sv.ContainerID = newCID
+	sv.ContainerIP = newIP
+	sv.State = "running"
+	reps := core.ParseReplicas(sv.ReplicasJSON)
+	if len(reps) == 0 {
+		reps = []core.Replica{{ID: newCID, IP: newIP, Port: internalPort}}
+	} else {
+		reps[0].ID = newCID
+		reps[0].IP = newIP
+		if reps[0].Port <= 0 {
+			reps[0].Port = internalPort
+		}
+	}
+	if b, mErr := json.Marshal(reps); mErr == nil {
+		sv.ReplicasJSON = string(b)
+	}
+	s.ensurePostgresReady(ctx, sv, newCID, func(_, _ string) {})
+	return nil
 }
 
 func (s *Server) deleteService(w http.ResponseWriter, r *http.Request) {

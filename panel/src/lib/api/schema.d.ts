@@ -262,6 +262,7 @@ export interface components {
       required_records?: components["schemas"]["DNSRecordHint"][];
       checks?: components["schemas"]["DNSCheckItem"][];
       ssl_status: string;
+      tls_mode?: string;
       ssl_issuer?: string;
       ssl_expiry?: string;
       error?: string;
@@ -294,6 +295,7 @@ export interface components {
       wildcard_domain: string;
       verified: boolean;
       dns_provider_id: string;
+      tls_mode?: string;
       server_ipv4?: string;
       server_ipv6?: string;
       server_hostname?: string;

@@ -53,6 +53,7 @@ type Result struct {
 	RequiredRecords   []RecordHint `json:"required_records,omitempty"`
 	Checks            []CheckItem  `json:"checks,omitempty"`
 	SSLStatus         string       `json:"ssl_status"`
+	TLSMode           string       `json:"tls_mode,omitempty"` // dns01 | on_demand_http01
 	SSLIssuer         string       `json:"ssl_issuer,omitempty"`
 	SSLExpiry         string       `json:"ssl_expiry,omitempty"`
 	TLSError          string       `json:"tls_error,omitempty"`
@@ -190,39 +191,64 @@ func BuildChecks(res Result) []CheckItem {
 	// 4. TLS certificate check
 	tlsStatus := "pending"
 	tlsDetail := "Awaiting DNS verification."
-	switch res.SSLStatus {
-	case "active":
-		tlsStatus = "pass"
-		parts := make([]string, 0, 2)
-		if res.SSLIssuer != "" {
-			parts = append(parts, res.SSLIssuer)
-		}
-		if len(res.SSLExpiry) >= 10 {
-			parts = append(parts, "expires "+res.SSLExpiry[:10])
-		}
-		if len(parts) > 0 {
-			tlsDetail = "Active (" + strings.Join(parts, ", ") + ")."
+	if res.Wildcard && res.TLSMode == "on_demand_http01" {
+		if !res.CAAAllowed {
+			tlsStatus = "fail"
+			tlsDetail = "Blocked by CAA policy."
+		} else if res.Status == "verified" || res.Status == "cloudflare_proxied" {
+			tlsStatus = "pass"
+			tlsDetail = "On-Demand HTTP-01 (per preview subdomain) ready for registered " + res.Hostname + " hosts."
 		} else {
-			tlsDetail = "Certificate active."
-		}
-	case "error":
-		tlsStatus = "fail"
-		if res.TLSError != "" {
-			tlsDetail = res.TLSError
-		} else {
-			tlsDetail = "Certificate error or expired."
-		}
-	default:
-		if res.Status == "verified" || res.Status == "cloudflare_proxied" {
 			tlsStatus = "pending"
+			tlsDetail = "On-Demand HTTP-01 will activate once wildcard DNS resolves to this server."
+		}
+	} else {
+		switch res.SSLStatus {
+		case "active":
+			tlsStatus = "pass"
+			parts := make([]string, 0, 2)
+			if res.SSLIssuer != "" {
+				parts = append(parts, res.SSLIssuer)
+			}
+			if len(res.SSLExpiry) >= 10 {
+				parts = append(parts, "expires "+res.SSLExpiry[:10])
+			}
+			if res.Wildcard && res.TLSMode == "dns01" {
+				if len(parts) > 0 {
+					tlsDetail = "Wildcard DNS-01 active (" + strings.Join(parts, ", ") + ")."
+				} else {
+					tlsDetail = "Wildcard DNS-01 certificate active."
+				}
+			} else if len(parts) > 0 {
+				tlsDetail = "Active (" + strings.Join(parts, ", ") + ")."
+			} else {
+				tlsDetail = "Certificate active."
+			}
+		case "error":
+			tlsStatus = "fail"
 			if res.TLSError != "" {
 				tlsDetail = res.TLSError
 			} else {
-				tlsDetail = "Awaiting certificate issuance."
+				tlsDetail = "Certificate error or expired."
 			}
-		} else if !res.CAAAllowed {
-			tlsStatus = "fail"
-			tlsDetail = "Blocked by CAA policy."
+		default:
+			if res.Status == "verified" || res.Status == "cloudflare_proxied" {
+				tlsStatus = "pending"
+				if res.Wildcard && res.TLSMode == "dns01" {
+					if res.TLSError != "" {
+						tlsDetail = "Wildcard DNS-01 awaiting certificate issuance (" + res.TLSError + ")."
+					} else {
+						tlsDetail = "Wildcard DNS-01 configured — awaiting wildcard certificate issuance."
+					}
+				} else if res.TLSError != "" {
+					tlsDetail = res.TLSError
+				} else {
+					tlsDetail = "Awaiting certificate issuance."
+				}
+			} else if !res.CAAAllowed {
+				tlsStatus = "fail"
+				tlsDetail = "Blocked by CAA policy."
+			}
 		}
 	}
 	checks = append(checks, CheckItem{
@@ -400,6 +426,10 @@ func (v *Verifier) PublicIPs(ctx context.Context) (string, string) {
 }
 
 func (v *Verifier) Check(ctx context.Context, hostname string) Result {
+	return v.checkHost(ctx, hostname, true)
+}
+
+func (v *Verifier) checkHost(ctx context.Context, hostname string, probeTLS bool) Result {
 	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(hostname)), ".")
 	v4, v6 := v.PublicIPs(ctx)
 	var ips []net.IP
@@ -426,7 +456,7 @@ func (v *Verifier) Check(ctx context.Context, hostname string) Result {
 	caa := lookupCAA(ctx, host)
 	res := Classify(host, v4, v6, ips, caa, lerr)
 	res.CNAME = cname
-	if res.Status == "verified" || res.Status == "cloudflare_proxied" {
+	if probeTLS && (res.Status == "verified" || res.Status == "cloudflare_proxied") {
 		res.SSLIssuer, res.SSLExpiry, res.SSLStatus, res.TLSError = ProbeTLSDetail(ctx, host)
 	}
 	res.Checks = BuildChecks(res)
@@ -434,21 +464,48 @@ func (v *Verifier) Check(ctx context.Context, hostname string) Result {
 }
 
 func (v *Verifier) CheckWildcard(ctx context.Context, rawBase string) Result {
+	return v.CheckWildcardWithMode(ctx, rawBase, "on_demand_http01")
+}
+
+// CheckWildcardWithMode verifies wildcard DNS resolution and reports TLS readiness according to
+// the configured preview TLS mode: "dns01" (wildcard cert via DNS provider) or "on_demand_http01"
+// (per-subdomain HTTP-01 via Caddy On-Demand TLS with strict ask allowlist).
+func (v *Verifier) CheckWildcardWithMode(ctx context.Context, rawBase, tlsMode string) Result {
 	base := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(rawBase)), ".")
 	for strings.HasPrefix(base, "*.") {
 		base = strings.TrimPrefix(base, "*.")
 	}
 	base = strings.TrimPrefix(base, ".")
+	mode := strings.TrimSpace(strings.ToLower(tlsMode))
+	if mode != "dns01" {
+		mode = "on_demand_http01"
+	}
 	if base == "" {
-		return Result{Hostname: "", Status: "nxdomain", CAAAllowed: true, SSLStatus: "pending", CheckedAt: core.NowUTC()}
+		return Result{Hostname: "", Status: "nxdomain", CAAAllowed: true, SSLStatus: "pending", TLSMode: mode, CheckedAt: core.NowUTC()}
 	}
 	buf := make([]byte, 4)
 	_, _ = rand.Read(buf)
 	probeHost := "probe-" + hex.EncodeToString(buf) + "." + base
-	res := v.Check(ctx, probeHost)
+	res := v.checkHost(ctx, probeHost, mode == "dns01")
 	res.Hostname = "*." + base
 	res.Wildcard = true
+	res.TLSMode = mode
 	res.WildcardProbeHost = probeHost
+	if mode == "on_demand_http01" {
+		// Under Manual DNS, HTTP-01 cannot issue a wildcard cert and Caddy's ask allowlist
+		// intentionally rejects random unregistered probe hosts. Report On-Demand HTTP-01
+		// ready once wildcard DNS + CAA pass rather than showing a false tls: internal error.
+		if !res.CAAAllowed {
+			res.SSLStatus = "error"
+			res.TLSError = "CAA blocks letsencrypt.org issuance."
+		} else if res.Status == "verified" || res.Status == "cloudflare_proxied" {
+			res.SSLStatus = "active"
+			res.TLSError = ""
+		} else {
+			res.SSLStatus = "pending"
+			res.TLSError = ""
+		}
+	}
 	res.RequiredRecords = BuildRequiredRecords("*."+base, res.ExpectedIPv4, res.ExpectedIPv6, res.TargetHostname, true)
 	res.Checks = BuildChecks(res)
 	return res

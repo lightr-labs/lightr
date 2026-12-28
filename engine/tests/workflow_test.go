@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -20,6 +21,7 @@ import (
 	"engine/config"
 	"engine/core"
 	"engine/crypto"
+	"engine/dns"
 	"engine/docker"
 	"engine/jobs"
 )
@@ -54,18 +56,24 @@ func TestAll8DatabaseConnectionStringsAndMounts(t *testing.T) {
 			if cs.ExternalURL != tc.wantExtDom {
 				t.Fatalf("external uri (with domain): want %q, got %q", tc.wantExtDom, cs.ExternalURL)
 			}
-			if cs.ExternalIPURL != "" {
-				t.Fatalf("external_ip_uri must never expose raw IP URI, got %q", cs.ExternalIPURL)
+			if cs.ExternalIPURL != tc.wantExtIP {
+				t.Fatalf("external_ip_uri: want %q, got %q", tc.wantExtIP, cs.ExternalIPURL)
 			}
-			// Without custom domain, never emit a raw IP external URI.
+			// Direct TCP without TLS must never append fake ?sslmode=require, rediss://, or ?tls=true.
+			if strings.Contains(cs.ExternalURL, "sslmode=require") || strings.Contains(cs.ExternalIPURL, "sslmode=require") ||
+				strings.HasPrefix(cs.ExternalURL, "rediss://") || strings.HasPrefix(cs.ExternalIPURL, "rediss://") ||
+				strings.Contains(cs.ExternalURL, "tls=true") || strings.Contains(cs.ExternalIPURL, "tls=true") {
+				t.Fatalf("non-TLS direct TCP URI must not force TLS params: dom=%q ip=%q", cs.ExternalURL, cs.ExternalIPURL)
+			}
+			// Without custom domain, fall back cleanly to Public IP URI so external access works immediately.
 			csNoDom := docker.BuildDBConnections(tc.engine, "u", "p", "db-1", tc.internalPort, "mydb", false, true, 20001, "", "203.0.113.10")
-			if csNoDom.ExternalHost != "" || csNoDom.ExternalURL != "" {
-				t.Fatalf("without domain, expected empty external host/uri (no raw IP), got host=%q uri=%q", csNoDom.ExternalHost, csNoDom.ExternalURL)
+			if csNoDom.ExternalHost != "203.0.113.10" || csNoDom.ExternalURL != tc.wantExtIP || csNoDom.ExternalIPURL != tc.wantExtIP {
+				t.Fatalf("without domain, expected Public IP external URI %q, got host=%q uri=%q ip_uri=%q", tc.wantExtIP, csNoDom.ExternalHost, csNoDom.ExternalURL, csNoDom.ExternalIPURL)
 			}
-			// Raw IP passed as customDomain is also rejected.
+			// Raw IP passed as customDomain is ignored for ExternalDomain while keeping Public IP fallback.
 			csRawIP := docker.BuildDBConnections(tc.engine, "u", "p", "db-1", tc.internalPort, "mydb", false, true, 20001, "203.0.113.10", "203.0.113.10")
-			if csRawIP.ExternalHost != "" || csRawIP.ExternalURL != "" {
-				t.Fatalf("raw IP must not be accepted as external domain: host=%q uri=%q", csRawIP.ExternalHost, csRawIP.ExternalURL)
+			if csRawIP.ExternalDomain != "" || csRawIP.ExternalURL != tc.wantExtIP {
+				t.Fatalf("raw IP must not be stored as custom domain: domain=%q uri=%q", csRawIP.ExternalDomain, csRawIP.ExternalURL)
 			}
 			// External TLS ONLY affects external URI, NEVER internal private Docker network URI.
 			csTLS := docker.BuildDBConnections(tc.engine, "u", "p", "db-1", tc.internalPort, "mydb", true, true, 20001, "db.example.com", "203.0.113.10")
@@ -976,5 +984,208 @@ func TestCaddySyncFallbackOnUnwritableAccessLog(t *testing.T) {
 	}
 	if strings.Contains(bodies[1], "lightr_access") || strings.Contains(bodies[1], `"logging"`) {
 		t.Fatalf("expected retry POST /load payload to omit lightr_access and logging: %s", bodies[1])
+	}
+}
+
+func TestCaddyDefaultStdoutAccessLog(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &config.Config{
+		DataDir:  dir,
+		Hostname: "api.example.com",
+		APIAddr:  "127.0.0.1:9090",
+	}
+	client := caddy.NewClient(cfg, nil, nil)
+	if got := client.AccessLogPath(); got != "stdout" {
+		t.Fatalf("expected default Caddy AccessLogPath to be stdout, got %q", got)
+	}
+	compiled, err := caddy.Compile(caddy.Options{
+		AdminListen: "127.0.0.1:2019",
+		APIHostname: "api.example.com",
+		APIAddr:     "127.0.0.1:9090",
+		AccessLog:   client.AccessLogPath(),
+	})
+	if err != nil {
+		t.Fatalf("compile failed: %v", err)
+	}
+	raw, _ := json.Marshal(compiled)
+	js := string(raw)
+	if !strings.Contains(js, `"output":"stdout"`) {
+		t.Fatalf("expected stdout access log writer in compiled Caddy config: %s", js)
+	}
+	if strings.Contains(js, "/var/lib/lightr/logs") {
+		t.Fatalf("compiled Caddy config must never reference /var/lib/lightr/logs: %s", js)
+	}
+}
+
+func TestPreviewOnDemandHTTP01AndInternalAskAllowlist(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	db, err := core.Open(ctx, filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer db.Close()
+	cipher, err := crypto.GenerateKeyFile(filepath.Join(dir, "master.key"))
+	if err != nil {
+		t.Fatalf("cipher: %v", err)
+	}
+	_, _ = db.SetSetting(ctx, "preview_wildcard_domain", "pre.example.com")
+	_, _ = db.SetSetting(ctx, "preview_wildcard_verified", "true")
+	_, _ = db.SetSetting(ctx, "preview_dns_provider_id", "")
+
+	orgID, _ := crypto.NewID()
+	_ = db.CreateOrg(ctx, &core.Org{ID: orgID, Name: "Acme", Slug: "acme"})
+	svcID, _ := crypto.NewID()
+	_ = db.CreateService(ctx, &core.Service{ID: svcID, OrgID: orgID, Kind: "preview", Engine: "auto", Name: "demo-pv", SpecJSON: "{}"})
+	domID, _ := crypto.NewID()
+	_ = db.CreateDomain(ctx, &core.Domain{ID: domID, ServiceID: svcID, Hostname: "demo-123456.pre.example.com", Kind: "preview", Port: 3000, HTTPS: true, DNSStatus: "verified"})
+
+	// 1. Caddy Compile under Manual DNS configures On-Demand TLS with loopback /internal/caddy/ask
+	// and never emits an impossible HTTP-01 wildcard (*.pre.example.com) subject.
+	compiled, err := caddy.Compile(caddy.Options{
+		AdminListen:     "127.0.0.1:2019",
+		APIHostname:     "api.example.com",
+		APIAddr:         "127.0.0.1:9090",
+		AccessLog:       "stdout",
+		PreviewWildcard: "pre.example.com",
+		PreviewAskURL:   caddy.LoopbackAskURL("0.0.0.0:9090", "/internal/caddy/ask"),
+	})
+	if err != nil {
+		t.Fatalf("compile failed: %v", err)
+	}
+	raw, _ := json.Marshal(compiled)
+	js := string(raw)
+	if !strings.Contains(js, "http://127.0.0.1:9090/internal/caddy/ask") {
+		t.Fatalf("expected loopback /internal/caddy/ask in On-Demand TLS config: %s", js)
+	}
+	if strings.Contains(js, `"*.pre.example.com"`) {
+		t.Fatalf("Manual DNS mode must never emit impossible wildcard HTTP-01 subject: %s", js)
+	}
+
+	// 2. dns.BuildChecks reports On-Demand HTTP-01 ready (never misleading tls: internal error).
+	checks := dns.BuildChecks(dns.Result{
+		Hostname:          "*.pre.example.com",
+		Status:            "verified",
+		Wildcard:          true,
+		WildcardProbeHost: "probe-deadbeef.pre.example.com",
+		CAAAllowed:        true,
+		TLSMode:           "on_demand_http01",
+		SSLStatus:         "active",
+	})
+	var tlsCheck *dns.CheckItem
+	for i := range checks {
+		if checks[i].ID == "tls" {
+			tlsCheck = &checks[i]
+			break
+		}
+	}
+	if tlsCheck == nil || tlsCheck.Status != "pass" || !strings.Contains(tlsCheck.Detail, "On-Demand HTTP-01") {
+		t.Fatalf("unexpected On-Demand HTTP-01 TLS check: %+v", tlsCheck)
+	}
+
+	// 3. /internal/caddy/ask allows loopback registered preview hosts and rejects unknown, wildcard, and non-loopback callers.
+	srv := api.NewServer(api.Deps{Version: "test", Config: &config.Config{DataDir: dir, APIAddr: "127.0.0.1:9090"}, DB: db, Cipher: cipher})
+	h := srv.Handler()
+
+	allowReq := httptest.NewRequest(http.MethodGet, "/internal/caddy/ask?domain=demo-123456.pre.example.com", nil)
+	allowReq.RemoteAddr = "127.0.0.1:54321"
+	allowRec := httptest.NewRecorder()
+	h.ServeHTTP(allowRec, allowReq)
+	if allowRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for registered preview host from loopback, got %d (%s)", allowRec.Code, allowRec.Body.String())
+	}
+
+	badHostReq := httptest.NewRequest(http.MethodGet, "/internal/caddy/ask?domain=unknown.pre.example.com", nil)
+	badHostReq.RemoteAddr = "127.0.0.1:54321"
+	badHostRec := httptest.NewRecorder()
+	h.ServeHTTP(badHostRec, badHostReq)
+	if badHostRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for unregistered host, got %d", badHostRec.Code)
+	}
+
+	wcReq := httptest.NewRequest(http.MethodGet, "/internal/caddy/ask?domain=*.pre.example.com", nil)
+	wcReq.RemoteAddr = "127.0.0.1:54321"
+	wcRec := httptest.NewRecorder()
+	h.ServeHTTP(wcRec, wcReq)
+	if wcRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for wildcard host, got %d", wcRec.Code)
+	}
+
+	remoteReq := httptest.NewRequest(http.MethodGet, "/internal/caddy/ask?domain=demo-123456.pre.example.com", nil)
+	remoteReq.RemoteAddr = "203.0.113.55:54321"
+	remoteRec := httptest.NewRecorder()
+	h.ServeHTTP(remoteRec, remoteReq)
+	if remoteRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-loopback caller, got %d", remoteRec.Code)
+	}
+}
+
+func TestServicePreviewProxyStripsFrameHeaders(t *testing.T) {
+	cleaned := api.StripFrameBlockingCSP("default-src 'self'; frame-ancestors 'none'; script-src 'self'")
+	if strings.Contains(strings.ToLower(cleaned), "frame-ancestors") {
+		t.Fatalf("frame-ancestors was not stripped: %q", cleaned)
+	}
+	if !strings.Contains(cleaned, "default-src 'self'") || !strings.Contains(cleaned, "script-src 'self'") {
+		t.Fatalf("other CSP directives should be preserved: %q", cleaned)
+	}
+	if empty := api.StripFrameBlockingCSP("frame-ancestors 'self'"); empty != "" {
+		t.Fatalf("expected empty CSP when only frame-ancestors present, got %q", empty)
+	}
+}
+
+func TestDBExternalTCPPortBindingsAndTCPVerify(t *testing.T) {
+	// 1. Enabling external TCP binds strictly HostIP=0.0.0.0 and HostPort=<external_port> to <internal>/tcp.
+	exposed, bindings, err := docker.BuildPortBindings(5432, 20001, true)
+	if err != nil {
+		t.Fatalf("BuildPortBindings enabled err: %v", err)
+	}
+	if len(exposed) != 1 || len(bindings) != 1 {
+		t.Fatalf("expected 1 exposed port and 1 binding, got exposed=%d bindings=%d", len(exposed), len(bindings))
+	}
+	for port, list := range bindings {
+		if port.String() != "5432/tcp" || len(list) != 1 {
+			t.Fatalf("unexpected port key/list: %s %v", port, list)
+		}
+		if list[0].HostIP.String() != "0.0.0.0" || list[0].HostPort != "20001" {
+			t.Fatalf("expected HostIP=0.0.0.0 HostPort=20001, got %+v", list[0])
+		}
+	}
+
+	// HostConfig preserves the named Docker volume alongside PortBindings.
+	volBind := docker.DBNamedVolume("svc1234567890") + ":/var/lib/postgresql"
+	hc := docker.BuildHostConfig(docker.Spec{
+		Name:         "lightr_svc_pg",
+		Image:        "postgres:19",
+		Binds:        []string{volBind},
+		InternalPort: 5432,
+		HostPort:     20001,
+		BindPublic:   true,
+	}, bindings)
+	if !slices.Contains(hc.Binds, volBind) || len(hc.PortBindings) != 1 {
+		t.Fatalf("HostConfig lost volume or PortBindings: binds=%v ports=%v", hc.Binds, hc.PortBindings)
+	}
+
+	// 2. Disabling external TCP yields empty PortBindings so the host port is closed.
+	_, emptyBindings, err := docker.BuildPortBindings(5432, 0, false)
+	if err != nil {
+		t.Fatalf("BuildPortBindings disabled err: %v", err)
+	}
+	if len(emptyBindings) != 0 {
+		t.Fatalf("expected empty PortBindings when disabled, got %v", emptyBindings)
+	}
+
+	// 3. VerifyTCPListen succeeds on an active local listener and fails on a closed port.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	if err := docker.VerifyTCPListen(context.Background(), "127.0.0.1", port, 2*time.Second); err != nil {
+		_ = ln.Close()
+		t.Fatalf("expected VerifyTCPListen to succeed on active port %d: %v", port, err)
+	}
+	_ = ln.Close()
+	if err := docker.VerifyTCPListen(context.Background(), "127.0.0.1", port, 600*time.Millisecond); err == nil {
+		t.Fatalf("expected VerifyTCPListen to fail on closed port %d", port)
 	}
 }

@@ -23,6 +23,21 @@ var CloudflareTrustedCIDRs = []string{
 	"2405:8100::/32", "2a06:98c0::/29", "2c0f:f248::/32",
 }
 
+// LoopbackAskURL builds a strict loopback On-Demand TLS ask URL from an API listen address.
+func LoopbackAskURL(apiAddr, path string) string {
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	addr := strings.TrimSpace(apiAddr)
+	if addr == "" {
+		return "http://127.0.0.1:9090" + path
+	}
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil || strings.TrimSpace(port) == "" {
+		return "http://127.0.0.1:9090" + path
+	}
+	return "http://127.0.0.1:" + strings.TrimSpace(port) + path
+}
 // CertPair holds materialized PEM certificate and private key file paths for Caddy load_files.
 type CertPair struct {
 	CertFile string
@@ -307,7 +322,13 @@ func Compile(opts Options) (map[string]any, error) {
 		"admin": map[string]any{"listen": adminListen},
 		"apps":  map[string]any{"http": map[string]any{"servers": map[string]any{"lightr_edge": srv}}},
 	}
-	if opts.AccessLog != "" {
+	if opts.AccessLog == "stdout" {
+		cfg["logging"] = map[string]any{"logs": map[string]any{"lightr_access": map[string]any{
+			"include": []string{"http.log.access"},
+			"writer":  map[string]any{"output": "stdout"},
+			"encoder": map[string]any{"format": "json"},
+		}}}
+	} else if opts.AccessLog != "" {
 		cfg["logging"] = map[string]any{"logs": map[string]any{"lightr_access": map[string]any{
 			"include": []string{"http.log.access"},
 			"writer":  map[string]any{"output": "file", "filename": opts.AccessLog, "roll": true, "roll_size_mb": 10, "roll_keep": 5},
@@ -364,6 +385,20 @@ func Compile(opts Options) (map[string]any, error) {
 			"on_demand": map[string]any{"ask": askURL},
 			"policies":  policies,
 		}
+	} else if opts.PreviewWildcard != "" && !(opts.HasCloudflareDNS && opts.PreviewDNSToken != "") {
+		// Manual DNS wildcard preview mode: configure On-Demand TLS ask allowlist upfront
+		// without adding an impossible HTTP-01 wildcard (*.base) subject.
+		askURL := opts.PreviewAskURL
+		if askURL == "" {
+			askURL = LoopbackAskURL(apiAddr, "/internal/caddy/ask")
+		}
+		auto := map[string]any{
+			"on_demand": map[string]any{"ask": askURL},
+		}
+		if len(policies) > 0 {
+			auto["policies"] = policies
+		}
+		tlsApp["automation"] = auto
 	} else if len(policies) > 0 {
 		tlsApp["automation"] = map[string]any{"policies": policies}
 	}
