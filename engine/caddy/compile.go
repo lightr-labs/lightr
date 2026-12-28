@@ -115,15 +115,18 @@ func Compile(opts Options) (map[string]any, error) {
 			if tok == "" {
 				return nil, fmt.Errorf("domain %s uses tls_mode=dns01 but has no cloudflare api token", host)
 			}
+			issuer := map[string]any{
+				"module": "acme",
+				"challenges": map[string]any{"dns": map[string]any{
+					"provider": map[string]any{"name": "cloudflare", "api_token": tok},
+				}},
+			}
+			if em := strings.TrimSpace(opts.ACMEEmail); em != "" {
+				issuer["email"] = em
+			}
 			dnsPolicies = append(dnsPolicies, map[string]any{
 				"subjects": []string{host},
-				"issuers": []map[string]any{{
-					"module": "acme",
-					"email":  opts.ACMEEmail,
-					"challenges": map[string]any{"dns": map[string]any{
-						"provider": map[string]any{"name": "cloudflare", "api_token": tok},
-					}},
-				}},
+				"issuers":  []map[string]any{issuer},
 			})
 		default:
 			if dom.Kind == "preview" {
@@ -329,15 +332,18 @@ func Compile(opts Options) (map[string]any, error) {
 	policies = append(policies, dnsPolicies...)
 	if opts.HasCloudflareDNS && opts.PreviewDNSToken != "" && opts.PreviewWildcard != "" {
 		wc := "*." + normalizeWildcardBase(opts.PreviewWildcard)
+		issuer := map[string]any{
+			"module": "acme",
+			"challenges": map[string]any{"dns": map[string]any{
+				"provider": map[string]any{"name": "cloudflare", "api_token": opts.PreviewDNSToken},
+			}},
+		}
+		if em := strings.TrimSpace(opts.ACMEEmail); em != "" {
+			issuer["email"] = em
+		}
 		policies = append(policies, map[string]any{
 			"subjects": []string{wc},
-			"issuers": []map[string]any{{
-				"module": "acme",
-				"email":  opts.ACMEEmail,
-				"challenges": map[string]any{"dns": map[string]any{
-					"provider": map[string]any{"name": "cloudflare", "api_token": opts.PreviewDNSToken},
-				}},
-			}},
+			"issuers":  []map[string]any{issuer},
 		})
 	}
 	if len(onDemandSubjects) > 0 {
@@ -345,10 +351,14 @@ func Compile(opts Options) (map[string]any, error) {
 		if askURL == "" {
 			askURL = "http://" + apiAddr + "/v1/preview/ask"
 		}
+		issuer := map[string]any{"module": "acme"}
+		if em := strings.TrimSpace(opts.ACMEEmail); em != "" {
+			issuer["email"] = em
+		}
 		policies = append(policies, map[string]any{
 			"subjects":  onDemandSubjects,
 			"on_demand": true,
-			"issuers":   []map[string]any{{"module": "acme", "email": opts.ACMEEmail}},
+			"issuers":   []map[string]any{issuer},
 		})
 		tlsApp["automation"] = map[string]any{
 			"on_demand": map[string]any{"ask": askURL},

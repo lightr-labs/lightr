@@ -874,3 +874,52 @@ func TestWritableBuildEnvFallback(t *testing.T) {
 		t.Fatalf("expected writable HOME fallback, got %q (env=%v)", home, out)
 	}
 }
+
+func TestPostgresSCRAMAuthAndCaddyAutoPortTLS(t *testing.T) {
+	// 1. PostgreSQL / pgvector init env must enforce scram-sha-256 local & host auth.
+	for _, eng := range []string{"postgres", "pgvector"} {
+		env := docker.DBInitEnv(eng, "appuser", "appdb", "secret123")
+		if !slices.Contains(env, "POSTGRES_HOST_AUTH_METHOD=scram-sha-256") {
+			t.Fatalf("%s DBInitEnv missing POSTGRES_HOST_AUTH_METHOD=scram-sha-256: %v", eng, env)
+		}
+		if !slices.Contains(env, "POSTGRES_INITDB_ARGS=--auth-local=scram-sha-256 --auth-host=scram-sha-256") {
+			t.Fatalf("%s DBInitEnv missing scram-sha-256 POSTGRES_INITDB_ARGS: %v", eng, env)
+		}
+	}
+
+	// 2. Caddy ResolveServiceUpstreams resolves Port: auto (0) to actual container port or 8080 fallback.
+	svcDiscovered := core.Service{ID: "s1", Kind: "app", AutoPort: true, ContainerIP: "172.18.0.9", Port: 3000}
+	domAuto := core.Domain{ID: "d1", ServiceID: "s1", Hostname: "app.pre.example.com", Kind: "preview", Port: 0, TLSMode: "auto"}
+	dials := caddy.ResolveServiceUpstreams(svcDiscovered, domAuto)
+	if len(dials) != 1 || dials[0] != "172.18.0.9:3000" {
+		t.Fatalf("expected resolved auto port 172.18.0.9:3000, got %v", dials)
+	}
+	svcZeroPort := core.Service{ID: "s2", Kind: "app", AutoPort: true, ContainerIP: "172.18.0.10", Port: 0}
+	domZero := core.Domain{ID: "d2", ServiceID: "s2", Hostname: "zero.pre.example.com", Kind: "preview", Port: 0, TLSMode: "auto"}
+	dialsZero := caddy.ResolveServiceUpstreams(svcZeroPort, domZero)
+	if len(dialsZero) != 1 || dialsZero[0] != "172.18.0.10:8080" {
+		t.Fatalf("expected fallback auto port 172.18.0.10:8080, got %v", dialsZero)
+	}
+
+	// 3. Caddy Compile routes auto-port domain, enables automatic_https, and omits empty ACME email.
+	cfg, err := caddy.Compile(caddy.Options{
+		AdminListen: "127.0.0.1:2019",
+		APIAddr:     "127.0.0.1:9090",
+		Domains:     []core.Domain{domAuto},
+		Upstreams:   map[string]string{"d1": dials[0]},
+	})
+	if err != nil {
+		t.Fatalf("caddy compile failed: %v", err)
+	}
+	raw, _ := json.Marshal(cfg)
+	js := string(raw)
+	if !strings.Contains(js, "172.18.0.9:3000") {
+		t.Fatalf("compiled caddy config missing resolved upstream: %s", js)
+	}
+	if !strings.Contains(js, `"disable":false`) || !strings.Contains(js, `"disable_redirects":false`) {
+		t.Fatalf("compiled caddy config missing automatic_https: %s", js)
+	}
+	if strings.Contains(js, `"email":""`) {
+		t.Fatalf("compiled caddy config must omit empty ACME email: %s", js)
+	}
+}

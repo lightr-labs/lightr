@@ -147,6 +147,17 @@ func (s *Server) verifyDomain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res = s.enrichDNSResult(res)
+	var caddyErr string
+	if s.d.Caddy != nil && (res.Status == "verified" || res.Status == "cloudflare_proxied") && res.SSLStatus != "active" {
+		if syncErr := s.d.Caddy.Sync(r.Context()); syncErr != nil {
+			caddyErr = syncErr.Error()
+		}
+	}
+	if caddyErr != "" {
+		res.TLSError = caddyErr
+		res.SSLStatus = "error"
+		res.Checks = dns.BuildChecks(res)
+	}
 	if orgID := s.orgIDForService(r.Context(), dom.ServiceID); orgID != "" && s.bus != nil {
 		s.bus.Publish(BusEvent{
 			OrgID: orgID, Type: "domain.dns", Resource: "domains", ResourceID: dom.ID,
@@ -319,7 +330,10 @@ func (s *Server) retryDomainTLS(w http.ResponseWriter, r *http.Request) {
 			tlsState = "issuing"
 		}
 	}
-	lastErr := res.Error
+	lastErr := res.TLSError
+	if lastErr == "" {
+		lastErr = res.Error
+	}
 	if caddyErr != "" {
 		tlsState = "failed"
 		if lastErr != "" {
@@ -333,6 +347,9 @@ func (s *Server) retryDomainTLS(w http.ResponseWriter, r *http.Request) {
 		"hostname":   dom.Hostname,
 		"dns_status": res.Status,
 		"ssl_status": res.SSLStatus,
+		"ssl_issuer": res.SSLIssuer,
+		"ssl_expiry": res.SSLExpiry,
+		"tls_error":  res.TLSError,
 		"tls_state":  tlsState,
 		"last_error": lastErr,
 	})

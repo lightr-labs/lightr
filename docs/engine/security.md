@@ -42,7 +42,8 @@
 - **Docker Guardrails (`docker/container.go`)**:
   - Rejects bind mounts targeting `/var/run/docker.sock`, `/run/docker.sock`, or any `*/docker.sock`.
   - Enforces `SecurityOpt: ["no-new-privileges:true"]`.
-  - Enforces cgroup limits (`Memory`, `NanoCPUs`, `PidsLimit`).
+  - Leaves container CPU, memory, swap, and PID resources unconstrained by default (`0` / `nil` in `docker.BuildHostConfig`).
+  - Hardens PostgreSQL and pgvector `initdb` via `POSTGRES_HOST_AUTH_METHOD=scram-sha-256` and `POSTGRES_INITDB_ARGS=--auth-local=scram-sha-256 --auth-host=scram-sha-256` (eliminating `"trust"` local auth warnings).
   - Enforces container log rotation (`json-file`, `max-size=10m`, `max-file=3`).
   - Build secrets in `railpack` are passed via process env and BuildKit `--secret id=<key>,env=<key>`, never embedded in command arguments.
 
