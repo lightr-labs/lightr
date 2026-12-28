@@ -210,7 +210,7 @@ jobs:
           echo "==> Building Next.js standalone panel"
           (
             cd panel
-            npm ci
+            npm ci --legacy-peer-deps
             NEXT_TELEMETRY_DISABLED=1 npm run build
           )
           test -f panel/.next/standalone/server.js
