@@ -256,13 +256,29 @@ func (c *Client) Compile(ctx context.Context) (map[string]any, error) {
 	})
 }
 
-func (c *Client) Sync(ctx context.Context) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	compiled, err := c.Compile(ctx)
-	if err != nil {
-		return err
+func stripAccessLogConfig(compiled map[string]any) {
+	delete(compiled, "logging")
+	if apps, ok := compiled["apps"].(map[string]any); ok {
+		if httpApp, ok := apps["http"].(map[string]any); ok {
+			if srvs, ok := httpApp["servers"].(map[string]any); ok {
+				if edge, ok := srvs["lightr_edge"].(map[string]any); ok {
+					delete(edge, "logs")
+				}
+			}
+		}
 	}
+}
+
+func isAccessLogPermErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "lightr_access") &&
+		(strings.Contains(low, "permission denied") || strings.Contains(low, "read-only file system") || strings.Contains(low, "no such file or directory"))
+}
+
+func (c *Client) postLoad(ctx context.Context, compiled map[string]any) error {
 	payload, err := json.Marshal(compiled)
 	if err != nil {
 		return err
@@ -282,6 +298,12 @@ func (c *Client) Sync(ctx context.Context) error {
 		return fmt.Errorf("caddy POST /load %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
 	}
 	return nil
+}
+
+func (c *Client) Sync(ctx context.Context) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.syncUnlocked(ctx)
 }
 
 // ConfigHash computes a deterministic SHA-256 hash of the expected compiled Caddy JSON.
@@ -334,25 +356,13 @@ func (c *Client) syncUnlocked(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	payload, err := json.Marshal(compiled)
-	if err != nil {
-		return err
+	err = c.postLoad(ctx, compiled)
+	if err != nil && isAccessLogPermErr(err) {
+		// Never let an optional access log directory permission failure block routing or ACME TLS.
+		stripAccessLogConfig(compiled)
+		return c.postLoad(ctx, compiled)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.adminURL+"/load", bytes.NewReader(payload))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return fmt.Errorf("caddy POST /load: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 300 {
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return fmt.Errorf("caddy POST /load %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
-	}
-	return nil
+	return err
 }
 
 // SyncWithRetry pushes Caddy configuration with bounded exponential retry backoff.

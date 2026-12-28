@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -27,6 +28,15 @@ type Client struct {
 	http      *http.Client
 }
 
+func defaultAccessLogPath(cfg *config.Config) string {
+	// Prefer Caddy's own writable log directory on Linux so unprivileged caddy user
+	// never hits permission denied against lightr's mode-0700 /var/lib/lightr/logs.
+	if info, err := os.Stat("/var/log/caddy"); err == nil && info.IsDir() {
+		return "/var/log/caddy/lightr-access.log"
+	}
+	return filepath.Join(cfg.LogsDir(), "caddy-access.log")
+}
+
 func NewClient(cfg *config.Config, db *core.DB, cipher *crypto.Cipher) *Client {
 	u := strings.TrimRight(cfg.CaddyAdminURL, "/")
 	if u == "" {
@@ -37,7 +47,7 @@ func NewClient(cfg *config.Config, db *core.DB, cipher *crypto.Cipher) *Client {
 		cfg:       cfg,
 		db:        db,
 		cipher:    cipher,
-		accessLog: filepath.Join(cfg.LogsDir(), "caddy-access.log"),
+		accessLog: defaultAccessLogPath(cfg),
 		http:      &http.Client{Timeout: 10 * time.Second},
 	}
 }
