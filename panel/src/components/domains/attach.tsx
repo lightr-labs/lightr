@@ -424,6 +424,12 @@ export function AttachDomains({
             <div className="flex flex-col gap-2 sm:flex-row">
               <Input
                 id="db-custom-host"
+                type="text"
+                inputMode="url"
+                autoCapitalize="none"
+                autoCorrect="off"
+                autoComplete="off"
+                spellCheck={false}
                 placeholder="pg.customer.com"
                 value={hostname}
                 onChange={(e) => setHostname(e.target.value)}
@@ -516,6 +522,12 @@ export function AttachDomains({
               <Label htmlFor="attach-host" className="text-xs">Hostname</Label>
               <Input
                 id="attach-host"
+                type="text"
+                inputMode="url"
+                autoCapitalize="none"
+                autoCorrect="off"
+                autoComplete="off"
+                spellCheck={false}
                 placeholder="app.example.com"
                 value={hostname}
                 onChange={(e) => setHostname(e.target.value)}

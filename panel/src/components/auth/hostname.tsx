@@ -101,6 +101,12 @@ export function HostnameSetup({
                 <Label htmlFor="panel-hostname" className="text-xs">Panel hostname</Label>
                 <Input
                   id="panel-hostname"
+                  type="text"
+                  inputMode="url"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  autoComplete="off"
+                  spellCheck={false}
                   placeholder="panel.example.com"
                   autoFocus
                   value={hostname}

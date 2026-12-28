@@ -146,9 +146,20 @@ export function PreviewPanel({
               </span>
               <Input
                 id="wildcard-domain"
+                type="text"
+                inputMode="url"
+                autoCapitalize="none"
+                autoCorrect="off"
+                autoComplete="off"
+                spellCheck={false}
                 placeholder="preview.example.com"
                 value={domainDraft !== null ? domainDraft : savedDomain}
-                onChange={(e) => setDomainDraft(normalizeHostname(e.target.value, true))}
+                onChange={(e) => setDomainDraft(e.target.value)}
+                onBlur={() => {
+                  if (domainDraft !== null) {
+                    setDomainDraft(normalizeHostname(domainDraft, true));
+                  }
+                }}
                 onPaste={(e) => {
                   const pasted = e.clipboardData.getData("text");
                   if (pasted) {
@@ -156,7 +167,7 @@ export function PreviewPanel({
                     setDomainDraft(normalizeHostname(pasted, true));
                   }
                 }}
-                className="h-full border-0 bg-transparent font-mono text-xs shadow-none focus-visible:ring-0"
+                className="h-full rounded-none border-0 bg-transparent font-mono text-xs shadow-none focus-visible:ring-0"
               />
             </div>
             {effectiveDomain && (
