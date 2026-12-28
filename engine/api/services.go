@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -245,24 +246,110 @@ func (s *Server) makeMagicDomain(ctx context.Context, name string) (string, bool
 	return "", false
 }
 
+func (s *Server) ensureAutoPreviewDomain(ctx context.Context, sv *core.Service) (*core.Domain, error) {
+	if sv == nil || sv.Kind != "app" {
+		return nil, nil
+	}
+	base, verified, _ := s.previewConfig(ctx)
+	cleanBase := strings.TrimSuffix(strings.TrimPrefix(strings.ToLower(strings.TrimSpace(base)), "*."), ".")
+	if cleanBase == "" {
+		return nil, nil
+	}
+	if existing, err := s.d.DB.ListDomains(ctx, sv.ID); err == nil {
+		for i := range existing {
+			d := existing[i]
+			if d.Kind == "preview" && strings.HasSuffix(strings.ToLower(d.Hostname), "."+cleanBase) {
+				if sv.Port > 0 && d.Port != sv.Port {
+					d.Port = sv.Port
+					_ = s.d.DB.UpdateDomain(ctx, &d)
+				}
+				return &d, nil
+			}
+		}
+	}
+	dnsStatus := "pending"
+	if verified {
+		dnsStatus = "verified"
+	}
+	var lastErr error
+	for range 3 {
+		host, err := caddy.GenerateRandomPrefixPreviewHost(sv.Name, cleanBase)
+		if err != nil {
+			return nil, err
+		}
+		did, _ := crypto.NewID()
+		dom := &core.Domain{
+			ID:        did,
+			ServiceID: sv.ID,
+			Hostname:  host,
+			Kind:      "preview",
+			Port:      sv.Port,
+			HTTPS:     true,
+			DNSStatus: dnsStatus,
+		}
+		if err := s.d.DB.CreateDomain(ctx, dom); err != nil {
+			lastErr = err
+			continue
+		}
+		if s.d.Caddy != nil {
+			_ = s.d.Caddy.Sync(ctx)
+		}
+		return dom, nil
+	}
+	return nil, lastErr
+}
+
 func (s *Server) attachMagicDomain(ctx context.Context, sv *core.Service) (*core.Domain, error) {
-	host, isPreview := s.makeMagicDomain(ctx, sv.Name)
-	if host == "" {
+	if st, err := s.d.DB.GetSetting(ctx, "magic_base_domain"); err == nil && strings.TrimSpace(st.Value) != "" {
+		host := caddy.MagicDomain(sv.Name, strings.TrimSpace(st.Value), "")
+		if host == "" {
+			return nil, errors.New("no wildcard preview domain configured; attach a custom domain or configure preview domain")
+		}
+		did, _ := crypto.NewID()
+		dom := &core.Domain{ID: did, ServiceID: sv.ID, Hostname: host, Kind: "prod", Port: sv.Port, HTTPS: true}
+		if err := s.d.DB.CreateDomain(ctx, dom); err != nil {
+			return nil, err
+		}
+		if s.d.Caddy != nil {
+			_ = s.d.Caddy.Sync(ctx)
+		}
+		return dom, nil
+	}
+	base, verified, _ := s.previewConfig(ctx)
+	cleanBase := strings.TrimSuffix(strings.TrimPrefix(strings.ToLower(strings.TrimSpace(base)), "*."), ".")
+	if cleanBase == "" {
 		return nil, errors.New("no wildcard preview domain configured; attach a custom domain or configure preview domain")
 	}
-	kind := "prod"
-	if isPreview {
-		kind = "preview"
+	dnsStatus := "pending"
+	if verified {
+		dnsStatus = "verified"
 	}
-	did, _ := crypto.NewID()
-	dom := &core.Domain{ID: did, ServiceID: sv.ID, Hostname: host, Kind: kind, Port: sv.Port, HTTPS: true}
-	if err := s.d.DB.CreateDomain(ctx, dom); err != nil {
-		return nil, err
+	var lastErr error
+	for range 3 {
+		host, err := caddy.GenerateRandomPrefixPreviewHost(sv.Name, cleanBase)
+		if err != nil {
+			return nil, err
+		}
+		did, _ := crypto.NewID()
+		dom := &core.Domain{
+			ID:        did,
+			ServiceID: sv.ID,
+			Hostname:  host,
+			Kind:      "preview",
+			Port:      sv.Port,
+			HTTPS:     true,
+			DNSStatus: dnsStatus,
+		}
+		if err := s.d.DB.CreateDomain(ctx, dom); err != nil {
+			lastErr = err
+			continue
+		}
+		if s.d.Caddy != nil {
+			_ = s.d.Caddy.Sync(ctx)
+		}
+		return dom, nil
 	}
-	if s.d.Caddy != nil {
-		_ = s.d.Caddy.Sync(ctx)
-	}
-	return dom, nil
+	return nil, lastErr
 }
 
 func (s *Server) assignMagicDomain(w http.ResponseWriter, r *http.Request) {
@@ -459,7 +546,10 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) {
 		s.bus.Publish(BusEvent{OrgID: sv.OrgID, Type: "service.state", Resource: "services", ResourceID: sv.ID, Status: sv.State, Message: "service created: " + sv.Name})
 	}
 	var dom *core.Domain
-	if req.MagicDomain {
+	if sv.Kind == "app" {
+		dom, _ = s.ensureAutoPreviewDomain(r.Context(), &sv)
+	}
+	if dom == nil && req.MagicDomain {
 		dom, _ = s.attachMagicDomain(r.Context(), &sv)
 	}
 	dto := s.enrichServiceDTO(sv)
@@ -517,6 +607,60 @@ func (s *Server) getService(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, dto)
 }
 
+func (s *Server) ensureAutoDBDomain(ctx context.Context, sv *core.Service) (*core.Domain, error) {
+	if doms, err := s.d.DB.ListDomains(ctx, sv.ID); err == nil {
+		var previewFallback *core.Domain
+		for i := range doms {
+			d := doms[i]
+			h := strings.TrimSpace(d.Hostname)
+			if h == "" || net.ParseIP(h) != nil {
+				continue
+			}
+			if d.Kind != "preview" {
+				return &d, nil
+			}
+			if previewFallback == nil {
+				previewFallback = &d
+			}
+		}
+		if previewFallback != nil {
+			return previewFallback, nil
+		}
+	}
+	base, verified, _ := s.previewConfig(ctx)
+	cleanBase := strings.TrimSuffix(strings.TrimPrefix(strings.ToLower(strings.TrimSpace(base)), "*."), ".")
+	if cleanBase == "" {
+		return nil, errors.New("Attach a custom domain or configure a wildcard preview domain under Domains -> Preview before enabling external access.")
+	}
+	dnsStatus := "pending"
+	if verified {
+		dnsStatus = "verified"
+	}
+	var lastErr error
+	for range 3 {
+		host, err := caddy.GenerateRandomPrefixPreviewHost(sv.Name, cleanBase)
+		if err != nil {
+			return nil, err
+		}
+		did, _ := crypto.NewID()
+		dom := &core.Domain{
+			ID:        did,
+			ServiceID: sv.ID,
+			Hostname:  host,
+			Kind:      "preview",
+			Port:      docker.DBExternalPort(sv.Engine),
+			HTTPS:     true,
+			DNSStatus: dnsStatus,
+		}
+		if err := s.d.DB.CreateDomain(ctx, dom); err != nil {
+			lastErr = err
+			continue
+		}
+		return dom, nil
+	}
+	return nil, lastErr
+}
+
 func (s *Server) updateServiceAccess(w http.ResponseWriter, r *http.Request) {
 	sv, ok := s.requireServiceAccess(w, r, r.PathValue("id"), "admin")
 	if !ok {
@@ -538,42 +682,41 @@ func (s *Server) updateServiceAccess(w http.ResponseWriter, r *http.Request) {
 	var dsp core.DBSpec
 	_ = json.Unmarshal([]byte(sv.SpecJSON), &dsp)
 
-	// Direct Docker TCP port bindings do not configure server-side TLS inside database
-	// entrypoints; never persist or advertise fake TLS flags / ?sslmode=require.
-	dsp.TLSEnabled = false
+	var extDomain string
 	if req.ExposeExternal {
-		used := map[int]string{}
-		if allSvcs, err := s.d.DB.ListServices(r.Context(), "", "database"); err == nil {
-			for _, other := range allSvcs {
-				var oSpec core.DBSpec
-				if json.Unmarshal([]byte(other.SpecJSON), &oSpec) == nil && oSpec.ExposeExternal && oSpec.ExternalPort > 0 {
-					used[oSpec.ExternalPort] = other.ID
+		eng := strings.ToLower(strings.TrimSpace(sv.Engine))
+		// MySQL/MariaDB is server-speaks-first: only one external instance can bind :3306 per host.
+		if eng == "mysql" || eng == "mariadb" {
+			if allSvcs, err := s.d.DB.ListServices(r.Context(), "", "database"); err == nil {
+				for _, other := range allSvcs {
+					if other.ID == sv.ID {
+						continue
+					}
+					oe := strings.ToLower(strings.TrimSpace(other.Engine))
+					if oe != "mysql" && oe != "mariadb" {
+						continue
+					}
+					var oSpec core.DBSpec
+					if json.Unmarshal([]byte(other.SpecJSON), &oSpec) == nil && oSpec.ExposeExternal {
+						writeErr(w, http.StatusConflict, "Only one external MySQL/MariaDB instance can bind default port 3306 per host.")
+						return
+					}
 				}
 			}
 		}
-		chosenPort := req.ExternalPort
-		if chosenPort == 0 {
-			if dsp.ExposeExternal && dsp.ExternalPort > 0 {
-				chosenPort = dsp.ExternalPort
-			} else {
-				allocated, err := docker.AllocateExternalDBPort(used, nil)
-				if err != nil {
-					writeErr(w, http.StatusConflict, err.Error())
-					return
-				}
-				chosenPort = allocated
-			}
-		} else {
-			if err := docker.ValidateExternalDBPort(chosenPort, used, sv.ID); err != nil {
-				writeErr(w, http.StatusConflict, err.Error())
-				return
-			}
+		dom, err := s.ensureAutoDBDomain(r.Context(), sv)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
 		}
+		extDomain = dom.Hostname
 		dsp.ExposeExternal = true
-		dsp.ExternalPort = chosenPort
+		dsp.ExternalPort = docker.DBExternalPort(sv.Engine)
+		dsp.TLSEnabled = eng != "mysql" && eng != "mariadb"
 	} else {
 		dsp.ExposeExternal = false
 		dsp.ExternalPort = 0
+		dsp.TLSEnabled = false
 	}
 
 	raw, err := json.Marshal(dsp)
@@ -581,165 +724,32 @@ func (s *Server) updateServiceAccess(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-
-	// Recreate the database container immediately with 0.0.0.0:<port> -> <internal>/tcp
-	// (or empty PortBindings when disabled), preserving its named volume, env, and network.
-	restartRequired := false
-	verified := false
-	if s.d.Docker != nil && sv.ContainerID != "" {
-		if err := s.recreateDatabaseAccess(r.Context(), sv, dsp); err != nil {
-			writeErr(w, http.StatusBadGateway, err.Error())
-			return
-		}
-		verified = dsp.ExposeExternal && dsp.ExternalPort > 0
-	}
 	sv.SpecJSON = string(raw)
 	if err := s.d.DB.UpdateService(r.Context(), sv); err != nil {
 		safeErr(w, http.StatusInternalServerError, "failed to update access settings", err)
 		return
+	}
+	// Trigger Caddy sync (registers /internal/caddy/ask + ClickHouse HTTP :443) and reconcile L4 router.
+	if s.d.Caddy != nil {
+		_ = s.d.Caddy.Sync(r.Context())
+	}
+	if s.d.Router != nil {
+		if rErr := s.d.Router.Reconcile(r.Context()); rErr != nil {
+			writeErr(w, http.StatusBadGateway, rErr.Error())
+			return
+		}
 	}
 	conn, _, _ := s.buildDBConnection(r.Context(), sv, true)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"service_id":       sv.ID,
 		"expose_external":  dsp.ExposeExternal,
 		"external_port":    dsp.ExternalPort,
-		"tls_enabled":      false,
-		"restart_required": restartRequired,
-		"verified":         verified,
+		"external_domain":  extDomain,
+		"tls_enabled":      dsp.TLSEnabled,
+		"restart_required": false,
+		"verified":         dsp.ExposeExternal,
 		"connection":       conn,
 	})
-}
-
-func (s *Server) recreateDatabaseAccess(ctx context.Context, sv *core.Service, dsp core.DBSpec) error {
-	oldCID := sv.ContainerID
-	insp, err := s.d.Docker.Inspect(ctx, oldCID)
-	if err != nil {
-		return fmt.Errorf("inspect database container: %w", err)
-	}
-	def, _ := docker.LookupDB(sv.Engine)
-	internalPort := sv.Port
-	if internalPort <= 0 {
-		internalPort = def.DefaultPort
-	}
-	img := sv.Image
-	var envList, cmd, health []string
-	var labels map[string]string
-	var binds []string
-	var shmSizeMB int
-	restartPolicy := "unless-stopped"
-	if insp.Container.Config != nil {
-		if insp.Container.Config.Image != "" {
-			img = insp.Container.Config.Image
-		}
-		envList = append([]string(nil), insp.Container.Config.Env...)
-		cmd = append([]string(nil), insp.Container.Config.Cmd...)
-		labels = insp.Container.Config.Labels
-		if insp.Container.Config.Healthcheck != nil && len(insp.Container.Config.Healthcheck.Test) > 0 {
-			health = append([]string(nil), insp.Container.Config.Healthcheck.Test...)
-		}
-	}
-	if insp.Container.HostConfig != nil {
-		binds = append([]string(nil), insp.Container.HostConfig.Binds...)
-		if insp.Container.HostConfig.ShmSize > 0 {
-			shmSizeMB = int(insp.Container.HostConfig.ShmSize / (1024 * 1024))
-		}
-		if rp := string(insp.Container.HostConfig.RestartPolicy.Name); rp != "" {
-			restartPolicy = rp
-		}
-	}
-	if len(binds) == 0 {
-		for _, m := range insp.Container.Mounts {
-			if m.Type == "volume" && m.Name != "" && m.Destination != "" {
-				binds = append(binds, m.Name+":"+m.Destination)
-			}
-		}
-	}
-	if len(binds) == 0 {
-		volPath := dsp.VolumePath
-		if volPath == "" {
-			volPath = docker.DBVolumePath(sv.Engine, dsp.Version)
-		}
-		if volPath != "" {
-			binds = []string{docker.DBNamedVolume(sv.ID) + ":" + volPath}
-		}
-	}
-	if len(health) == 0 {
-		health = docker.DBHealthcheck(sv.Engine, dsp.Username, dsp.DBName)
-	}
-	orgNet := docker.OrgNetwork(sv.OrgID)
-	hostPort := 0
-	bindPublic := false
-	if dsp.ExposeExternal && dsp.ExternalPort > 0 {
-		hostPort = dsp.ExternalPort
-		bindPublic = true
-	}
-
-	// Stop old container first so Docker frees its host port while preserving it for rollback.
-	_ = s.d.Docker.Stop(ctx, oldCID, 15)
-
-	rollback := func() {
-		_ = s.d.Docker.Start(context.Background(), oldCID)
-	}
-
-	sfx, _ := crypto.NewID()
-	cname := fmt.Sprintf("lightr_svc_%s_0_%s", sv.ID[:min(len(sv.ID), 6)], sfx[:4])
-	newCID, err := s.d.Docker.CreateAndStart(ctx, docker.Spec{
-		Name:          cname,
-		Image:         img,
-		Network:       orgNet,
-		Alias:         sv.Code,
-		Env:           envList,
-		Cmd:           cmd,
-		Binds:         binds,
-		CapAdd:        docker.DBMinimalCaps,
-		InternalPort:  internalPort,
-		HostPort:      hostPort,
-		BindPublic:    bindPublic,
-		ShmSizeMB:     shmSizeMB,
-		RestartPolicy: restartPolicy,
-		Healthcheck:   health,
-		Labels:        labels,
-	})
-	if err != nil {
-		rollback()
-		return fmt.Errorf("recreate database container failed: %w", err)
-	}
-
-	if bindPublic && hostPort > 0 {
-		if err := s.d.Docker.VerifyHostPortBound(ctx, newCID, internalPort, hostPort); err != nil {
-			_ = s.d.Docker.Remove(context.Background(), newCID)
-			rollback()
-			return err
-		}
-		if err := docker.VerifyTCPListen(ctx, "127.0.0.1", hostPort, 10*time.Second); err != nil {
-			_ = s.d.Docker.Remove(context.Background(), newCID)
-			rollback()
-			return err
-		}
-	}
-
-	newIP, _, _ := s.d.Docker.BridgeIP(ctx, newCID, orgNet)
-	// Remove old container only (volumes remain intact).
-	_ = s.d.Docker.Remove(context.Background(), oldCID)
-
-	sv.ContainerID = newCID
-	sv.ContainerIP = newIP
-	sv.State = "running"
-	reps := core.ParseReplicas(sv.ReplicasJSON)
-	if len(reps) == 0 {
-		reps = []core.Replica{{ID: newCID, IP: newIP, Port: internalPort}}
-	} else {
-		reps[0].ID = newCID
-		reps[0].IP = newIP
-		if reps[0].Port <= 0 {
-			reps[0].Port = internalPort
-		}
-	}
-	if b, mErr := json.Marshal(reps); mErr == nil {
-		sv.ReplicasJSON = string(b)
-	}
-	s.ensurePostgresReady(ctx, sv, newCID, func(_, _ string) {})
-	return nil
 }
 
 func (s *Server) deleteService(w http.ResponseWriter, r *http.Request) {
@@ -1322,15 +1332,10 @@ func (s *Server) makeDeployFunc(sv *core.Service, opt deployOpt) jobs.JobFunc {
 			rp = "unless-stopped"
 		}
 		var capAdd []string
-		var hostPort int
-		var bindPublic bool
+		// All database containers stay private on lightr_net_<org_id> with zero Docker host
+		// port bindings; external traffic routes through the built-in L4 Protocol/SNI router.
 		if sv.Kind == "database" {
 			capAdd = docker.DBMinimalCaps
-			var dsp core.DBSpec
-			if json.Unmarshal([]byte(sv.SpecJSON), &dsp) == nil && dsp.ExposeExternal && dsp.ExternalPort > 0 {
-				hostPort = dsp.ExternalPort
-				bindPublic = true
-			}
 		}
 		extraNets := docker.ServiceExtraNetworks(sv.Kind, sp.ExtraNetworks)
 		newReps := make([]core.Replica, 0, replicas)
@@ -1343,7 +1348,7 @@ func (s *Server) makeDeployFunc(sv *core.Service, opt deployOpt) jobs.JobFunc {
 				Name: cname, Image: img,
 				Network: orgNet, ExtraNetworks: extraNets, Alias: "",
 				Env: envList, Cmd: customCmd, Binds: binds, CapAdd: capAdd,
-				InternalPort: sv.Port, HostPort: hostPort, BindPublic: bindPublic,
+				InternalPort: sv.Port, HostPort: 0, BindPublic: false,
 				ShmSizeMB: sp.ShmSizeMB,
 				RestartPolicy: rp, Healthcheck: dbHealth, Labels: labels,
 			})
@@ -1400,8 +1405,16 @@ func (s *Server) makeDeployFunc(sv *core.Service, opt deployOpt) jobs.JobFunc {
 			}
 		}
 		_ = s.d.DB.UpdateService(jCtx, sv)
+		if sv.Kind == "app" {
+			if pvDom, pvErr := s.ensureAutoPreviewDomain(jCtx, sv); pvErr == nil && pvDom != nil {
+				emit("stdout", "[stage:preview] https://"+pvDom.Hostname)
+			}
+		}
 		if s.d.Caddy != nil {
 			_ = s.d.Caddy.Sync(jCtx)
+		}
+		if sv.Kind == "database" && s.d.Router != nil {
+			_ = s.d.Router.Reconcile(jCtx)
 		}
 		if sp.PostDeployCmd != "" {
 			_, _ = s.d.Docker.Exec(jCtx, newReps[0].ID, []string{"/bin/sh", "-c", sp.PostDeployCmd}, emit)

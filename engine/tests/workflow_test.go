@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -32,76 +33,45 @@ func TestAll8DatabaseConnectionStringsAndMounts(t *testing.T) {
 		internalPort int
 		wantInternal string
 		wantExtDom   string
-		wantExtIP    string
 	}{
-		{"postgres", 5432, "postgresql://u:p@db-1:5432/mydb", "postgresql://u:p@db.example.com:20001/mydb", "postgresql://u:p@203.0.113.10:20001/mydb"},
-		{"pgvector", 5432, "postgresql://u:p@db-1:5432/mydb", "postgresql://u:p@db.example.com:20001/mydb", "postgresql://u:p@203.0.113.10:20001/mydb"},
-		{"mysql", 3306, "mysql://u:p@db-1:3306/mydb", "mysql://u:p@db.example.com:20001/mydb", "mysql://u:p@203.0.113.10:20001/mydb"},
-		{"mariadb", 3306, "mysql://u:p@db-1:3306/mydb", "mysql://u:p@db.example.com:20001/mydb", "mysql://u:p@203.0.113.10:20001/mydb"},
-		{"redis", 6379, "redis://:p@db-1:6379/0", "redis://:p@db.example.com:20001/0", "redis://:p@203.0.113.10:20001/0"},
-		{"valkey", 6379, "redis://:p@db-1:6379/0", "redis://:p@db.example.com:20001/0", "redis://:p@203.0.113.10:20001/0"},
-		{"mongo", 27017, "mongodb://u:p@db-1:27017/mydb?authSource=admin", "mongodb://u:p@db.example.com:20001/mydb?authSource=admin", "mongodb://u:p@203.0.113.10:20001/mydb?authSource=admin"},
-		{"clickhouse", 8123, "clickhouse://u:p@db-1:9000/mydb", "clickhouse://u:p@db.example.com:20001/mydb", "clickhouse://u:p@203.0.113.10:20001/mydb"},
+		{"postgres", 5432, "postgresql://u:p@db-1:5432/mydb", "postgresql://u:p@db.example.com:5432/mydb"},
+		{"pgvector", 5432, "postgresql://u:p@db-1:5432/mydb", "postgresql://u:p@db.example.com:5432/mydb"},
+		{"mysql", 3306, "mysql://u:p@db-1:3306/mydb", "mysql://u:p@db.example.com:3306/mydb"},
+		{"mariadb", 3306, "mysql://u:p@db-1:3306/mydb", "mysql://u:p@db.example.com:3306/mydb"},
+		{"redis", 6379, "redis://:p@db-1:6379/0", "rediss://:p@db.example.com:6379/0"},
+		{"valkey", 6379, "redis://:p@db-1:6379/0", "rediss://:p@db.example.com:6379/0"},
+		{"mongo", 27017, "mongodb://u:p@db-1:27017/mydb?authSource=admin", "mongodb://u:p@db.example.com:27017/mydb?authSource=admin&tls=true"},
+		{"clickhouse", 8123, "clickhouse://u:p@db-1:9000/mydb", "clickhouse://u:p@db.example.com:9440/mydb?secure=true"},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.engine, func(t *testing.T) {
-			cs := docker.BuildDBConnections(tc.engine, "u", "p", "db-1", tc.internalPort, "mydb", false, true, 20001, "db.example.com", "203.0.113.10")
+			cs := docker.BuildDBConnections(tc.engine, "u", "p", "db-1", tc.internalPort, "mydb", false, true, 0, "db.example.com", "203.0.113.10")
 			if cs.InternalURL != tc.wantInternal {
 				t.Fatalf("internal: want %q, got %q", tc.wantInternal, cs.InternalURL)
 			}
-			if cs.ExternalDomainURL != tc.wantExtDom {
-				t.Fatalf("external domain: want %q, got %q", tc.wantExtDom, cs.ExternalDomainURL)
+			if cs.ExternalDomainURL != tc.wantExtDom || cs.ExternalURL != tc.wantExtDom {
+				t.Fatalf("external domain: want %q, got dom=%q uri=%q", tc.wantExtDom, cs.ExternalDomainURL, cs.ExternalURL)
 			}
-			if cs.ExternalURL != tc.wantExtDom {
-				t.Fatalf("external uri (with domain): want %q, got %q", tc.wantExtDom, cs.ExternalURL)
+			if cs.ExternalIPURL != "" || strings.Contains(cs.ExternalURL, "203.0.113.10") || strings.Contains(cs.ExternalURL, ":20000") {
+				t.Fatalf("external URI must never expose raw IP or :20000, got uri=%q ip_uri=%q", cs.ExternalURL, cs.ExternalIPURL)
 			}
-			if cs.ExternalIPURL != tc.wantExtIP {
-				t.Fatalf("external_ip_uri: want %q, got %q", tc.wantExtIP, cs.ExternalIPURL)
+			// Without custom domain, never emit a raw IP external URI.
+			csNoDom := docker.BuildDBConnections(tc.engine, "u", "p", "db-1", tc.internalPort, "mydb", false, true, 0, "", "203.0.113.10")
+			if csNoDom.ExternalHost != "" || csNoDom.ExternalURL != "" {
+				t.Fatalf("without domain, expected empty external host/uri, got host=%q uri=%q", csNoDom.ExternalHost, csNoDom.ExternalURL)
 			}
-			// Direct TCP without TLS must never append fake ?sslmode=require, rediss://, or ?tls=true.
-			if strings.Contains(cs.ExternalURL, "sslmode=require") || strings.Contains(cs.ExternalIPURL, "sslmode=require") ||
-				strings.HasPrefix(cs.ExternalURL, "rediss://") || strings.HasPrefix(cs.ExternalIPURL, "rediss://") ||
-				strings.Contains(cs.ExternalURL, "tls=true") || strings.Contains(cs.ExternalIPURL, "tls=true") {
-				t.Fatalf("non-TLS direct TCP URI must not force TLS params: dom=%q ip=%q", cs.ExternalURL, cs.ExternalIPURL)
+			// Raw IP passed as customDomain is rejected.
+			csRawIP := docker.BuildDBConnections(tc.engine, "u", "p", "db-1", tc.internalPort, "mydb", false, true, 0, "203.0.113.10", "203.0.113.10")
+			if csRawIP.ExternalDomain != "" || csRawIP.ExternalURL != "" {
+				t.Fatalf("raw IP must not be accepted as external domain: domain=%q uri=%q", csRawIP.ExternalDomain, csRawIP.ExternalURL)
 			}
-			// Without custom domain, fall back cleanly to Public IP URI so external access works immediately.
-			csNoDom := docker.BuildDBConnections(tc.engine, "u", "p", "db-1", tc.internalPort, "mydb", false, true, 20001, "", "203.0.113.10")
-			if csNoDom.ExternalHost != "203.0.113.10" || csNoDom.ExternalURL != tc.wantExtIP || csNoDom.ExternalIPURL != tc.wantExtIP {
-				t.Fatalf("without domain, expected Public IP external URI %q, got host=%q uri=%q ip_uri=%q", tc.wantExtIP, csNoDom.ExternalHost, csNoDom.ExternalURL, csNoDom.ExternalIPURL)
-			}
-			// Raw IP passed as customDomain is ignored for ExternalDomain while keeping Public IP fallback.
-			csRawIP := docker.BuildDBConnections(tc.engine, "u", "p", "db-1", tc.internalPort, "mydb", false, true, 20001, "203.0.113.10", "203.0.113.10")
-			if csRawIP.ExternalDomain != "" || csRawIP.ExternalURL != tc.wantExtIP {
-				t.Fatalf("raw IP must not be stored as custom domain: domain=%q uri=%q", csRawIP.ExternalDomain, csRawIP.ExternalURL)
-			}
-			// External TLS ONLY affects external URI, NEVER internal private Docker network URI.
-			csTLS := docker.BuildDBConnections(tc.engine, "u", "p", "db-1", tc.internalPort, "mydb", true, true, 20001, "db.example.com", "203.0.113.10")
-			if csTLS.InternalURL != tc.wantInternal {
-				t.Fatalf("internal URI must never force TLS: want %q, got %q", tc.wantInternal, csTLS.InternalURL)
-			}
-			switch tc.engine {
-			case "postgres", "pgvector":
-				if !strings.HasSuffix(csTLS.ExternalURL, "?sslmode=require") {
-					t.Fatalf("expected ?sslmode=require on external TLS URI, got %q", csTLS.ExternalURL)
-				}
-			case "redis", "valkey":
-				if !strings.HasPrefix(csTLS.ExternalURL, "rediss://") {
-					t.Fatalf("expected rediss:// on external TLS URI, got %q", csTLS.ExternalURL)
-				}
-			case "mongo":
-				if !strings.Contains(csTLS.ExternalURL, "authSource=admin&tls=true") {
-					t.Fatalf("expected tls=true on external mongo TLS URI, got %q", csTLS.ExternalURL)
-				}
-			case "clickhouse":
+			if tc.engine == "clickhouse" {
 				if cs.InternalHTTPURL != "http://u:p@db-1:8123/mydb" {
 					t.Fatalf("unexpected clickhouse internal HTTP URL: %q", cs.InternalHTTPURL)
 				}
-				if cs.ExternalHTTPURL != "http://u:p@db.example.com:20001/mydb" {
-					t.Fatalf("unexpected clickhouse external HTTP URL: %q", cs.ExternalHTTPURL)
-				}
-				if csTLS.ExternalHTTPURL != "https://u:p@db.example.com:20001/mydb" {
-					t.Fatalf("unexpected clickhouse external HTTPS URL: %q", csTLS.ExternalHTTPURL)
+				if cs.ExternalHTTPURL != "https://u:p@db.example.com/mydb" {
+					t.Fatalf("unexpected clickhouse external HTTPS URL: %q", cs.ExternalHTTPURL)
 				}
 			}
 			if vp := docker.DBVolumePath(tc.engine, ""); vp == "" {
@@ -1187,5 +1157,95 @@ func TestDBExternalTCPPortBindingsAndTCPVerify(t *testing.T) {
 	_ = ln.Close()
 	if err := docker.VerifyTCPListen(context.Background(), "127.0.0.1", port, 600*time.Millisecond); err == nil {
 		t.Fatalf("expected VerifyTCPListen to fail on closed port %d", port)
+	}
+}
+
+func TestAutoPreviewRandomPrefixAndProxyFrameStrip(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	db, err := core.Open(ctx, filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer db.Close()
+	cipher, err := crypto.GenerateKeyFile(filepath.Join(dir, "master.key"))
+	if err != nil {
+		t.Fatalf("cipher: %v", err)
+	}
+	rawKey, _ := crypto.NewToken()
+	_ = db.CreateKey(ctx, &core.Key{ID: "root", Hash: crypto.HashToken(rawKey), Name: "root", Scope: "owner"})
+	_ = db.CreateOrg(ctx, &core.Org{ID: "org1", Name: "Acme", Slug: "acme"})
+	_, _ = db.SetSetting(ctx, "preview_wildcard_domain", "pre.example.com")
+	_, _ = db.SetSetting(ctx, "preview_wildcard_verified", "true")
+
+	srv := api.NewServer(api.Deps{Version: "test", Config: &config.Config{DataDir: dir, APIAddr: "127.0.0.1:9090"}, DB: db, Cipher: cipher})
+	h := srv.Handler()
+
+	// 1. Creating an app WITHOUT magic_domain: true automatically assigns <random6>-<slug>.pre.example.com.
+	createReq := httptest.NewRequest(http.MethodPost, "/v1/services", bytes.NewBufferString(`{"org_id":"org1","kind":"app","engine":"image","name":"web-app","image":"nginx:alpine","auto_deploy":false}`))
+	createReq.Header.Set("Authorization", "Bearer "+rawKey)
+	createReq.Header.Set("Content-Type", "application/json")
+	createRec := httptest.NewRecorder()
+	h.ServeHTTP(createRec, createReq)
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("create app failed: %d %s", createRec.Code, createRec.Body.String())
+	}
+	var created struct {
+		Service api.ServiceDTO `json:"service"`
+		Domain  core.Domain    `json:"domain"`
+	}
+	if err := json.Unmarshal(createRec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode create resp: %v", err)
+	}
+	pat := regexp.MustCompile(`^[a-z0-9]{6}-web-app\.pre\.example\.com$`)
+	if !pat.MatchString(created.Domain.Hostname) || created.Domain.Kind != "preview" {
+		t.Fatalf("expected auto-assigned random-prefix preview domain matching %s, got %+v", pat.String(), created.Domain)
+	}
+
+	// 2. /internal/caddy/ask approves the auto-assigned preview host from loopback.
+	askReq := httptest.NewRequest(http.MethodGet, "/internal/caddy/ask?domain="+created.Domain.Hostname, nil)
+	askReq.RemoteAddr = "127.0.0.1:54321"
+	askRec := httptest.NewRecorder()
+	h.ServeHTTP(askRec, askReq)
+	if askRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 from /internal/caddy/ask for %s, got %d (%s)", created.Domain.Hostname, askRec.Code, askRec.Body.String())
+	}
+
+	// 3. Authenticated preview proxy strips X-Frame-Options + CSP frame-ancestors and rewrites Location.
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; img-src *")
+		w.Header().Set("Location", "/dashboard")
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer upstream.Close()
+	_, portStr, _ := net.SplitHostPort(strings.TrimPrefix(upstream.URL, "http://"))
+	var upPort int
+	for _, ch := range portStr {
+		upPort = upPort*10 + int(ch-'0')
+	}
+	svcRow, _ := db.GetService(ctx, created.Service.ID)
+	svcRow.ContainerIP = "127.0.0.1"
+	svcRow.Port = upPort
+	svcRow.State = "running"
+	_ = db.UpdateService(ctx, svcRow)
+
+	pxReq := httptest.NewRequest(http.MethodGet, "/v1/services/"+created.Service.ID+"/preview-proxy/", nil)
+	pxReq.Header.Set("Authorization", "Bearer "+rawKey)
+	pxRec := httptest.NewRecorder()
+	h.ServeHTTP(pxRec, pxReq)
+	if pxRec.Code != http.StatusFound {
+		t.Fatalf("expected 302 from preview-proxy, got %d (%s)", pxRec.Code, pxRec.Body.String())
+	}
+	if pxRec.Header().Get("X-Frame-Options") != "" {
+		t.Fatalf("X-Frame-Options must be stripped, got %q", pxRec.Header().Get("X-Frame-Options"))
+	}
+	csp := pxRec.Header().Get("Content-Security-Policy")
+	if strings.Contains(strings.ToLower(csp), "frame-ancestors") || !strings.Contains(csp, "default-src 'self'") {
+		t.Fatalf("CSP frame-ancestors not cleanly stripped: %q", csp)
+	}
+	wantLoc := "/api/preview/" + created.Service.ID + "/dashboard"
+	if got := pxRec.Header().Get("Location"); got != wantLoc {
+		t.Fatalf("expected rewritten Location %q, got %q", wantLoc, got)
 	}
 }

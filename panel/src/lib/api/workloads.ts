@@ -107,6 +107,7 @@ export function useCreateService() {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["services"] });
       void qc.invalidateQueries({ queryKey: ["domains"] });
+      void qc.invalidateQueries({ queryKey: ["domains-meta"] });
     },
   });
 }
@@ -265,6 +266,8 @@ export function useAssignMagicDomain() {
     onSuccess: (_, id) => {
       void qc.invalidateQueries({ queryKey: WORKLOAD_KEYS.domains(id) });
       void qc.invalidateQueries({ queryKey: WORKLOAD_KEYS.domains() });
+      void qc.invalidateQueries({ queryKey: ["domains-meta", id] });
+      void qc.invalidateQueries({ queryKey: ["domains-meta"] });
     },
   });
 }
@@ -858,6 +861,7 @@ export function useCreatePreview() {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["services"] });
       void qc.invalidateQueries({ queryKey: ["domains"] });
+      void qc.invalidateQueries({ queryKey: ["domains-meta"] });
     },
   });
 }
@@ -877,6 +881,7 @@ export function useDeletePreview() {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["services"] });
       void qc.invalidateQueries({ queryKey: ["domains"] });
+      void qc.invalidateQueries({ queryKey: ["domains-meta"] });
     },
   });
 }

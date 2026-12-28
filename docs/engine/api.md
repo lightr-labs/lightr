@@ -131,10 +131,10 @@ The obsolete intermediate folder-only `/v1/projects*` routes have been removed. 
 | `POST` | `/v1/services/{id}/stop` | Stops active container (marked intentional for event watcher). Alias: `POST /v1/projects/{id}/stop` |
 | `POST` | `/v1/services/{id}/restart` | Restarts active container. Alias: `POST /v1/projects/{id}/restart` |
 | `GET` | `/v1/databases/versions` | Returns cached official Docker Hub database tags (non-Alpine late-2026 defaults: PostgreSQL `19`, pgvector `pg19`, MySQL `9.7`, MariaDB `12.3`, Redis `8`, Valkey `9.2`, MongoDB `9.0`, ClickHouse `26`) |
-| `GET` | `/v1/services/{id}/connection` | Returns structured internal/external database connection fields (`internal_host`, `internal_port`, `database`, `username`, `password`, `internal_uri`, `internal_http_uri`, `external_enabled`, `external_host`, `external_ip`, `external_domain`, `external_port`, `external_uri`, `external_ip_uri`, `external_http_uri`) alongside legacy alias fields; URL-encodes credentials, inspects container env vars if SQLite fields are missing, always populates `external_ip_uri` when external TCP is enabled (promoting attached custom domain to `external_uri`), and never forces fake `?sslmode=require`, `rediss://`, or `?tls=true` on non-TLS direct TCP bindings |
-| `PATCH` | `/v1/services/{id}/access` | Updates database `expose_external` (default `false`), auto-allocates from `20000-29999` when `external_port` is `0` or validates custom port against reserved/allocated/live ports (`409` on conflict), immediately recreates the container with `0.0.0.0:<external_port> -> <internal_port>/tcp` (or empty `PortBindings` when disabled) preserving its named volume, verifies Docker inspect and live TCP dial before returning `200` (rolling back on error), keeps `tls_enabled: false` for direct TCP, and returns the live `connection` object with `restart_required: false` |
+| `GET` | `/v1/services/{id}/connection` | Returns structured internal/external database connection fields (`internal_host`, `internal_port`, `database`, `username`, `password`, `internal_uri`, `internal_http_uri`, `external_enabled`, `external_host`, `external_domain`, `external_port`, `external_uri`, `external_http_uri`) with domain-only standard default-port external URIs (`5432`, `3306`, `6379`, `27017`, `9440`; zero `:20000` pool and zero raw server IPs) |
+| `PATCH` | `/v1/services/{id}/access` | Enables/disables external access routed by the built-in Go L4 Protocol/SNI router on standard default ports (`5432`, `3306`, `6379`, `27017`, `9440`). Auto-assigns a random-prefix wildcard subdomain if no custom domain is attached (`400` if neither custom nor wildcard domain exists; `409` if enabling a second MySQL/MariaDB instance on `:3306`), syncs Caddy `/internal/caddy/ask`, reconciles L4 router listeners immediately, and returns `restart_required: false` plus the live `connection` object |
 | `GET` | `/v1/services/{id}/logs` | Streams demuxed NDJSON container logs (`tail`, `follow`, `since`, `stream`, `search`) |
-| `ANY` | `/v1/services/{id}/preview-proxy/{path...}` | Authenticated reverse proxy to a running container's upstream for the panel Safari preview iframe (strips `X-Frame-Options` and CSP `frame-ancestors`, rewrites root-relative redirects; proxied via server-side panel route `/api/preview/{id}/...` with no `API_KEY` exposure) |
+| `ANY` | `/v1/services/{id}/preview-proxy/{path...}` | Authenticated reverse proxy dialing the running container's live private Docker bridge IP and port for the panel Safari preview iframe (strips upstream `X-Frame-Options` and CSP `frame-ancestors`, rewrites root-relative redirects; proxied via same-origin server route `/api/preview/{id}` returning `X-Frame-Options: SAMEORIGIN` and `Content-Security-Policy: frame-ancestors 'self'` with no `API_KEY` exposure) |
 | `GET` | `/v1/services/{id}/exec` | Upgrades to interactive WebSocket PTY exec session |
 | `GET` | `/v1/services/{id}/console` | Upgrades to interactive WebSocket native DB CLI console (`psql`, `mysql`, `mariadb`, `redis-cli`, `valkey-cli`, `mongosh`, `clickhouse-client`) using `buildDBConnection` credentials (PostgreSQL/pgvector healthchecks, role init, backup/restore, console, and queries never connect as `root`) |
 | `POST` | `/v1/services/{id}/query` | Admin+ bounded non-interactive database query execution using `buildDBConnection` credentials (passwords passed strictly via env vars, `15s` timeout, max `500` rows, returns `{columns, rows, row_count, truncated, duration_ms, raw_output?, username?, database?, error?}` with actionable auth/role mismatch diagnostics) |
@@ -144,15 +144,15 @@ The obsolete intermediate folder-only `/v1/projects*` routes have been removed. 
 | `POST` | `/v1/services/{id}/rollback/{job}` | Redeploys using `image_tag` from a previous job |
 | `POST` | `/v1/services/{id}/hook` | Rotates per-service 64-char deploy webhook token (SHA-256 stored; raw returned once) |
 | `POST` | `/v1/services/{id}/clone` | Clones service spec, strips live state, rotates hook token, and re-encrypts cloned envs/mounts under fresh AADs |
-| `POST` | `/v1/services/{id}/magicdomain` | Registers magic domain (`<slug>.<wildcard_base>` when wildcard base is configured; never emits `sslip.io`) and syncs Caddy |
+| `POST` | `/v1/services/{id}/magicdomain` | Generates and persists a unique random-prefix preview URL (`<random6>-<slug>.<wildcard_base>`, `kind: "preview"`) under the configured wildcard preview domain (or `<slug>.<magic_base_domain>` if overridden) and syncs Caddy. Projects also auto-assign one automatically on create/deploy when no preview URL exists yet. |
 | `GET` | `/v1/services/{id}/workflow` | Generates GitHub Actions YAML workflow (`mode`: `registry` or `direct`) using secrets/placeholders only |
 
-Native database URI formats (credentials safely URL-encoded; direct TCP bindings never force TLS params unless TLS is genuinely active on the listener):
-- PostgreSQL / pgvector: `postgresql://<user>:<pass>@<host>:<port>/<db>` (external TLS appends `?sslmode=require`)
-- MySQL / MariaDB: `mysql://<user>:<pass>@<host>:<port>/<db>` (external TLS appends `?tls=true`)
-- Redis / Valkey: `redis://:<pass>@<host>:<port>/0` or `redis://<host>:<port>/0` when passwordless (external TLS uses `rediss://`)
-- MongoDB: `mongodb://<user>:<pass>@<host>:<port>/<db>?authSource=admin` (external TLS appends `&tls=true`)
-- ClickHouse: `clickhouse://<user>:<pass>@<host>:<native_port>/<db>` plus HTTP `http://<user>:<pass>@<host>:<http_port>/<db>` (external TLS uses `https://`)
+Native database URI formats (credentials safely URL-encoded; external URIs use domain hostnames and standard default ports routed by `engine/router/`):
+- PostgreSQL / pgvector: `postgresql://<user>:<pass>@<domain>:5432/<db>` (dual TLS SNI + plaintext `StartupMessage` routing)
+- MySQL / MariaDB: `mysql://<user>:<pass>@<domain>:3306/<db>` (single primary instance per host)
+- Redis / Valkey: `rediss://:<pass>@<domain>:6379/0`
+- MongoDB: `mongodb://<user>:<pass>@<domain>:27017/<db>?authSource=admin&tls=true`
+- ClickHouse: `clickhouse://<user>:<pass>@<domain>:9440/<db>?secure=true` and HTTPS `https://<user>:<pass>@<domain>/<db>`
 
 ## Envs, Domains, Rules, Mounts & Files
 

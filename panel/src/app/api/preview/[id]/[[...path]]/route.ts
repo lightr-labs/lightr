@@ -45,11 +45,23 @@ function stripFrameAncestors(raw: string): string {
 
 function rewriteHtmlRootPaths(html: string, prefix: string): string {
   const escapedPrefix = prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const skip = escapedPrefix.slice(1);
   const attrRe = new RegExp(
-    `\\b(href|src|action)=(["'])\\/(?!\\/|${escapedPrefix.slice(1)}\\/)`,
+    `\\b(href|src|action)=(["'])\\/(?!\\/|${skip}\\/)`,
     "gi",
   );
-  return html.replace(attrRe, `$1=$2${prefix}/`);
+  const srcsetRe = new RegExp(
+    `(\\bsrcset=["'][^"']*)(^|,\\s*)\\/(?!\\/|${skip}\\/)`,
+    "gi",
+  );
+  const cssUrlRe = new RegExp(
+    `url\\((["']?)\\/(?!\\/|${skip}\\/)`,
+    "gi",
+  );
+  return html
+    .replace(attrRe, `$1=$2${prefix}/`)
+    .replace(srcsetRe, `$1$2${prefix}/`)
+    .replace(cssUrlRe, `url($1${prefix}/`);
 }
 
 async function readStreamText(stream: ReadableStream<Uint8Array>): Promise<string> {
@@ -142,6 +154,7 @@ async function handle(
     });
 
     const outHeaders = new Headers();
+    const cspHeaders: string[] = [];
     upstream.headers.forEach((value, key) => {
       const low = key.toLowerCase();
       if (
@@ -151,16 +164,21 @@ async function handle(
       ) {
         return;
       }
-      if (
-        low === "content-security-policy" ||
-        low === "content-security-policy-report-only"
-      ) {
+      if (low === "content-security-policy") {
+        const cleaned = stripFrameAncestors(value);
+        if (cleaned) cspHeaders.push(cleaned);
+        return;
+      }
+      if (low === "content-security-policy-report-only") {
         const cleaned = stripFrameAncestors(value);
         if (cleaned) outHeaders.set(key, cleaned);
         return;
       }
       outHeaders.set(key, value);
     });
+    cspHeaders.push("frame-ancestors 'self'");
+    outHeaders.set("Content-Security-Policy", cspHeaders.join("; "));
+    outHeaders.set("X-Frame-Options", "SAMEORIGIN");
 
     const panelPrefix = `/api/preview/${id}`;
     const loc = outHeaders.get("location");

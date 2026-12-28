@@ -13,7 +13,6 @@ import Link from "next/link";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
 
-import { isDnsVerified } from "@/components/domains/check";
 import { StateBadge } from "@/components/shared/badge";
 import { useOrgContext } from "@/components/shell/context";
 import { Button } from "@/components/ui/button";
@@ -60,27 +59,18 @@ export function WorkloadPreview({
   const [reloadKey, setReloadKey] = useState(0);
   const [frameError, setFrameError] = useState(false);
 
-  const previews = domains.filter((d) => d.kind === "preview");
+  const previews = useMemo(
+    () => domains.filter((d) => d.kind === "preview"),
+    [domains],
+  );
+  // Always prefer the project's auto-assigned random-prefix preview domain in the Safari
+  // address bar and "Open in new tab" link; fall back to custom domain only if none exists.
   const activeDomain = useMemo(() => {
-    const readyCustom = domains.find(
-      (d) =>
-        d.kind !== "preview" &&
-        isDnsVerified(d.dns_status || "") &&
-        d.ssl_status === "active",
-    );
-    if (readyCustom) return readyCustom;
-    const readyPreview = previews.find(
-      (d) => isDnsVerified(d.dns_status || "") && d.ssl_status === "active",
-    );
-    if (readyPreview) return readyPreview;
-    return previews[0] ?? domains[0] ?? null;
+    const newestPreview = previews[previews.length - 1];
+    if (newestPreview) return newestPreview;
+    return domains.find((d) => d.kind !== "preview") ?? null;
   }, [domains, previews]);
 
-  const directReady = Boolean(
-    activeDomain &&
-      isDnsVerified(activeDomain.dns_status || "") &&
-      activeDomain.ssl_status === "active",
-  );
   const directUrl = activeDomain ? `https://${activeDomain.hostname}` : null;
   const proxyUrl = `/api/preview/${encodeURIComponent(serviceId)}`;
 
@@ -88,15 +78,13 @@ export function WorkloadPreview({
   const isRunning = state === "running";
   const isBuilding = state === "building" || state === "deploying" || state === "queued";
 
-  const useDirect = Boolean(
-    directUrl &&
-      !frameError &&
-      (transport === "direct" || (transport === "auto" && directReady)),
-  );
+  // Auto mode defaults strictly to the authenticated server-side Proxy inside the Safari
+  // iframe so apps with X-Frame-Options / CSP frame-ancestors never fail with "refused to connect".
+  const useDirect = Boolean(directUrl && !frameError && transport === "direct");
   const frameSrc = useDirect && directUrl ? directUrl : proxyUrl;
   const displayUrl = directUrl || `${service?.code || service?.name || "app"}.internal`;
-  const modeLabel = useDirect ? "Live HTTPS" : "Proxy";
-  const openHref = useDirect && directUrl ? directUrl : proxyUrl;
+  const modeLabel = useDirect ? "Direct HTTPS" : "Proxy";
+  const openHref = directUrl || proxyUrl;
 
   const handleReload = () => {
     setFrameError(false);
@@ -107,8 +95,8 @@ export function WorkloadPreview({
     <div className="flex flex-col gap-4">
       <Safari
         url={displayUrl}
-        externalHref={isRunning ? openHref : undefined}
-        secure={useDirect}
+        externalHref={isRunning || Boolean(directUrl) ? openHref : undefined}
+        secure={Boolean(directUrl)}
         modeLabel={isRunning ? modeLabel : undefined}
         viewport={viewport}
         onViewportChange={setViewport}
@@ -201,12 +189,10 @@ export function WorkloadPreview({
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs">
           <span className="text-muted-foreground">
             {useDirect
-              ? "Embedding live HTTPS domain directly."
+              ? "Embedding live HTTPS domain directly. Switch to Auto or Proxy if the app blocks iframe embedding."
               : frameError
                 ? "Direct domain refused iframe embedding — switched automatically to authenticated proxy."
-                : !directReady
-                  ? "TLS certificate is not active yet — rendering via authenticated preview proxy."
-                  : "Rendering via authenticated preview proxy (frame-blocking headers stripped)."}
+                : "Rendering via authenticated preview proxy (frame-blocking headers stripped). Open in new tab uses the live HTTPS preview URL."}
           </span>
           <div className="flex items-center gap-1 rounded-md border border-border/70 bg-muted/40 p-0.5">
             {(["auto", "direct", "proxy"] as const).map((m) => (
@@ -224,7 +210,7 @@ export function WorkloadPreview({
                     : "text-muted-foreground hover:text-foreground",
                 )}
               >
-                {m}
+                {m === "auto" ? "Auto (Proxy)" : m}
               </button>
             ))}
           </div>
@@ -236,7 +222,7 @@ export function WorkloadPreview({
           <div>
             <CardTitle className="text-sm font-semibold">Authenticated previews</CardTitle>
             <CardDescription className="text-xs">
-              Preview URLs require an active signed-in workspace session and run under your wildcard preview domain.
+              Preview URLs are auto-assigned under your wildcard preview domain and require an active workspace session.
             </CardDescription>
           </div>
           <Button
@@ -250,7 +236,7 @@ export function WorkloadPreview({
             }}
           >
             <HugeiconsIcon icon={Globe02Icon} data-icon="inline-start" className="size-3.5" strokeWidth={1.75} />
-            Assign preview URL
+            {previews.length > 0 ? "Generate new preview URL" : "Assign preview URL"}
           </Button>
         </CardHeader>
         <CardContent className="py-4">

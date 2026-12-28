@@ -500,29 +500,41 @@ func (s *Server) buildDBConnection(ctx context.Context, sv *core.Service, includ
 	if ver == "" {
 		ver = def.DefaultVer
 	}
-	pubIP := ""
-	if s.d.DNS != nil {
-		pubIP, _ = s.d.DNS.PublicIPs(ctx)
-	}
 	extDomain := ""
 	if doms, err := s.d.DB.ListDomains(ctx, sv.ID); err == nil {
+		var previewFallback string
 		for _, d := range doms {
 			h := strings.TrimSpace(d.Hostname)
-			if d.Kind != "preview" && h != "" && net.ParseIP(h) == nil {
+			if h == "" || net.ParseIP(h) != nil {
+				continue
+			}
+			if d.Kind != "preview" {
 				extDomain = h
 				break
 			}
+			if previewFallback == "" {
+				previewFallback = h
+			}
+		}
+		if extDomain == "" {
+			extDomain = previewFallback
 		}
 	}
-	// Direct Docker TCP port bindings do not terminate TLS inside container entrypoints;
-	// never emit fake ?sslmode=require / rediss:// / ?tls=true unless TLS is genuinely active.
+	extEnabled := dsp.ExposeExternal
+	extPort := 0
 	effectiveTLS := false
+	if extEnabled {
+		extPort = docker.DBExternalPort(sv.Engine)
+		// Postgres/pgvector supports both TLS SNI and plaintext StartupMessage on :5432;
+		// keep URIs clean without forced ?sslmode=require. Redis/Valkey/Mongo/ClickHouse use TLS SNI.
+		fam := strings.ToLower(strings.TrimSpace(sv.Engine))
+		effectiveTLS = fam == "redis" || fam == "valkey" || fam == "mongo" || fam == "clickhouse"
+	}
 	cs := docker.BuildDBConnections(
 		sv.Engine, user, pw, sv.Code, port, dbName,
-		effectiveTLS, dsp.ExposeExternal, dsp.ExternalPort,
-		extDomain, pubIP,
+		false, extEnabled && extDomain != "", extPort,
+		extDomain, "",
 	)
-	extEnabled := dsp.ExposeExternal && dsp.ExternalPort > 0
 	internalPort := port
 	if def.NativePort > 0 && def.HTTPPort > 0 {
 		internalPort = def.NativePort
@@ -538,11 +550,11 @@ func (s *Server) buildDBConnection(ctx context.Context, sv *core.Service, includ
 		InternalHTTPURI: cs.InternalHTTPURL,
 		ExternalEnabled: extEnabled,
 		ExternalHost:    cs.ExternalHost,
-		ExternalIP:      cs.ExternalIP,
+		ExternalIP:      "",
 		ExternalDomain:  cs.ExternalDomain,
-		ExternalPort:    dsp.ExternalPort,
+		ExternalPort:    extPort,
 		ExternalURI:     cs.ExternalURL,
-		ExternalIPURI:   cs.ExternalIPURL,
+		ExternalIPURI:   "",
 		ExternalHTTPURI: cs.ExternalHTTPURL,
 		TLSEnabled:      effectiveTLS,
 	}

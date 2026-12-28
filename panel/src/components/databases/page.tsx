@@ -138,8 +138,7 @@ export function DatabasePage({ id }: { id: string }) {
   const internalURI = dbConn?.internal_uri || dbConn?.internal_url || dbConn?.connection_url || "";
   const internalHTTPURI = dbConn?.internal_http_uri || dbConn?.internal_http_url || "";
   const externalDomainURI = dbConn?.external_domain_url || (dbConn?.external_domain ? dbConn?.external_uri || dbConn?.external_url || "" : "");
-  const externalIPURI = dbConn?.external_ip_uri || dbConn?.external_ip_url || "";
-  const externalURI = externalDomainURI || externalIPURI || dbConn?.external_uri || dbConn?.external_url || "";
+  const externalURI = externalDomainURI || (dbConn?.external_host && !/^\d+\.\d+\.\d+\.\d+$/.test(dbConn.external_host) ? dbConn?.external_uri || dbConn?.external_url || "" : "");
   const externalHTTPURI = dbConn?.external_http_uri || dbConn?.external_http_url || "";
   const maskURI = (uri: string) =>
     uri.replace(/:\/\/([^:@/]*):([^@/]+)@/, (_, u: string) => `://${u}:••••••@`);
@@ -300,7 +299,9 @@ export function DatabasePage({ id }: { id: string }) {
                     className="font-mono text-foreground hover:underline"
                   >
                     {extActive
-                      ? `TCP :${dbConn?.external_port}${dbConn?.tls_enabled ? " (TLS)" : ""}`
+                      ? dbConn?.external_domain
+                        ? `${dbConn.external_domain}:${dbConn.external_port}`
+                        : `Port :${dbConn?.external_port} (domain required)`
                       : "Internal only"}
                   </button>
                 </div>
@@ -442,18 +443,18 @@ export function DatabasePage({ id }: { id: string }) {
                     </div>
                   ) : (
                     <div className="flex flex-col gap-2">
-                      {externalDomainURI && (
+                      {externalURI && (
                         <div className="flex flex-col gap-1">
                           <div className="flex items-center justify-between">
                             <span className="text-[11px] text-muted-foreground">
-                              Custom domain ({dbConn?.external_domain}:{dbConn?.external_port})
+                              Domain ({dbConn?.external_domain || dbConn?.external_host}:{dbConn?.external_port})
                             </span>
                             <button
                               type="button"
                               className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground"
                               onClick={() => {
-                                void navigator.clipboard.writeText(externalDomainURI);
-                                toast.success("External domain URI copied.");
+                                void navigator.clipboard.writeText(externalURI);
+                                toast.success("External URI copied.");
                               }}
                             >
                               <HugeiconsIcon icon={Copy01Icon} className="size-3" strokeWidth={1.75} />
@@ -461,32 +462,7 @@ export function DatabasePage({ id }: { id: string }) {
                             </button>
                           </div>
                           <code className="block truncate rounded border bg-muted/40 px-2.5 py-1.5 font-mono text-[11px]">
-                            {showPass ? externalDomainURI : maskURI(externalDomainURI)}
-                          </code>
-                        </div>
-                      )}
-                      {externalIPURI && (
-                        <div className="flex flex-col gap-1">
-                          <div className="flex items-center justify-between">
-                            <span className="text-[11px] text-muted-foreground">
-                              {externalDomainURI
-                                ? `Public IP fallback (${dbConn?.external_ip}:${dbConn?.external_port})`
-                                : `Public IP (${dbConn?.external_ip}:${dbConn?.external_port})`}
-                            </span>
-                            <button
-                              type="button"
-                              className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground"
-                              onClick={() => {
-                                void navigator.clipboard.writeText(externalIPURI);
-                                toast.success("External Public IP URI copied.");
-                              }}
-                            >
-                              <HugeiconsIcon icon={Copy01Icon} className="size-3" strokeWidth={1.75} />
-                              Copy
-                            </button>
-                          </div>
-                          <code className="block truncate rounded border bg-muted/40 px-2.5 py-1.5 font-mono text-[11px]">
-                            {showPass ? externalIPURI : maskURI(externalIPURI)}
+                            {showPass ? externalURI : maskURI(externalURI)}
                           </code>
                         </div>
                       )}
@@ -494,14 +470,14 @@ export function DatabasePage({ id }: { id: string }) {
                         <div className="flex flex-col gap-1">
                           <div className="flex items-center justify-between">
                             <span className="text-[11px] text-muted-foreground">
-                              HTTP endpoint ({dbConn?.external_domain || dbConn?.external_host}:{dbConn?.external_port})
+                              HTTPS endpoint ({dbConn?.external_domain || dbConn?.external_host})
                             </span>
                             <button
                               type="button"
                               className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground"
                               onClick={() => {
                                 void navigator.clipboard.writeText(externalHTTPURI);
-                                toast.success("External HTTP URI copied.");
+                                toast.success("External HTTPS URI copied.");
                               }}
                             >
                               <HugeiconsIcon icon={Copy01Icon} className="size-3" strokeWidth={1.75} />
@@ -516,7 +492,7 @@ export function DatabasePage({ id }: { id: string }) {
                       {!externalURI && (
                         <div className="flex flex-col gap-1.5 rounded border border-dashed px-2.5 py-2 text-[11px] text-muted-foreground">
                           <span>
-                            External port :{dbConn?.external_port} is bound on 0.0.0.0. Server public IP is unavailable — attach a custom domain in Domains to generate a hostname URI.
+                            Attach a custom domain or configure a wildcard preview domain under Domains → Preview to generate an external domain URI on port :{dbConn?.external_port}.
                           </span>
                           <button
                             type="button"

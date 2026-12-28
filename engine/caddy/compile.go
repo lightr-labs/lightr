@@ -53,10 +53,11 @@ type Options struct {
 	HasRateLimit     bool
 	HasCloudflareDNS bool
 	TrustedProxies   []string
-	PreviewAskURL    string
-	PreviewAuthURL   string
-	PreviewWildcard  string
-	PreviewDNSToken  string
+	PreviewAskURL      string
+	PreviewAuthURL     string
+	PreviewWildcard    string
+	PreviewDNSToken    string
+	ExtraOnDemandHosts []string
 	Domains          []core.Domain
 	Upstreams        map[string]string
 	Multi            map[string][]string // optional replica upstream dials per domain ID
@@ -95,6 +96,11 @@ func Compile(opts Options) (map[string]any, error) {
 	routes := make([]map[string]any, 0, len(domains)+2)
 	var subjects []string
 	var onDemandSubjects []string
+	for _, h := range opts.ExtraOnDemandHosts {
+		if nh := normalizeHost(h); nh != "" && nh != apiHost {
+			onDemandSubjects = append(onDemandSubjects, nh)
+		}
+	}
 	var loadFiles []map[string]string
 	var dnsPolicies []map[string]any
 	if apiHost != "" {

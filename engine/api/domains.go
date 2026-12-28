@@ -113,6 +113,9 @@ func (s *Server) createDomain(w http.ResponseWriter, r *http.Request) {
 			tlsErr = err.Error()
 		}
 	}
+	if s.d.Router != nil {
+		_ = s.d.Router.Reconcile(r.Context())
+	}
 	if tlsErr != "" {
 		writeJSON(w, http.StatusCreated, map[string]any{
 			"id": d.ID, "service_id": d.ServiceID, "hostname": d.Hostname, "kind": d.Kind,
@@ -132,6 +135,9 @@ func (s *Server) deleteDomain(w http.ResponseWriter, r *http.Request) {
 	err := s.d.DB.DeleteDomain(r.Context(), dom.ID)
 	if err == nil && s.d.Caddy != nil {
 		_ = s.d.Caddy.Sync(r.Context())
+	}
+	if err == nil && s.d.Router != nil {
+		_ = s.d.Router.Reconcile(r.Context())
 	}
 	delResp(w, err)
 }

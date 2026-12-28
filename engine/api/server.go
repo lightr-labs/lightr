@@ -24,6 +24,7 @@ import (
 	"engine/jobs"
 	"engine/monitor"
 	"engine/notify"
+	"engine/router"
 	"engine/shield"
 	"engine/system"
 )
@@ -38,6 +39,7 @@ type Deps struct {
 	Docker     *docker.Client
 	Loader     docker.ImageLoader
 	Caddy      *caddy.Client
+	Router     *router.Router
 	DNS        *dns.Verifier
 	Cron       *cron.Engine
 	Notify     *notify.Dispatcher
