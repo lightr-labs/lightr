@@ -136,8 +136,12 @@ else
   fi
   BASE="https://github.com/${GITHUB_REPO}/releases/download/v${VERSION}"
   MANIFEST_FILE="${TMP_DIR}/manifest.json"
-  if curl -fsSL "${BASE}/manifest.json" -o "${MANIFEST_FILE}" 2>/dev/null; then
+  if curl -fsSL "${BASE}/manifest-${ARCH}.json" -o "${MANIFEST_FILE}" 2>/dev/null; then
     EXPECTED_SHA="$(json_get "${MANIFEST_FILE}" sha256)"
+    [[ -z "${EXPECTED_SHA}" ]] && EXPECTED_SHA="$(json_get "${MANIFEST_FILE}" artifact_sha256)"
+  elif [[ "${ARCH}" == "amd64" ]] && curl -fsSL "${BASE}/manifest.json" -o "${MANIFEST_FILE}" 2>/dev/null; then
+    EXPECTED_SHA="$(json_get "${MANIFEST_FILE}" sha256)"
+    [[ -z "${EXPECTED_SHA}" ]] && EXPECTED_SHA="$(json_get "${MANIFEST_FILE}" artifact_sha256)"
   fi
   TARBALL_URL="${BASE}/lightr-${VERSION}-linux-${ARCH}.tar.gz"
 fi

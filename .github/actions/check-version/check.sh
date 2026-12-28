@@ -66,8 +66,8 @@ TEST_VER="${ROOT_VER}-test"
 TEST_TAG="v${ROOT_VER}-test"
 BETA_VER="${ROOT_VER}-beta"
 BETA_TAG="v${ROOT_VER}-beta"
-RC_VER="${ROOT_VER}-rc"
-RC_TAG="v${ROOT_VER}-rc"
+RC_VER="${ROOT_VER}"
+RC_TAG="${TAG}"
 SUMMARY="VERSION parity OK: ${ROOT_VER}"
 
 if [[ "$MODE" == "pr-rc" || "$MODE" == "rc" ]]; then
@@ -128,9 +128,9 @@ if [[ "$MODE" == "pr-rc" || "$MODE" == "rc" ]]; then
   fi
 
   if [[ "$MODE" == "pr-rc" ]]; then
-    SUMMARY="Merging into rc will publish ${RC_TAG} (channel: rc) for promotion to stable ${TAG} (channel: light)."
+    SUMMARY="Merging into rc will publish ${TAG} (channel: light)."
   else
-    SUMMARY="Release candidate ${RC_TAG} verified against base ${BASE_TAG:-initial} (stable promotion target: ${TAG})."
+    SUMMARY="Release ${TAG} verified against base ${BASE_TAG:-initial}."
   fi
   echo "$SUMMARY"
 fi
