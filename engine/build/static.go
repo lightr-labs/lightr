@@ -35,7 +35,7 @@ func (s *Static) Build(ctx context.Context, req Request, log LogFunc) (Result, e
 
 	caddyfile := ":8080 {\n\troot * /srv\n\tencode zstd gzip\n\ttry_files {path} /index.html\n\tfile_server\n}\n"
 	b64 := base64.StdEncoding.EncodeToString([]byte(caddyfile))
-	df := fmt.Sprintf("FROM caddy:2-alpine\nCOPY --chown=caddy:caddy . /srv\nRUN printf '%%s' '%s' | base64 -d > /etc/caddy/Caddyfile\nEXPOSE 8080\n", b64)
+	df := fmt.Sprintf("FROM caddy:2-alpine\nCOPY . /srv\nRUN printf '%%s' '%s' | base64 -d > /etc/caddy/Caddyfile\nEXPOSE 8080\n", b64)
 	dfPath := filepath.Join(tmp, "Dockerfile")
 	if err := os.WriteFile(dfPath, []byte(df), 0o600); err != nil {
 		return Result{}, err

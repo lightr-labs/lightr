@@ -215,6 +215,56 @@ ensure_go() {
   echo "      OK: $(/usr/local/go/bin/go version)"
 }
 
+ensure_builders() {
+  # 1. railpack
+  if need_cmd railpack; then
+    echo "      OK: railpack $(railpack --version 2>/dev/null | head -n1 || echo installed)"
+  else
+    echo "      Installing railpack CLI..."
+    if curl -fsSL --max-time 60 https://railpack.com/install.sh | sh -s -- -y >/dev/null 2>&1 && need_cmd railpack; then
+      echo "      OK: railpack $(railpack --version 2>/dev/null | head -n1 || echo installed) ($(command -v railpack))"
+    else
+      echo "      WARN: failed to install railpack CLI (can retry from Settings -> Builders)"
+    fi
+  fi
+
+  # 2. nixpacks
+  if need_cmd nixpacks; then
+    echo "      OK: nixpacks $(nixpacks --version 2>/dev/null | head -n1 || echo installed)"
+  else
+    echo "      Installing nixpacks CLI..."
+    if curl -fsSL --max-time 60 https://nixpacks.com/install.sh | bash -s -- -y >/dev/null 2>&1 && need_cmd nixpacks; then
+      echo "      OK: nixpacks $(nixpacks --version 2>/dev/null | head -n1 || echo installed) ($(command -v nixpacks))"
+    else
+      echo "      WARN: failed to install nixpacks CLI (can retry from Settings -> Builders)"
+    fi
+  fi
+
+  # 3. pack (Cloud Native Buildpacks)
+  if need_cmd pack; then
+    echo "      OK: pack $(pack version 2>/dev/null | head -n1 || echo installed)"
+  else
+    local pack_arch="linux"
+    if [[ "${ARCH}" == "arm64" ]]; then
+      pack_arch="linux-arm64"
+    fi
+    local pack_loc pack_tag pack_url
+    pack_loc="$(curl -fsSLI --max-time 15 "https://github.com/buildpacks/pack/releases/latest" 2>/dev/null | awk 'tolower($1)=="location:"{print $2}' | tr -d '\r\n' || true)"
+    pack_tag="${pack_loc##*/}"
+    if [[ "${pack_tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+      pack_url="https://github.com/buildpacks/pack/releases/download/${pack_tag}/pack-${pack_tag}-${pack_arch}.tgz"
+      echo "      Installing pack ${pack_tag} (${pack_arch})..."
+      if curl -fsSL --max-time 120 "${pack_url}" | tar -C /usr/local/bin --no-same-owner -xz pack >/dev/null 2>&1 && need_cmd pack; then
+        echo "      OK: pack $(pack version 2>/dev/null | head -n1 || echo installed) ($(command -v pack))"
+      else
+        echo "      WARN: failed to install pack CLI (can retry from Settings -> Builders)"
+      fi
+    else
+      echo "      WARN: could not resolve latest pack release tag (can retry from Settings -> Builders)"
+    fi
+  fi
+}
+
 resolve_access_url() {
   local cfg_host=""
   if [[ -f "${CONFIG_DIR}/config.yaml" ]]; then
@@ -253,6 +303,7 @@ ensure_docker
 ensure_caddy
 ensure_node_lts
 ensure_go
+ensure_builders
 echo "      done in $(elapsed_since "${STEP_START}")"
 
 echo "[2/7] Fetching current ${BRANCH} source files from ${GIT_REPO}"
@@ -372,6 +423,7 @@ Wants=network-online.target docker.service caddy.service
 
 [Service]
 Type=notify
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 ExecStart=${BIN_LINK} serve --config ${CONFIG_DIR}/config.yaml
 Restart=always
 RestartSec=2s
@@ -441,7 +493,14 @@ echo "Installed lightr v${VERSION} (${BRANCH} @ ${COMMIT}) directly on server in
 echo "  Access URL:       ${ACCESS_URL}"
 echo "  Engine binary:    ${BIN_LINK} (${BIN_SIZE})"
 echo "  Panel bundle:     ${INSTALL_DIR}/current/panel (${PANEL_SIZE})"
+BUILDERS_SUMMARY=""
+for b in railpack nixpacks pack; do
+  if need_cmd "${b}"; then
+    BUILDERS_SUMMARY="${BUILDERS_SUMMARY:+${BUILDERS_SUMMARY}, }${b}"
+  fi
+done
 echo "  Toolchains:       $("${GO_BIN}" version | awk '{print $3}'), Node.js $(node -v), npm v$(npm -v)"
+echo "  Builders:         ${BUILDERS_SUMMARY:-none (docker/static only)}"
 echo "  Data preserved:   ${DATA_DIR}"
 echo "  Config preserved: ${CONFIG_DIR}/config.yaml"
 echo "  Service status:   systemctl status lightr --no-pager"

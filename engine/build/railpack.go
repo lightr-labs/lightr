@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -97,7 +96,8 @@ func RailpackCommands(req Request, planPath, infoPath string) (prepArgs, buildAr
 }
 
 func (r *Railpack) Build(ctx context.Context, req Request, log LogFunc) (Result, error) {
-	if _, err := exec.LookPath("railpack"); err != nil {
+	bin, ok := lookupBuilderBin("railpack")
+	if !ok {
 		return Result{}, fmt.Errorf("railpack CLI is not installed on this server; install it via POST /v1/builders/install ({\"builder\":\"railpack\"})")
 	}
 	for k := range req.Env {
@@ -130,7 +130,7 @@ func (r *Railpack) Build(ctx context.Context, req Request, log LogFunc) (Result,
 	if rLog != nil {
 		rLog("build", "stdout", "railpack prepare (secrets-hash="+hash[:12]+")")
 	}
-	if err := runCmd(ctx, appDir, procEnv, "railpack", prepArgs, "build", rLog); err != nil {
+	if err := runCmd(ctx, appDir, procEnv, bin, prepArgs, "build", rLog); err != nil {
 		return Result{}, fmt.Errorf("railpack prepare: %w", err)
 	}
 	var rt string

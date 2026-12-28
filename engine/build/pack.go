@@ -3,7 +3,6 @@ package build
 import (
 	"context"
 	"fmt"
-	"os/exec"
 	"sort"
 )
 
@@ -12,7 +11,8 @@ type Pack struct{}
 func (p *Pack) Name() string { return "buildpacks" }
 
 func (p *Pack) Build(ctx context.Context, req Request, log LogFunc) (Result, error) {
-	if _, err := exec.LookPath("pack"); err != nil {
+	bin, ok := lookupBuilderBin("pack")
+	if !ok {
 		return Result{}, fmt.Errorf("pack CLI (buildpacks) is not installed on this server; install it via POST /v1/builders/install ({\"builder\":\"pack\"})")
 	}
 	appDir := req.AppDir
@@ -24,7 +24,7 @@ func (p *Pack) Build(ctx context.Context, req Request, log LogFunc) (Result, err
 			return Result{}, err
 		}
 	}
-	args := []string{"build", req.ImageTag, "--path", appDir, "--builder", "paketobuildpacks/builder-jammy-base"}
+	args := []string{"build", req.ImageTag, "--path", appDir, "--builder", "paketobuildpacks/builder-jammy-base", "--trust-builder"}
 	if req.NoCache {
 		args = append(args, "--clear-cache")
 	}
@@ -40,7 +40,7 @@ func (p *Pack) Build(ctx context.Context, req Request, log LogFunc) (Result, err
 		procEnv = append(procEnv, k+"="+req.Env[k])
 	}
 	rLog := redactLog(log, req.Env, req.Redactor)
-	if err := runCmd(ctx, appDir, procEnv, "pack", args, "build", rLog); err != nil {
+	if err := runCmd(ctx, appDir, procEnv, bin, args, "build", rLog); err != nil {
 		return Result{}, fmt.Errorf("pack build: %w", err)
 	}
 	return Result{ImageTag: req.ImageTag}, nil

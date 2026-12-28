@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -154,11 +155,28 @@ func EnsureWritableBuildEnv(env []string) []string {
 }
 
 func MinimalHostEnv() []string {
-	out := make([]string, 0, 8)
-	for _, k := range []string{"PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG", "TMPDIR", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"} {
+	out := make([]string, 0, 10)
+	hasPath := false
+	hasBuildKit := false
+	for _, k := range []string{"PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG", "DOCKER_BUILDKIT", "TMPDIR", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"} {
 		if v, ok := os.LookupEnv(k); ok && v != "" {
+			if k == "PATH" {
+				hasPath = true
+				if !strings.Contains(":"+v+":", ":/usr/local/bin:") {
+					v = "/usr/local/bin:" + v
+				}
+			}
+			if k == "DOCKER_BUILDKIT" {
+				hasBuildKit = true
+			}
 			out = append(out, k+"="+v)
 		}
+	}
+	if !hasPath {
+		out = append(out, "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+	}
+	if !hasBuildKit {
+		out = append(out, "DOCKER_BUILDKIT=1")
 	}
 	return EnsureWritableBuildEnv(out)
 }
@@ -298,10 +316,10 @@ func Status(ctx context.Context) []Tool {
 	out := make([]Tool, 0, len(specs))
 	for _, s := range specs {
 		t := Tool{Name: s.name}
-		if p, err := exec.LookPath(s.bin); err == nil {
+		if p, ok := lookupBuilderBin(s.bin); ok {
 			t.Installed = true
 			t.Path = p
-			if raw, err := exec.CommandContext(ctx, s.bin, s.args...).CombinedOutput(); err == nil {
+			if raw, err := exec.CommandContext(ctx, p, s.args...).CombinedOutput(); err == nil {
 				t.Version = strings.TrimSpace(strings.Split(string(raw), "\n")[0])
 			}
 		}
@@ -313,14 +331,57 @@ func Status(ctx context.Context) []Tool {
 func InstallCmd(name string) (string, error) {
 	switch strings.TrimSpace(name) {
 	case "railpack":
-		return "curl -sSL https://railpack.com/install.sh | sh", nil
+		return "curl -fsSL https://railpack.com/install.sh | sh -s -- -y", nil
 	case "nixpacks":
-		return "curl -sSL https://nixpacks.com/install.sh | bash", nil
+		return "curl -fsSL https://nixpacks.com/install.sh | bash -s -- -y", nil
 	case "pack":
-		return `curl -sSL "https://github.com/buildpacks/pack/releases/latest/download/pack-linux.tgz" | tar -C /usr/local/bin --no-same-owner -xzv pack`, nil
+		packArch := "linux"
+		if runtime.GOARCH == "arm64" {
+			packArch = "linux-arm64"
+		}
+		return fmt.Sprintf(`set -eu; TAG="$(curl -fsSLI "https://github.com/buildpacks/pack/releases/latest" | awk 'tolower($1)=="location:"{print $2}' | tr -d '\r\n')"; TAG="${TAG##*/}"; curl -fsSL "https://github.com/buildpacks/pack/releases/download/${TAG}/pack-${TAG}-%s.tgz" | tar -C /usr/local/bin --no-same-owner -xz pack`, packArch), nil
 	default:
 		return "", fmt.Errorf("unsupported builder %q (allowed: railpack, nixpacks, pack)", name)
 	}
+}
+
+func lookupBuilderBin(bin string) (string, bool) {
+	if p, err := exec.LookPath(bin); err == nil {
+		return p, true
+	}
+	for _, dir := range []string{"/usr/local/bin", "/usr/bin"} {
+		p := filepath.Join(dir, bin)
+		if info, err := os.Stat(p); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+			return p, true
+		}
+	}
+	return "", false
+}
+
+// ResolveAvailableAuto falls back to another installed CLI builder when auto-detection
+// selects a builder binary that is missing on the host.
+func ResolveAvailableAuto(preferred string) (chosen string, note string) {
+	cliByEngine := map[string]string{
+		"railpack":   "railpack",
+		"nixpacks":   "nixpacks",
+		"buildpacks": "pack",
+	}
+	bin, ok := cliByEngine[preferred]
+	if !ok {
+		return preferred, ""
+	}
+	if _, found := lookupBuilderBin(bin); found {
+		return preferred, ""
+	}
+	for _, cand := range []string{"railpack", "nixpacks", "buildpacks"} {
+		if cand == preferred {
+			continue
+		}
+		if _, found := lookupBuilderBin(cliByEngine[cand]); found {
+			return cand, fmt.Sprintf("%s CLI not installed; falling back to %s", preferred, cand)
+		}
+	}
+	return preferred, ""
 }
 
 func Lookup(engine string) (Builder, error) {
@@ -331,7 +392,7 @@ func Lookup(engine string) (Builder, error) {
 		return &Railpack{}, nil
 	case "nixpacks":
 		return &Nixpacks{}, nil
-	case "buildpacks":
+	case "buildpacks", "pack":
 		return &Pack{}, nil
 	case "static":
 		return &Static{}, nil

@@ -1200,7 +1200,10 @@ func (s *Server) makeDeployFunc(sv *core.Service, opt deployOpt) jobs.JobFunc {
 				}
 				img = fmt.Sprintf("lightr/%s:%s", sv.ID, short)
 				logW := build.WrapEmit(emit)
-				det, _ := build.Detect(bDir, sp.Context, logW)
+				det, detErr := build.Detect(bDir, sp.Context, logW)
+				if detErr != nil {
+					return 1, detErr
+				}
 				eng := sv.Engine
 				if eng == "auto" {
 					eng = det.Engine
@@ -1209,6 +1212,10 @@ func (s *Server) makeDeployFunc(sv *core.Service, opt deployOpt) jobs.JobFunc {
 						reason = "default rule"
 					}
 					emit("stdout", fmt.Sprintf("[stage:detect] auto-selected builder=%s (%s)", eng, reason))
+					if resolved, note := build.ResolveAvailableAuto(eng); resolved != eng {
+						eng = resolved
+						emit("stdout", fmt.Sprintf("[stage:detect] %s", note))
+					}
 				}
 				bldr, err := build.Lookup(eng)
 				if err != nil {
@@ -1218,9 +1225,13 @@ func (s *Server) makeDeployFunc(sv *core.Service, opt deployOpt) jobs.JobFunc {
 				if det.RootDir != "" && det.RootDir != "." {
 					appDir = filepath.Join(bDir, det.RootDir)
 				}
+				dfPath := sp.Dockerfile
+				if dfPath == "" && eng == "dockerfile" && det.Dockerfile != "" {
+					dfPath = det.Dockerfile
+				}
 				res, err := bldr.Build(bCtx, build.Request{
 					ServiceID: sv.ID, RepoDir: bDir, AppDir: appDir, ImageTag: img,
-					Dockerfile: sp.Dockerfile, PublishDir: sp.PublishDir,
+					Dockerfile: dfPath, PublishDir: sp.PublishDir,
 					BuildCmd: sp.BuildCmd, StartCmd: sp.StartCmd, NoCache: noCache,
 					MemoryMB: lim.MemoryMB, CPUs: lim.CPUs, Env: buildMap,
 				}, logW)
