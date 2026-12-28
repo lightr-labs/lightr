@@ -19,6 +19,7 @@ type PanelOptions struct {
 	ListenAddr     string
 	InternalSocket string
 	InternalAPIURL string
+	PanelURL       string
 }
 
 // Panel supervises the bundled Next.js standalone server (server.js) as a child
@@ -100,7 +101,7 @@ func (p *Panel) loop(ctx context.Context, nodeBin, dir, host, port string) {
 		cmd.Stdout = os.Stdout
 		cmd.Stderr = os.Stderr
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-		cmd.Env = append(os.Environ(),
+		env := append(os.Environ(),
 			"NODE_ENV=production",
 			"NEXT_TELEMETRY_DISABLED=1",
 			"HOSTNAME="+host,
@@ -108,6 +109,10 @@ func (p *Panel) loop(ctx context.Context, nodeBin, dir, host, port string) {
 			"LIGHTR_INTERNAL_SOCKET="+p.opts.InternalSocket,
 			"API_URL="+p.opts.InternalAPIURL,
 		)
+		if p.opts.PanelURL != "" {
+			env = append(env, "PANEL_URL="+p.opts.PanelURL)
+		}
+		cmd.Env = env
 
 		startedAt := time.Now()
 		if err := cmd.Start(); err != nil {

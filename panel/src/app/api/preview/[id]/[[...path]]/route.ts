@@ -100,6 +100,7 @@ function rewriteLocationHeader(loc: string, panelPrefix: string): string {
     const isInternal =
       host === "localhost" ||
       host === "127.0.0.1" ||
+      host === "0.0.0.0" ||
       host === "::1" ||
       /^10\./.test(host) ||
       /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||

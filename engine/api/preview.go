@@ -488,7 +488,7 @@ func (s *Server) servicePreviewProxy(w http.ResponseWriter, r *http.Request) {
 				resp.Header.Set("Location", panelPrefix+loc)
 			} else if lu, err := url.Parse(loc); err == nil && (lu.Scheme == "http" || lu.Scheme == "https") {
 				lh := strings.ToLower(lu.Hostname())
-				if lu.Host == target.Host || lh == "localhost" || lh == "127.0.0.1" || lh == "::1" || (sv.ContainerIP != "" && lh == sv.ContainerIP) {
+				if lu.Host == target.Host || lh == "localhost" || lh == "127.0.0.1" || lh == "0.0.0.0" || lh == "::1" || (sv.ContainerIP != "" && lh == sv.ContainerIP) {
 					rel := lu.RequestURI()
 					if !strings.HasPrefix(rel, "/") {
 						rel = "/" + rel
@@ -600,9 +600,10 @@ func (s *Server) previewAuth(w http.ResponseWriter, r *http.Request) {
 		fwdURI = "/"
 	}
 	previewURL := "https://" + fwdHost + fwdURI
-	hubHost := ""
-	if s.d.Config != nil {
-		hubHost = s.d.Config.Hostname
+	hubHost := s.panelHost(r.Context())
+	if hubHost == "" {
+		writeErr(w, http.StatusServiceUnavailable, "panel hostname is not configured")
+		return
 	}
 	dest := "https://" + hubHost + "/v1/preview/handoff?redirect=" + url.QueryEscape(previewURL)
 	http.Redirect(w, r, dest, http.StatusFound)
@@ -630,10 +631,7 @@ func (s *Server) previewHandoff(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusUnauthorized, "login required")
 			return
 		}
-		loginBase := ""
-		if s.d.Config != nil && s.d.Config.UIOrigin != "" {
-			loginBase = s.d.Config.UIOrigin
-		}
+		loginBase := s.uiOrigin(r.Context())
 		http.Redirect(w, r, loginBase+"/login?next="+url.QueryEscape(r.URL.RequestURI()), http.StatusFound)
 		return
 	}

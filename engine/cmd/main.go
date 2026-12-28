@@ -727,11 +727,16 @@ func (c *ServeCmd) Run() error {
 	}
 
 	// Supervise bundled Next.js standalone panel (no-op cleanly in headless/dev mode).
+	panelURL := strings.TrimRight(strings.TrimSpace(cfg.UIOrigin), "/")
+	if panelURL == "" && cfg.Hostname != "" {
+		panelURL = "https://" + cfg.Hostname
+	}
 	panelSup := supervisor.NewPanel(supervisor.PanelOptions{
 		Dir:            cfg.PanelDir,
 		ListenAddr:     cfg.PanelAddr,
 		InternalSocket: sockPath,
 		InternalAPIURL: "http://" + cfg.APIAddr,
+		PanelURL:       panelURL,
 	})
 	if cfg.Mode != "worker" {
 		panelSup.Start(ctx)
