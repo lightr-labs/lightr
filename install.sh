@@ -3,8 +3,9 @@ set -euo pipefail
 
 # Idempotent A-to-Z on-server installer and in-place upgrader for lightr.
 # By default, captures the current files from the target git branch (default: rc),
-# installs Docker, Caddy, Node.js 22 LTS, and Go directly on this server, builds
-# the engine and standalone panel locally on this machine, and starts one systemd unit.
+# installs Docker, Caddy, latest Node.js LTS, latest npm, and latest Go directly
+# on this server, builds the engine and standalone panel locally on this machine,
+# and starts one systemd unit.
 #
 # Optional environment overrides:
 #   GIT_REPO           Git repository URL (default: https://github.com/lightr-labs/lightr.git)
@@ -12,11 +13,13 @@ set -euo pipefail
 #   INSTALL_DIR        Install root (default: /opt/lightr)
 #   DATA_DIR           Persistent state directory (default: /var/lib/lightr)
 #   CONFIG_DIR         Persistent config directory (default: /etc/lightr)
-#   GO_VERSION         Go toolchain version to install if missing (default: 1.27.4)
+#   NODE_MAJOR         Override Node.js LTS major version (default: auto-resolved latest LTS)
+#   GO_VERSION         Override Go toolchain version (default: auto-resolved latest stable)
 
 GIT_REPO="${GIT_REPO:-https://github.com/lightr-labs/lightr.git}"
 BRANCH="${BRANCH:-rc}"
-GO_VERSION="${GO_VERSION:-1.27.4}"
+NODE_MAJOR="${NODE_MAJOR:-}"
+GO_VERSION="${GO_VERSION:-}"
 INSTALL_DIR="${INSTALL_DIR:-/opt/lightr}"
 DATA_DIR="${DATA_DIR:-/var/lib/lightr}"
 CONFIG_DIR="${CONFIG_DIR:-/etc/lightr}"
@@ -111,42 +114,104 @@ CADDYEOF
   systemctl enable --now caddy >/dev/null 2>&1 || true
 }
 
+version_ge() {
+  local a="$1" b="$2"
+  [[ "$(printf '%s\n%s\n' "${b}" "${a}" | sort -V | head -n1)" == "${b}" ]]
+}
+
+resolve_latest_node_major() {
+  if [[ -n "${NODE_MAJOR}" ]]; then
+    echo "${NODE_MAJOR}"
+    return 0
+  fi
+  local resolved=""
+  resolved="$(curl -fsS --max-time 8 https://nodejs.org/dist/index.json 2>/dev/null \
+    | grep -m1 '"lts":"[^"]' \
+    | sed -n 's/.*"version":"v\([0-9][0-9]*\)\..*/\1/p' || true)"
+  if [[ "${resolved}" =~ ^[0-9]+$ ]] && (( resolved >= 22 )); then
+    echo "${resolved}"
+    return 0
+  fi
+  echo "26"
+}
+
+resolve_latest_go_version() {
+  if [[ -n "${GO_VERSION}" ]]; then
+    echo "${GO_VERSION#go}"
+    return 0
+  fi
+  local resolved=""
+  resolved="$(curl -fsS --max-time 8 "https://go.dev/VERSION?m=text" 2>/dev/null | head -n1 | sed 's/^go//' | tr -d '[:space:]' || true)"
+  if [[ "${resolved}" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+    echo "${resolved}"
+    return 0
+  fi
+  echo "1.27.5"
+}
+
 ensure_node_lts() {
+  local target_major
+  target_major="$(resolve_latest_node_major)"
+  local cur_major="0"
   if need_cmd node; then
-    local major
-    major="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
-    if [[ "${major}" -ge 20 ]]; then
-      echo "      OK: Node.js $(node -v)"
-      return 0
+    cur_major="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
+  fi
+  if (( cur_major < target_major )); then
+    echo "      Installing latest Node.js ${target_major}.x LTS (found major=${cur_major})..."
+    if need_cmd apt-get; then
+      local setup_url="https://deb.nodesource.com/setup_${target_major}.x"
+      if ! curl -fsSI --max-time 8 "${setup_url}" >/dev/null 2>&1; then
+        setup_url="https://deb.nodesource.com/setup_26.x"
+      fi
+      curl -fsSL "${setup_url}" | bash -
+      apt-get install -y nodejs
+    elif need_cmd dnf; then
+      dnf module reset -y nodejs >/dev/null 2>&1 || true
+      dnf module enable -y "nodejs:${target_major}" >/dev/null 2>&1 || true
+      dnf install -y nodejs
+    else
+      echo "error: install Node.js ${target_major}.x LTS manually and re-run install.sh" >&2
+      exit 1
     fi
   fi
-  echo "      Installing Node.js 22 LTS..."
-  if need_cmd apt-get; then
-    curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
-    apt-get install -y nodejs
-  elif need_cmd dnf; then
-    dnf module install -y nodejs:22 || dnf install -y nodejs
-  else
-    echo "error: install Node.js >= 20 LTS manually and re-run install.sh" >&2
-    exit 1
+  local cur_npm="" latest_npm=""
+  cur_npm="$(npm -v 2>/dev/null || true)"
+  latest_npm="$(npm view npm version 2>/dev/null | tr -d '[:space:]' || true)"
+  if [[ -z "${cur_npm}" || ( -n "${latest_npm}" && "${cur_npm}" != "${latest_npm}" ) ]]; then
+    echo "      Upgrading npm (${cur_npm:-missing} -> ${latest_npm:-latest})..."
+    npm install -g npm@latest --no-audit --no-fund
   fi
-  echo "      OK: Node.js $(node -v)"
+  echo "      OK: Node.js $(node -v), npm v$(npm -v)"
 }
 
 ensure_go() {
   export PATH="/usr/local/go/bin:${PATH}"
+  local target_go cur_go=""
+  target_go="$(resolve_latest_go_version)"
   if need_cmd go; then
-    local cur
-    cur="$(go version | awk '{print $3}')"
-    echo "      OK: ${cur}"
-    return 0
+    cur_go="$(go version | awk '{print $3}' | sed 's/^go//')"
+    if version_ge "${cur_go}" "${target_go}"; then
+      echo "      OK: go${cur_go}"
+      return 0
+    fi
+    echo "      Upgrading Go (go${cur_go} -> go${target_go}, ${ARCH})..."
+  else
+    echo "      Installing Go ${target_go} (${ARCH})..."
   fi
-  echo "      Installing Go ${GO_VERSION} (${ARCH})..."
-  local go_tar="/tmp/go${GO_VERSION}.linux-${ARCH}.tar.gz"
-  curl -fL --progress-bar "https://go.dev/dl/go${GO_VERSION}.linux-${ARCH}.tar.gz" -o "${go_tar}"
-  rm -rf /usr/local/go
-  tar -C /usr/local -xzf "${go_tar}"
-  rm -f "${go_tar}"
+  local go_tar="/tmp/go${target_go}.linux-${ARCH}.tar.gz"
+  if curl -fL --progress-bar "https://go.dev/dl/go${target_go}.linux-${ARCH}.tar.gz" -o "${go_tar}"; then
+    rm -rf /usr/local/go
+    tar -C /usr/local -xzf "${go_tar}"
+    rm -f "${go_tar}"
+  elif [[ -n "${cur_go}" ]]; then
+    rm -f "${go_tar}"
+    echo "      WARN: failed to download go${target_go}; continuing with installed go${cur_go}"
+    return 0
+  else
+    rm -f "${go_tar}"
+    echo "error: failed to download Go ${target_go}" >&2
+    exit 1
+  fi
   echo "      OK: $(/usr/local/go/bin/go version)"
 }
 
