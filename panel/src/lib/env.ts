@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import { z } from "zod";
 
 const emptyToUndefined = (val: unknown) =>
@@ -16,9 +17,12 @@ const serverEnvSchema = z.object({
   PANEL_URL: normalizedUrl,
   API_URL: normalizedUrl,
   API_KEY: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
+  LIGHTR_INTERNAL_SOCKET: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
 });
 
-export type ServerEnv = z.infer<typeof serverEnvSchema>;
+export type ServerEnv = z.infer<typeof serverEnvSchema> & {
+  internalSocket?: string;
+};
 
 export interface ServerEnvCheck {
   env: ServerEnv;
@@ -27,15 +31,31 @@ export interface ServerEnvCheck {
   configured: boolean;
 }
 
+const DEFAULT_INTERNAL_SOCKET = "/run/lightr/internal.sock";
+
 function assertServerSide() {
   if (typeof window !== "undefined") {
     throw new Error("getServerEnv() must only be called on the server.");
   }
 }
 
+function detectInternalSocket(explicit?: string): string | undefined {
+  const candidate = explicit || DEFAULT_INTERNAL_SOCKET;
+  try {
+    if (fs.existsSync(/*turbopackIgnore: true*/ candidate)) {
+      return candidate;
+    }
+  } catch {
+    // Ignore permission errors and fall back to HTTP loopback.
+  }
+  return undefined;
+}
+
 /**
- * Reads and validates PANEL_URL, API_URL, and API_KEY strictly on the server.
- * Gracefully reports missing keys during build time without crashing static compilation.
+ * Resolves unified appliance transport strictly on the server:
+ * 1. Keyless host-local Unix domain socket (/run/lightr/internal.sock) when present.
+ * 2. Loopback API_URL fallback (defaulting to http://127.0.0.1:9090 in dev mode).
+ * Zero API_KEY is required for internal panel-to-engine communication.
  */
 export function getServerEnv(): ServerEnvCheck {
   assertServerSide();
@@ -44,6 +64,7 @@ export function getServerEnv(): ServerEnvCheck {
     PANEL_URL: process.env.PANEL_URL,
     API_URL: process.env.API_URL,
     API_KEY: process.env.API_KEY,
+    LIGHTR_INTERNAL_SOCKET: process.env.LIGHTR_INTERNAL_SOCKET,
   };
 
   const parsed = serverEnvSchema.safeParse(raw);
@@ -54,25 +75,28 @@ export function getServerEnv(): ServerEnvCheck {
     });
     return {
       env: {},
-      missing: [
-        ...(raw.PANEL_URL?.trim() ? [] : (["PANEL_URL"] as const)),
-        ...(raw.API_URL?.trim() ? [] : (["API_URL"] as const)),
-        ...(raw.API_KEY?.trim() ? [] : (["API_KEY"] as const)),
-      ],
+      missing: [],
       issues,
       configured: false,
     };
   }
 
+  const internalSocket = detectInternalSocket(parsed.data.LIGHTR_INTERNAL_SOCKET);
+  const effectiveApiUrl = parsed.data.API_URL || "http://127.0.0.1:9090";
+
   const missing: Array<"PANEL_URL" | "API_URL" | "API_KEY"> = [];
   if (!parsed.data.PANEL_URL) missing.push("PANEL_URL");
-  if (!parsed.data.API_URL) missing.push("API_URL");
-  if (!parsed.data.API_KEY) missing.push("API_KEY");
+  if (!parsed.data.API_URL && !internalSocket) missing.push("API_URL");
+  if (!parsed.data.API_KEY && !internalSocket) missing.push("API_KEY");
 
   return {
-    env: parsed.data,
+    env: {
+      ...parsed.data,
+      API_URL: effectiveApiUrl,
+      internalSocket,
+    },
     missing,
     issues: [],
-    configured: Boolean(parsed.data.API_URL && parsed.data.API_KEY),
+    configured: Boolean(internalSocket || effectiveApiUrl),
   };
 }

@@ -87,27 +87,36 @@ export function pooledRequest(
     signal?: AbortSignal;
     stream?: boolean;
     timeoutMs?: number;
+    socketPath?: string;
   } = {},
 ): Promise<UpstreamResponse> {
   const target = new URL(rawUrl);
-  const isHttps = target.protocol === "https:";
+  const isHttps = !init.socketPath && target.protocol === "https:";
   const transport = isHttps ? https : http;
   const method = (init.method || "GET").toUpperCase();
   const headers = headersToOutgoing(init.headers);
-  const agent = getAgent(target.protocol);
+  const agent = init.socketPath ? undefined : getAgent(target.protocol);
 
   return new Promise((resolve, reject) => {
     let settled = false;
+    const reqOpts: http.RequestOptions = init.socketPath
+      ? {
+          socketPath: init.socketPath,
+          path: `${target.pathname}${target.search}`,
+          method,
+          headers,
+        }
+      : {
+          protocol: target.protocol,
+          hostname: target.hostname,
+          port: target.port || (isHttps ? 443 : 80),
+          path: `${target.pathname}${target.search}`,
+          method,
+          headers,
+          agent,
+        };
     const req = transport.request(
-      {
-        protocol: target.protocol,
-        hostname: target.hostname,
-        port: target.port || (isHttps ? 443 : 80),
-        path: `${target.pathname}${target.search}`,
-        method,
-        headers,
-        agent,
-      },
+      reqOpts,
       (res) => {
         if (settled) return;
         settled = true;
@@ -184,7 +193,7 @@ export function pooledRequest(
 
 export async function pooledJson<T>(
   rawUrl: string,
-  opts: { bearer?: string; timeoutMs?: number } = {},
+  opts: { bearer?: string; timeoutMs?: number; socketPath?: string } = {},
 ): Promise<{ status: number; data: T | null }> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 4000);
@@ -195,6 +204,7 @@ export async function pooledJson<T>(
         ? { Authorization: `Bearer ${opts.bearer}`, Accept: "application/json" }
         : { Accept: "application/json" },
       signal: controller.signal,
+      socketPath: opts.socketPath,
     });
     if (res.status < 200 || res.status >= 300) {
       return { status: res.status, data: null };

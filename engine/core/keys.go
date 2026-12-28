@@ -12,8 +12,10 @@ type Key struct {
 	UserID    string `json:"user_id,omitempty"`
 	OrgID     string `json:"org_id,omitempty"`
 	Name      string `json:"name"`
+	Prefix    string `json:"prefix,omitempty"`
 	Hash      string `json:"-"`
 	Scope     string `json:"scope"`
+	ExpiresAt string `json:"expires_at,omitempty"`
 	UsedAt    string `json:"used_at,omitempty"`
 	CreatedAt string `json:"created_at"`
 }
@@ -23,8 +25,9 @@ func (d *DB) CreateKey(ctx context.Context, k *Key) error {
 		k.CreatedAt = NowUTC()
 	}
 	_, err := d.sql.ExecContext(ctx, `
-		INSERT INTO keys (id, user_id, org_id, name, hash, scope, used_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		k.ID, nullString(k.UserID), nullString(k.OrgID), k.Name, k.Hash, k.Scope, nullString(k.UsedAt), k.CreatedAt,
+		INSERT INTO keys (id, user_id, org_id, name, prefix, hash, scope, expires_at, used_at, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		k.ID, nullString(k.UserID), nullString(k.OrgID), k.Name, k.Prefix, k.Hash, k.Scope, nullString(k.ExpiresAt), nullString(k.UsedAt), k.CreatedAt,
 	)
 	if err != nil {
 		return fmt.Errorf("create key: %w", err)
@@ -34,9 +37,11 @@ func (d *DB) CreateKey(ctx context.Context, k *Key) error {
 
 func (d *DB) GetKey(ctx context.Context, id string) (*Key, error) {
 	var k Key
-	var uid, oid, used sql.NullString
-	err := d.sql.QueryRowContext(ctx, `SELECT id, user_id, org_id, name, hash, scope, used_at, created_at FROM keys WHERE id = ?`, id).
-		Scan(&k.ID, &uid, &oid, &k.Name, &k.Hash, &k.Scope, &used, &k.CreatedAt)
+	var uid, oid, exp, used sql.NullString
+	err := d.sql.QueryRowContext(ctx, `
+		SELECT id, user_id, org_id, name, prefix, hash, scope, expires_at, used_at, created_at
+		FROM keys WHERE id = ?`, id).
+		Scan(&k.ID, &uid, &oid, &k.Name, &k.Prefix, &k.Hash, &k.Scope, &exp, &used, &k.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -45,6 +50,7 @@ func (d *DB) GetKey(ctx context.Context, id string) (*Key, error) {
 	}
 	k.UserID = uid.String
 	k.OrgID = oid.String
+	k.ExpiresAt = exp.String
 	k.UsedAt = used.String
 	return &k, nil
 }
@@ -54,7 +60,7 @@ func (d *DB) ListKeys(ctx context.Context) ([]Key, error) {
 }
 
 func (d *DB) ListOrgKeys(ctx context.Context, orgID string) ([]Key, error) {
-	q := `SELECT id, user_id, org_id, name, hash, scope, used_at, created_at FROM keys`
+	q := `SELECT id, user_id, org_id, name, prefix, hash, scope, expires_at, used_at, created_at FROM keys`
 	var args []any
 	if orgID != "" {
 		q += ` WHERE org_id = ?`
@@ -69,12 +75,13 @@ func (d *DB) ListOrgKeys(ctx context.Context, orgID string) ([]Key, error) {
 	out := []Key{}
 	for rows.Next() {
 		var k Key
-		var uid, oid, used sql.NullString
-		if err := rows.Scan(&k.ID, &uid, &oid, &k.Name, &k.Hash, &k.Scope, &used, &k.CreatedAt); err != nil {
+		var uid, oid, exp, used sql.NullString
+		if err := rows.Scan(&k.ID, &uid, &oid, &k.Name, &k.Prefix, &k.Hash, &k.Scope, &exp, &used, &k.CreatedAt); err != nil {
 			return nil, err
 		}
 		k.UserID = uid.String
 		k.OrgID = oid.String
+		k.ExpiresAt = exp.String
 		k.UsedAt = used.String
 		out = append(out, k)
 	}

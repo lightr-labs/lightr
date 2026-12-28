@@ -1,5 +1,7 @@
 deploy.py
 setup/
+dist/
+engine/dist/
 .DS_Store
 *.key
 *.db

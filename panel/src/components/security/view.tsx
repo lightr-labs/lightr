@@ -1,7 +1,6 @@
 "use client";
 
 import {
-  Add01Icon,
   Copy01Icon,
   Delete02Icon,
   FloppyDiskIcon,
@@ -14,6 +13,7 @@ import { toast } from "sonner";
 import { FadeIn } from "@/components/motion/motion";
 import { StateBadge } from "@/components/shared/badge";
 import { ConfirmDialog } from "@/components/shared/confirm";
+import { ApiKeysManager } from "@/components/settings/keys";
 import { ProviderMark } from "@/components/shared/marks";
 import { Button } from "@/components/ui/button";
 import {
@@ -26,14 +26,6 @@ import {
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import {
@@ -48,10 +40,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { errorMessage } from "@/lib/api/errors";
 import {
   type AuthProviderDTO,
-  useApiKeys,
   useAuthProviders,
-  useCreateApiKey,
-  useDeleteApiKey,
   useDeleteAuthProvider,
   useDeletePasskey,
   useDeleteSession,
@@ -326,149 +315,7 @@ function PasskeysTab() {
 }
 
 function ApiKeysTab() {
-  const { data: keys = [], isLoading } = useApiKeys();
-  const create = useCreateApiKey();
-  const del = useDeleteApiKey();
-
-  const [name, setName] = useState("");
-  const [role, setRole] = useState("developer");
-  const [secret, setSecret] = useState<string | null>(null);
-  const [toDelete, setToDelete] = useState<{ id: string; name: string } | null>(null);
-
-  const onCreate = async () => {
-    if (!name.trim()) return;
-    try {
-      const res = await create.mutateAsync({ name: name.trim(), role });
-      setName("");
-      setSecret(res.token ?? res.secret ?? null);
-      toast.success("API key created.");
-    } catch (err) {
-      toast.error(errorMessage(err));
-    }
-  };
-
-  return (
-    <div className="flex flex-col gap-4">
-      <Card className="gap-0 py-0">
-        <CardHeader className="border-b py-3.5">
-          <CardTitle className="text-sm">New API key</CardTitle>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-3 py-4">
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <div className="flex flex-col gap-1.5 sm:col-span-2">
-              <Label htmlFor="key-name" className="text-xs">Name</Label>
-              <Input
-                id="key-name"
-                placeholder="CI deploy"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                className="h-8 text-xs"
-              />
-            </div>
-            <div className="flex flex-col gap-1.5">
-              <Label className="text-xs">Role</Label>
-              <Select value={role} onValueChange={setRole}>
-                <SelectTrigger size="sm" className="w-full font-mono text-xs">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectGroup>
-                    <SelectItem value="owner" className="font-mono text-xs">owner</SelectItem>
-                    <SelectItem value="admin" className="font-mono text-xs">admin</SelectItem>
-                    <SelectItem value="developer" className="font-mono text-xs">developer</SelectItem>
-                    <SelectItem value="viewer" className="font-mono text-xs">viewer</SelectItem>
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-          {secret && (
-            <div className="flex items-center justify-between gap-2 rounded-md border bg-muted/40 px-3 py-2">
-              <span className="truncate font-mono text-xs text-foreground">{secret}</span>
-              <Button
-                variant="outline"
-                size="sm"
-                className="h-7 shrink-0 text-[11px]"
-                onClick={() => {
-                  void navigator.clipboard.writeText(secret);
-                  toast.success("Key copied.");
-                }}
-              >
-                <HugeiconsIcon icon={Copy01Icon} data-icon="inline-start" strokeWidth={1.75} />
-                Copy
-              </Button>
-            </div>
-          )}
-        </CardContent>
-        <CardFooter className="justify-end border-t py-3">
-          <Button size="sm" disabled={!name.trim()} loading={create.isPending} onClick={() => void onCreate()}>
-            <HugeiconsIcon icon={Add01Icon} data-icon="inline-start" strokeWidth={1.75} />
-            Create key
-          </Button>
-        </CardFooter>
-      </Card>
-
-      <div className="rounded-lg border bg-card shadow-card">
-        {isLoading ? (
-          <div className="p-3">
-            <Skeleton className="h-9 w-full" />
-          </div>
-        ) : keys.length === 0 ? (
-          <div className="py-10 text-center text-xs text-muted-foreground">No API keys</div>
-        ) : (
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead className="h-9 text-xs">Name</TableHead>
-                <TableHead className="h-9 text-xs">Prefix</TableHead>
-                <TableHead className="h-9 text-xs">Role</TableHead>
-                <TableHead className="h-9 w-14 text-right text-xs" />
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {keys.map((k) => (
-                <TableRow key={k.id}>
-                  <TableCell className="py-2.5 text-sm font-medium">{k.name}</TableCell>
-                  <TableCell className="py-2.5 font-mono text-xs text-muted-foreground">{k.prefix || k.id.slice(0, 8)}</TableCell>
-                  <TableCell className="py-2.5 font-mono text-xs">{k.role}</TableCell>
-                  <TableCell className="py-2.5 text-right">
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label="Revoke key"
-                      onClick={() => setToDelete({ id: k.id, name: k.name })}
-                    >
-                      <HugeiconsIcon icon={Delete02Icon} className="size-3.5 text-destructive" strokeWidth={1.75} />
-                    </Button>
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        )}
-      </div>
-
-      <ConfirmDialog
-        open={Boolean(toDelete)}
-        onOpenChange={(next) => !next && setToDelete(null)}
-        title="Revoke API key"
-        description={toDelete ? toDelete.name : ""}
-        confirmLabel="Revoke"
-        destructive
-        pending={del.isPending}
-        onConfirm={() => {
-          if (!toDelete) return;
-          void del
-            .mutateAsync(toDelete.id)
-            .then(() => {
-              setToDelete(null);
-              toast.success("Key revoked.");
-            })
-            .catch((err) => toast.error(errorMessage(err)));
-        }}
-      />
-    </div>
-  );
+  return <ApiKeysManager />;
 }
 
 function SessionsTab() {

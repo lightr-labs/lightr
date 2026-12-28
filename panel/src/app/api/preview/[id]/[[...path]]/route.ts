@@ -31,6 +31,24 @@ function isSafePath(segments: string[]): boolean {
   return true;
 }
 
+function applyFrameHeaders(headers: Headers, extraCsp: string[] = []): Headers {
+  const csp = [...extraCsp.filter(Boolean), "frame-ancestors 'self'"].join("; ");
+  headers.set("Content-Security-Policy", csp);
+  headers.set("X-Frame-Options", "SAMEORIGIN");
+  headers.set("X-Content-Type-Options", "nosniff");
+  headers.set("X-Robots-Tag", "noindex, nofollow, noarchive, nosnippet");
+  headers.set("Cache-Control", "no-store");
+  headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  return headers;
+}
+
+function jsonWithFrameHeaders(body: Record<string, unknown>, status: number): NextResponse {
+  return NextResponse.json(body, {
+    status,
+    headers: applyFrameHeaders(new Headers()),
+  });
+}
+
 function stripFrameAncestors(raw: string): string {
   return raw
     .split(";")
@@ -43,9 +61,14 @@ function stripFrameAncestors(raw: string): string {
     .join("; ");
 }
 
+function rewriteCssRootPaths(css: string, prefix: string): string {
+  const skip = prefix.slice(1).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const cssUrlRe = new RegExp(`url\\((["']?)\\/(?!\\/|${skip}\\/)`, "gi");
+  return css.replace(cssUrlRe, `url($1${prefix}/`);
+}
+
 function rewriteHtmlRootPaths(html: string, prefix: string): string {
-  const escapedPrefix = prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const skip = escapedPrefix.slice(1);
+  const skip = prefix.slice(1).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const attrRe = new RegExp(
     `\\b(href|src|action)=(["'])\\/(?!\\/|${skip}\\/)`,
     "gi",
@@ -54,14 +77,42 @@ function rewriteHtmlRootPaths(html: string, prefix: string): string {
     `(\\bsrcset=["'][^"']*)(^|,\\s*)\\/(?!\\/|${skip}\\/)`,
     "gi",
   );
-  const cssUrlRe = new RegExp(
-    `url\\((["']?)\\/(?!\\/|${skip}\\/)`,
-    "gi",
+  // Rewrite quoted root-relative asset strings emitted by Next.js / Vite / SPA HTML payloads.
+  const nextAssetRe = new RegExp(
+    `(["'])\\/(?:_next|assets|images|static|fonts)\\/`,
+    "g",
   );
-  return html
+  const withAttrs = html
     .replace(attrRe, `$1=$2${prefix}/`)
     .replace(srcsetRe, `$1$2${prefix}/`)
-    .replace(cssUrlRe, `url($1${prefix}/`);
+    .replace(nextAssetRe, (match, quote: string) => `${quote}${prefix}${match.slice(1)}`);
+  return rewriteCssRootPaths(withAttrs, prefix);
+}
+
+function rewriteLocationHeader(loc: string, panelPrefix: string): string {
+  if (loc.startsWith("/") && !loc.startsWith("//") && !loc.startsWith(panelPrefix)) {
+    return `${panelPrefix}${loc}`;
+  }
+  try {
+    const parsed = new URL(loc);
+    const host = parsed.hostname.toLowerCase();
+    const isInternal =
+      host === "localhost" ||
+      host === "127.0.0.1" ||
+      host === "::1" ||
+      /^10\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
+      /^192\.168\./.test(host);
+    if (isInternal) {
+      const rel = `${parsed.pathname}${parsed.search}${parsed.hash}`;
+      if (!rel.startsWith(panelPrefix)) {
+        return `${panelPrefix}${rel.startsWith("/") ? rel : `/${rel}`}`;
+      }
+    }
+  } catch {
+    // Keep non-URL Location values untouched.
+  }
+  return loc;
 }
 
 async function readStreamText(stream: ReadableStream<Uint8Array>): Promise<string> {
@@ -95,23 +146,23 @@ async function handle(
 ): Promise<NextResponse> {
   const { env, issues } = getServerEnv();
   if (issues.length > 0 || !env.API_URL) {
-    return NextResponse.json(
+    return jsonWithFrameHeaders(
       { error: "Preview proxy is not configured on the server." },
-      { status: 503 },
+      503,
     );
   }
 
   const sessionToken = request.cookies.get(SESSION_COOKIE)?.value?.trim() || "";
   if (!sessionToken) {
-    return NextResponse.json(
+    return jsonWithFrameHeaders(
       { error: "Authentication required to load live preview." },
-      { status: 401 },
+      401,
     );
   }
 
   const { id, path = [] } = await context.params;
   if (!SAFE_ID_RE.test(id) || !isSafePath(path)) {
-    return NextResponse.json({ error: "Invalid preview path." }, { status: 400 });
+    return jsonWithFrameHeaders({ error: "Invalid preview path." }, 400);
   }
 
   const tail = path.length > 0 ? `/${path.map(encodeURIComponent).join("/")}` : "/";
@@ -151,6 +202,7 @@ async function handle(
       signal: request.signal,
       stream: true,
       timeoutMs: 30_000,
+      socketPath: env.internalSocket,
     });
 
     const outHeaders = new Headers();
@@ -176,27 +228,31 @@ async function handle(
       }
       outHeaders.set(key, value);
     });
-    cspHeaders.push("frame-ancestors 'self'");
-    outHeaders.set("Content-Security-Policy", cspHeaders.join("; "));
-    outHeaders.set("X-Frame-Options", "SAMEORIGIN");
+    applyFrameHeaders(outHeaders, cspHeaders);
 
     const panelPrefix = `/api/preview/${id}`;
     const loc = outHeaders.get("location");
-    if (loc && loc.startsWith("/") && !loc.startsWith("//") && !loc.startsWith(panelPrefix)) {
-      outHeaders.set("Location", `${panelPrefix}${loc}`);
+    if (loc) {
+      outHeaders.set("Location", rewriteLocationHeader(loc, panelPrefix));
     }
-    outHeaders.set("Cache-Control", "no-store");
-    outHeaders.set("X-Content-Type-Options", "nosniff");
 
-    const emptyStatus = upstream.status === 204 || upstream.status === 304;
+    const emptyStatus = upstream.status === 204 || upstream.status === 304 || request.method === "HEAD";
     if (emptyStatus || !upstream.body) {
       return new NextResponse(null, { status: upstream.status, headers: outHeaders });
     }
 
     const contentType = (outHeaders.get("content-type") || "").toLowerCase();
-    if (contentType.includes("text/html") && request.method !== "HEAD") {
+    if (contentType.includes("text/html")) {
       const rawHtml = await readStreamText(upstream.body);
       const rewritten = rewriteHtmlRootPaths(rawHtml, panelPrefix);
+      return new NextResponse(rewritten, {
+        status: upstream.status,
+        headers: outHeaders,
+      });
+    }
+    if (contentType.includes("text/css")) {
+      const rawCss = await readStreamText(upstream.body);
+      const rewritten = rewriteCssRootPaths(rawCss, panelPrefix);
       return new NextResponse(rewritten, {
         status: upstream.status,
         headers: outHeaders,
@@ -210,9 +266,9 @@ async function handle(
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     console.error("[preview-proxy]", request.method, id, msg);
-    return NextResponse.json(
+    return jsonWithFrameHeaders(
       { error: "Preview upstream is unreachable." },
-      { status: 502 },
+      502,
     );
   }
 }

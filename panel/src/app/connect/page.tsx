@@ -1,19 +1,21 @@
-import { PairView } from "@/components/auth/pair";
+import { redirect } from "next/navigation";
+
+import { HostnameSetup } from "@/components/auth/hostname";
 import { getSessionSnapshot } from "@/lib/session";
-import { getPanelVersion } from "@/lib/version";
 
 export const dynamic = "force-dynamic";
 
 export default async function ConnectPage() {
-  const [snapshot, panelVersion] = await Promise.all([
-    getSessionSnapshot(),
-    Promise.resolve(getPanelVersion()),
-  ]);
+  const snapshot = await getSessionSnapshot();
+  if (snapshot.status.state === "connected" && snapshot.hostnameConfigured !== false) {
+    if (snapshot.initialized === false) redirect("/setup");
+    if (!snapshot.authenticated) redirect("/login");
+    redirect("/overview");
+  }
 
   return (
-    <PairView
-      panelVersion={panelVersion}
-      initialStatus={snapshot.status}
+    <HostnameSetup
+      initialHostname={snapshot.configuredHostname ?? ""}
       initialized={snapshot.initialized}
       authenticated={snapshot.authenticated}
     />

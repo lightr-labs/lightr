@@ -1197,7 +1197,7 @@ func TestAutoPreviewRandomPrefixAndProxyFrameStrip(t *testing.T) {
 	if err := json.Unmarshal(createRec.Body.Bytes(), &created); err != nil {
 		t.Fatalf("decode create resp: %v", err)
 	}
-	pat := regexp.MustCompile(`^[a-z0-9]{6}-web-app\.pre\.example\.com$`)
+	pat := regexp.MustCompile(`^[a-z0-9]{6}\.pre\.example\.com$`)
 	if !pat.MatchString(created.Domain.Hostname) || created.Domain.Kind != "preview" {
 		t.Fatalf("expected auto-assigned random-prefix preview domain matching %s, got %+v", pat.String(), created.Domain)
 	}

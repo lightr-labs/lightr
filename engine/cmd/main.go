@@ -41,6 +41,7 @@ import (
 	"engine/notify"
 	"engine/router"
 	"engine/shield"
+	"engine/supervisor"
 	"engine/system"
 )
 
@@ -214,7 +215,7 @@ func (c *InitCmd) Run() error {
 }
 
 func (c *BridgeResetCmd) Run() error {
-	cfg, err := config.Load(c.Config)
+	cfg, err := config.LoadForServe(c.Config)
 	if err != nil {
 		return err
 	}
@@ -234,7 +235,7 @@ func (c *BridgeResetCmd) Run() error {
 }
 
 func (c *LoginURLCmd) Run() error {
-	cfg, err := config.Load(c.Config)
+	cfg, err := config.LoadForServe(c.Config)
 	if err != nil {
 		return err
 	}
@@ -272,7 +273,7 @@ func (c *LoginURLCmd) Run() error {
 }
 
 func (c *MigrateCmd) Run() error {
-	cfg, err := config.Load(c.Config)
+	cfg, err := config.LoadForServe(c.Config)
 	if err != nil {
 		return err
 	}
@@ -316,7 +317,7 @@ func (c *MigrateCmd) Run() error {
 }
 
 func (c *ShieldCmd) Run() error {
-	cfg, err := config.Load(c.Config)
+	cfg, err := config.LoadForServe(c.Config)
 	if err != nil {
 		return err
 	}
@@ -435,7 +436,7 @@ func (c *ReleaseSignCmd) Run() error {
 }
 
 func (c *TokenResetCmd) Run() error {
-	cfg, err := config.Load(c.Config)
+	cfg, err := config.LoadForServe(c.Config)
 	if err != nil {
 		return err
 	}
@@ -462,7 +463,7 @@ func (c *TokenResetCmd) Run() error {
 }
 
 func (c *RekeyCmd) Run() error {
-	cfg, err := config.Load(c.Config)
+	cfg, err := config.LoadForServe(c.Config)
 	if err != nil {
 		return err
 	}
@@ -483,7 +484,7 @@ func (c *RekeyCmd) Run() error {
 }
 
 func (c *ResetPasswordCmd) Run() error {
-	cfg, err := config.Load(c.Config)
+	cfg, err := config.LoadForServe(c.Config)
 	if err != nil {
 		return err
 	}
@@ -544,7 +545,7 @@ func (c *ResetPasswordCmd) Run() error {
 }
 
 func (c *DoctorCmd) Run() error {
-	cfg, err := config.Load(c.Config)
+	cfg, err := config.LoadForServe(c.Config)
 	if err != nil {
 		return err
 	}
@@ -574,7 +575,7 @@ func (c *DoctorCmd) Run() error {
 }
 
 func (c *ServeCmd) Run() error {
-	cfg, err := config.Load(c.Config)
+	cfg, err := config.LoadForServe(c.Config)
 	if err != nil {
 		return err
 	}
@@ -698,6 +699,44 @@ func (c *ServeCmd) Run() error {
 		}
 	}()
 
+	// Keyless host-local Unix domain socket used exclusively by the supervised Next.js panel server.
+	var sockServer *http.Server
+	var sockPath string
+	if sp := strings.TrimSpace(cfg.InternalSocket); sp != "" {
+		if err := os.MkdirAll(filepath.Dir(sp), 0o700); err == nil {
+			_ = os.Remove(sp)
+			if uln, uErr := net.Listen("unix", sp); uErr == nil {
+				_ = os.Chmod(sp, 0o600)
+				sockPath = sp
+				sockServer = &http.Server{
+					Handler:           srv.InternalHandler(),
+					ReadHeaderTimeout: 10 * time.Second,
+					IdleTimeout:       120 * time.Second,
+					MaxHeaderBytes:    1 << 20,
+				}
+				go func() {
+					slog.Info("internal unix socket listening", "path", sp)
+					if err := sockServer.Serve(uln); err != nil && err != http.ErrServerClosed {
+						slog.Warn("internal unix socket stopped", "err", err)
+					}
+				}()
+			} else {
+				slog.Warn("internal unix socket unavailable; falling back to loopback", "path", sp, "err", uErr)
+			}
+		}
+	}
+
+	// Supervise bundled Next.js standalone panel (no-op cleanly in headless/dev mode).
+	panelSup := supervisor.NewPanel(supervisor.PanelOptions{
+		Dir:            cfg.PanelDir,
+		ListenAddr:     cfg.PanelAddr,
+		InternalSocket: sockPath,
+		InternalAPIURL: "http://" + cfg.APIAddr,
+	})
+	if cfg.Mode != "worker" {
+		panelSup.Start(ctx)
+	}
+
 	_, _ = systemd.SdNotify(false, systemd.SdNotifyReady)
 	go watchdog(ctx)
 	notif.Emit(notify.SystemBoot, "lightr started", cfg.Hostname, nil)
@@ -721,10 +760,17 @@ func (c *ServeCmd) Run() error {
 	case err := <-errCh:
 		return err
 	}
-	// Staged graceful shutdown: HTTP -> background loops -> WAL checkpoint.
+	// Staged graceful shutdown: panel -> HTTP -> unix socket -> background loops -> WAL checkpoint.
+	panelSup.Stop()
 	sc, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	_ = hs.Shutdown(sc)
+	if sockServer != nil {
+		_ = sockServer.Shutdown(sc)
+	}
+	if sockPath != "" {
+		_ = os.Remove(sockPath)
+	}
 	if rec != nil {
 		rec.Stop()
 	}

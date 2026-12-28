@@ -502,22 +502,13 @@ func (s *Server) buildDBConnection(ctx context.Context, sv *core.Service, includ
 	}
 	extDomain := ""
 	if doms, err := s.d.DB.ListDomains(ctx, sv.ID); err == nil {
-		var previewFallback string
 		for _, d := range doms {
 			h := strings.TrimSpace(d.Hostname)
-			if h == "" || net.ParseIP(h) != nil {
+			if h == "" || net.ParseIP(h) != nil || d.Kind == "preview" {
 				continue
 			}
-			if d.Kind != "preview" {
-				extDomain = h
-				break
-			}
-			if previewFallback == "" {
-				previewFallback = h
-			}
-		}
-		if extDomain == "" {
-			extDomain = previewFallback
+			extDomain = h
+			break
 		}
 	}
 	extEnabled := dsp.ExposeExternal

@@ -17,25 +17,35 @@ import (
 var validHostRe = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
 const (
-	DefaultConfigPath    = "/etc/lightr/config.yaml"
-	DefaultDataDir       = "/var/lib/lightr"
-	DefaultKeyPath       = "/etc/lightr/master.key"
-	DefaultAPIAddr       = "127.0.0.1:9090"
-	DefaultCaddyAdminURL = "http://127.0.0.1:2019"
+	DefaultConfigPath     = "/etc/lightr/config.yaml"
+	DefaultDataDir        = "/var/lib/lightr"
+	DefaultKeyPath        = "/etc/lightr/master.key"
+	DefaultAPIAddr        = "127.0.0.1:9090"
+	DefaultPanelAddr      = "127.0.0.1:3000"
+	DefaultInternalSocket = "/run/lightr/internal.sock"
+	DefaultCaddyAdminURL  = "http://127.0.0.1:2019"
 )
 
 // Config holds runtime configuration for lightr.
 type Config struct {
-	Hostname      string `yaml:"hostname"`
-	ACMEEmail     string `yaml:"acme_email"`
-	UIOrigin      string `yaml:"ui_origin"`
-	DataDir       string `yaml:"data_dir"`
-	KeyPath       string `yaml:"key_path"`
-	APIAddr       string `yaml:"api_addr"`
-	CaddyAdminURL string `yaml:"caddy_admin_url"`
-	Mode          string `yaml:"mode,omitempty"` // hub | worker
-	PublicIPv4    string `yaml:"public_ipv4,omitempty"`
-	PublicIPv6    string `yaml:"public_ipv6,omitempty"`
+	Hostname       string `yaml:"hostname"`
+	ACMEEmail      string `yaml:"acme_email"`
+	UIOrigin       string `yaml:"ui_origin"`
+	DataDir        string `yaml:"data_dir"`
+	KeyPath        string `yaml:"key_path"`
+	APIAddr        string `yaml:"api_addr"`
+	PanelAddr      string `yaml:"panel_addr,omitempty"`
+	PanelDir       string `yaml:"panel_dir,omitempty"`
+	InternalSocket string `yaml:"internal_socket,omitempty"`
+	CaddyAdminURL  string `yaml:"caddy_admin_url"`
+	ReleaseBaseURL string `yaml:"release_base_url,omitempty"`
+	Mode           string `yaml:"mode,omitempty"` // hub | worker
+	PublicIPv4     string `yaml:"public_ipv4,omitempty"`
+	PublicIPv6     string `yaml:"public_ipv6,omitempty"`
+}
+
+func (c *Config) NeedsHostnameSetup() bool {
+	return strings.TrimSpace(c.Hostname) == ""
 }
 
 func (c *Config) ApplyDefaults() {
@@ -52,6 +62,13 @@ func (c *Config) ApplyDefaults() {
 	if strings.TrimSpace(c.APIAddr) == "" {
 		c.APIAddr = DefaultAPIAddr
 	}
+	if strings.TrimSpace(c.PanelAddr) == "" {
+		c.PanelAddr = DefaultPanelAddr
+	}
+	if strings.TrimSpace(c.InternalSocket) == "" {
+		c.InternalSocket = DefaultInternalSocket
+	}
+	c.ReleaseBaseURL = strings.TrimRight(strings.TrimSpace(c.ReleaseBaseURL), "/")
 	if c.CaddyAdminURL == "" {
 		c.CaddyAdminURL = DefaultCaddyAdminURL
 	}
@@ -147,6 +164,28 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("parse config %q: %w", path, err)
 	}
 	cfg.ApplyDefaults()
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	return &cfg, nil
+}
+
+// LoadForServe loads config.yaml allowing an empty hostname during first-run appliance setup.
+func LoadForServe(path string) (*Config, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read config %q: %w", path, err)
+	}
+	var cfg Config
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	if err := dec.Decode(&cfg); err != nil {
+		return nil, fmt.Errorf("parse config %q: %w", path, err)
+	}
+	cfg.ApplyDefaults()
+	if cfg.NeedsHostnameSetup() {
+		return &cfg, nil
+	}
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}

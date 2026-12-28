@@ -13,7 +13,7 @@ import (
 const (
 	pgSSLRequestCode uint32 = 80877103 // 0x04d2162f
 	pgProtoV3Code    uint32 = 196608   // 3 << 16 | 0
-	maxPGStartupLen         = 65536
+	maxPGStartupLen         = 16384    // 16 KiB bound against memory exhaustion DoS
 )
 
 type pgInitialKind int

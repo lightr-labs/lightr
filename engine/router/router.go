@@ -268,22 +268,13 @@ func (r *Router) Reconcile(ctx context.Context) error {
 
 		extHost := ""
 		if doms, dErr := r.db.ListDomains(ctx, sv.ID); dErr == nil {
-			var previewFallback string
 			for _, d := range doms {
 				h := normalizeHost(d.Hostname)
-				if h == "" || net.ParseIP(h) != nil {
+				if h == "" || net.ParseIP(h) != nil || d.Kind == "preview" {
 					continue
 				}
-				if d.Kind != "preview" {
-					extHost = h
-					break
-				}
-				if previewFallback == "" {
-					previewFallback = h
-				}
-			}
-			if extHost == "" {
-				extHost = previewFallback
+				extHost = h
+				break
 			}
 		}
 		routes = append(routes, Route{
@@ -423,7 +414,8 @@ func (r *Router) dialWithRefresh(rt Route) (net.Conn, error) {
 
 func (r *Router) handleConn(family string, conn net.Conn) {
 	defer func() { _ = conn.Close() }()
-	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	// Strict 5s handshake read deadline against Slowloris attacks; cleared before proxying.
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 
 	switch family {
 	case "postgres":
@@ -534,6 +526,7 @@ func (r *Router) terminateTLSAndProxy(family string, conn net.Conn) {
 		return
 	}
 	defer func() { _ = up.Close() }()
+	_ = tlsConn.SetDeadline(time.Time{})
 	_ = conn.SetDeadline(time.Time{})
 	_ = up.SetDeadline(time.Time{})
 	PipeBidirectional(tlsConn, up)

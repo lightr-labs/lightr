@@ -35,7 +35,19 @@ func (s *Server) listSchedules(w http.ResponseWriter, r *http.Request) {
 		list = f
 	}
 	win, meta := SlicePage(list, pp)
-	writeJSON(w, http.StatusOK, map[string]any{"schedules": win, "pagination": meta})
+	type scheduleView struct {
+		core.Schedule
+		NextRunAt string `json:"next_run_at,omitempty"`
+	}
+	out := make([]scheduleView, 0, len(win))
+	for _, it := range win {
+		sv := scheduleView{Schedule: it}
+		if s.d.Cron != nil && it.Enabled {
+			sv.NextRunAt = s.d.Cron.NextRun(it.ID)
+		}
+		out = append(out, sv)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"schedules": out, "pagination": meta})
 }
 
 func (s *Server) listBackupSchedules(w http.ResponseWriter, r *http.Request) {

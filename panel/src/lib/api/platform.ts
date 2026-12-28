@@ -10,7 +10,7 @@ type S = components["schemas"];
 /**
  * Browser-safe helper routed strictly through /api/engine so API_KEY remains server-side.
  */
-async function apiJson<T>(
+export async function apiJson<T>(
   path: string,
   init: { method?: string; body?: unknown } = {},
 ): Promise<T> {
@@ -284,6 +284,65 @@ export interface ScheduleDTO {
   enabled: boolean;
   timeout?: number;
   last_run_at?: string;
+  next_run_at?: string;
+}
+
+export interface QueueConfigDTO {
+  concurrency: number;
+  timeout_sec: number;
+  max_retries: number;
+  backoff_sec: number;
+  retention_days: number;
+  max_history: number;
+}
+
+export interface JobLogLineDTO {
+  ts?: string;
+  stream?: string;
+  line: string;
+}
+
+export function useJobsConfig() {
+  return useQuery<QueueConfigDTO, ApiError>({
+    queryKey: ["jobs-config"],
+    queryFn: () => apiJson<QueueConfigDTO>("/v1/jobs/config"),
+    staleTime: 30_000,
+  });
+}
+
+export function useUpdateJobsConfig() {
+  const qc = useQueryClient();
+  return useMutation<QueueConfigDTO, ApiError, QueueConfigDTO>({
+    mutationFn: (body) => apiJson<QueueConfigDTO>("/v1/jobs/config", { method: "PUT", body }),
+    onSuccess: (data) => {
+      qc.setQueryData(["jobs-config"], data);
+      void qc.invalidateQueries({ queryKey: ["jobs-config"] });
+    },
+  });
+}
+
+export function useJobLogs(jobId: string | null) {
+  return useQuery<{ job_id: string; status?: string; lines: JobLogLineDTO[] }, ApiError>({
+    queryKey: ["job-logs", jobId ?? ""],
+    enabled: Boolean(jobId),
+    queryFn: () =>
+      apiJson<{ job_id: string; status?: string; lines: JobLogLineDTO[] }>(
+        `/v1/jobs/${encodeURIComponent(jobId ?? "")}/logs`,
+      ),
+    staleTime: 5_000,
+  });
+}
+
+export function useRetryJob() {
+  const qc = useQueryClient();
+  return useMutation<S["JobDTO"], ApiError, string>({
+    mutationFn: (id) => apiJson(`/v1/jobs/${encodeURIComponent(id)}/retry`, { method: "POST" }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["jobs"] });
+      void qc.invalidateQueries({ queryKey: ["services"] });
+      void qc.invalidateQueries({ queryKey: ["builds"] });
+    },
+  });
 }
 
 export function useJobs(serviceId?: string) {
@@ -732,17 +791,22 @@ export function useDeletePasskey() {
 export interface ApiKeyDTO {
   id: string;
   name: string;
-  role: string;
+  scope?: string;
+  role?: string;
+  org_id?: string;
   prefix?: string;
   created_at?: string;
+  used_at?: string;
   last_used_at?: string;
+  expires_at?: string;
 }
 
-export function useApiKeys() {
+export function useApiKeys(orgId?: string) {
+  const qs = orgId ? `?org_id=${encodeURIComponent(orgId)}` : "";
   return useQuery<ApiKeyDTO[], ApiError>({
-    queryKey: ["api-keys"],
+    queryKey: ["api-keys", orgId ?? "all"],
     queryFn: async () => {
-      const res = await apiJson<{ keys: ApiKeyDTO[] }>("/v1/keys");
+      const res = await apiJson<{ keys: ApiKeyDTO[] }>(`/v1/keys${qs}`);
       return res.keys ?? [];
     },
     staleTime: 30_000,
@@ -751,8 +815,13 @@ export function useApiKeys() {
 
 export function useCreateApiKey() {
   const qc = useQueryClient();
-  return useMutation<{ key: ApiKeyDTO; token?: string; secret?: string }, ApiError, { name: string; role: string }>({
-    mutationFn: (body) => apiJson("/v1/keys", { method: "POST", body }),
+  return useMutation<
+    { key: ApiKeyDTO; token?: string; secret?: string },
+    ApiError,
+    { name: string; scope?: string; role?: string; org_id?: string; expires_in_days?: number; expires_at?: string }
+  >({
+    mutationFn: ({ role, scope, ...rest }) =>
+      apiJson("/v1/keys", { method: "POST", body: { ...rest, scope: scope || role || "viewer" } }),
     onSuccess: () => void qc.invalidateQueries({ queryKey: ["api-keys"] }),
   });
 }
@@ -1360,6 +1429,104 @@ export function useRetryEmailLog(orgId: string | undefined) {
     },
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: ["email-logs"] });
+    },
+  });
+}
+
+/* ── Dedicated Default Database Wildcard Domain & Lifecycle ─────────────── */
+
+export interface DatabaseWildcardDTO {
+  org_id?: string;
+  wildcard_domain: string;
+  verified: boolean;
+  dns_provider_id?: string;
+  tls_mode?: string;
+  server_ipv4?: string;
+  server_ipv6?: string;
+  server_hostname?: string;
+  required_records?: S["PreviewDomain"]["required_records"];
+  check?: S["DNSResult"];
+}
+
+export function useDatabaseDomain(
+  orgId: string | undefined,
+  options?: { check?: boolean },
+) {
+  const wantCheck = Boolean(options?.check);
+  return useQuery<DatabaseWildcardDTO, ApiError>({
+    queryKey: ["database-domain", orgId ?? "global", wantCheck ? "check" : "meta"],
+    queryFn: () => {
+      const q = new URLSearchParams();
+      if (orgId) q.set("org_id", orgId);
+      if (wantCheck) q.set("check", "1");
+      const qs = q.toString() ? `?${q.toString()}` : "";
+      return apiJson<DatabaseWildcardDTO>(`/v1/domains/database${qs}`);
+    },
+    staleTime: wantCheck ? 15_000 : 60_000,
+  });
+}
+
+export function useSetDatabaseDomain() {
+  const qc = useQueryClient();
+  return useMutation<
+    DatabaseWildcardDTO,
+    ApiError,
+    { org_id?: string; wildcard_domain: string; dns_provider_id?: string }
+  >({
+    mutationFn: (body) =>
+      apiJson<DatabaseWildcardDTO>("/v1/domains/database", {
+        method: "PUT",
+        body,
+      }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["database-domain"] });
+    },
+  });
+}
+
+export function useUpdateDatabaseHostname() {
+  const qc = useQueryClient();
+  return useMutation<
+    { domain: S["DomainDTO"]; connection?: ServiceConnectionDTO },
+    ApiError,
+    {
+      serviceId: string;
+      action: "edit_prefix" | "regenerate" | "custom";
+      prefix?: string;
+      hostname?: string;
+      replace?: boolean;
+    }
+  >({
+    mutationFn: ({ serviceId, ...body }) =>
+      apiJson(`/v1/services/${encodeURIComponent(serviceId)}/database-domain`, {
+        method: "PATCH",
+        body,
+      }),
+    onSuccess: (_, vars) => {
+      void qc.invalidateQueries({ queryKey: ["domains", vars.serviceId] });
+      void qc.invalidateQueries({ queryKey: ["domains-meta", vars.serviceId] });
+      void qc.invalidateQueries({ queryKey: ["service-connection", vars.serviceId] });
+      void qc.invalidateQueries({ queryKey: ["service", vars.serviceId] });
+    },
+  });
+}
+
+export function useDeleteDatabaseHostname() {
+  const qc = useQueryClient();
+  return useMutation<
+    { service_id: string; expose_external: boolean; connection?: ServiceConnectionDTO },
+    ApiError,
+    string
+  >({
+    mutationFn: (serviceId) =>
+      apiJson(`/v1/services/${encodeURIComponent(serviceId)}/database-domain`, {
+        method: "DELETE",
+      }),
+    onSuccess: (_, serviceId) => {
+      void qc.invalidateQueries({ queryKey: ["domains", serviceId] });
+      void qc.invalidateQueries({ queryKey: ["domains-meta", serviceId] });
+      void qc.invalidateQueries({ queryKey: ["service-connection", serviceId] });
+      void qc.invalidateQueries({ queryKey: ["service", serviceId] });
     },
   });
 }

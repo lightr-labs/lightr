@@ -76,9 +76,9 @@ async function forward(
   context: { params: Promise<{ path: string[] }> },
 ): Promise<NextResponse> {
   const { env, issues } = getServerEnv();
-  if (issues.length > 0 || !env.API_URL) {
+  if (issues.length > 0 || (!env.internalSocket && !env.API_URL)) {
     return NextResponse.json(
-      { error: "Engine proxy is not configured on the server." },
+      { error: "Engine transport is not available." },
       { status: 503 },
     );
   }
@@ -102,15 +102,9 @@ async function forward(
   const publicRoute = isPublicAuthPath(joined);
   const sessionToken = request.cookies.get(SESSION_COOKIE)?.value?.trim() || "";
 
-  if (!publicRoute && !sessionToken && !env.API_KEY) {
-    return NextResponse.json(
-      { error: "Engine API credentials are not configured." },
-      { status: 503 },
-    );
-  }
-
+  const baseUrl = env.API_URL || "http://127.0.0.1:9090";
   const target = new URL(
-    `${env.API_URL}/${path.map(encodeURIComponent).join("/")}`,
+    `${baseUrl}/${path.map(encodeURIComponent).join("/")}`,
   );
   target.search = request.nextUrl.search;
 
@@ -124,7 +118,7 @@ async function forward(
 
   if (sessionToken && !publicRoute) {
     headers.set("Authorization", `Bearer ${sessionToken}`);
-  } else if (!publicRoute && env.API_KEY) {
+  } else if (!publicRoute && !env.internalSocket && env.API_KEY) {
     headers.set("Authorization", `Bearer ${env.API_KEY}`);
   }
 
@@ -158,6 +152,7 @@ async function forward(
       signal: request.signal,
       stream: true,
       timeoutMs: 300_000,
+      socketPath: env.internalSocket,
     });
 
     const outHeaders = new Headers();

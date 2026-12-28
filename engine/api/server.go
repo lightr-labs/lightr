@@ -105,6 +105,7 @@ func NewServer(d Deps) *Server {
 	}
 	if d.Queue != nil {
 		d.Queue.SetRebuilder(s.rebuildDeployJob)
+		d.Queue.SetConfig(s.loadQueueConfig(context.Background()))
 	}
 	lic.SetEventHook(func(kind, msg string, meta map[string]any) {
 		s.publishShieldEvent(context.Background(), kind, kind, msg, meta)
@@ -195,7 +196,11 @@ func (s *Server) License() *enterprise.Manager { return s.license }
 func (s *Server) Handler() http.Handler { return s.handler }
 
 func (s *Server) routes() {
+	s.mux.HandleFunc("GET /health", s.healthz)
 	s.mux.HandleFunc("GET /healthz", s.healthz)
+	s.mux.HandleFunc("GET /v1/system/hostname", s.getSystemHostname)
+	s.mux.HandleFunc("POST /v1/system/hostname", s.setSystemHostname)
+	s.mux.HandleFunc("GET /v1/release/manifest", s.requireRole("admin", s.getReleaseManifest))
 	s.mux.HandleFunc("GET /v1/public/status", s.publicStatus)
 	s.mux.HandleFunc("GET /v1/openapi.json", s.openAPISpec)
 	s.mux.HandleFunc("GET /v1/migrate/status", s.migrateStatus)
@@ -216,10 +221,14 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/system/backups/{id}/restore", s.requireRole("owner", s.restoreSystemBackup))
 
 	s.mux.HandleFunc("GET /internal/caddy/ask", s.caddyAsk)
+	s.mux.HandleFunc("GET /internal/caddy/preview-auth", s.caddyPreviewAuth)
 	s.mux.HandleFunc("GET /v1/preview/ask", s.rateLimit(s.previewAsk))
 	s.mux.HandleFunc("GET /v1/preview/auth", s.previewAuth)
 	s.mux.HandleFunc("GET /v1/preview/handoff", s.previewHandoff)
 	s.mux.HandleFunc("GET /__lightr/callback", s.previewCallback)
+	s.mux.HandleFunc("GET /__lightr_preview_cb", s.previewCallback)
+	s.mux.HandleFunc("GET /v1/domains/database", s.auth(s.getDatabaseDomain))
+	s.mux.HandleFunc("PUT /v1/domains/database", s.auth(s.setDatabaseDomain))
 	s.mux.HandleFunc("GET /v1/preview/domain", s.requireRole("admin", s.getPreviewDomain))
 	s.mux.HandleFunc("PUT /v1/preview/domain", s.requireRole("owner", s.setPreviewDomain))
 	s.mux.HandleFunc("POST /v1/services/{id}/preview", s.requireRole("admin", s.createPreview))
@@ -410,6 +419,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /v1/databases/versions", s.auth(s.listDatabaseVersions))
 	s.mux.HandleFunc("GET /v1/services/{id}/connection", s.auth(s.serviceConnection))
 	s.mux.HandleFunc("PATCH /v1/services/{id}/access", s.auth(s.updateServiceAccess))
+	s.mux.HandleFunc("PATCH /v1/services/{id}/database-domain", s.auth(s.updateDatabaseDomain))
+	s.mux.HandleFunc("DELETE /v1/services/{id}/database-domain", s.auth(s.deleteDatabaseDomain))
 	s.mux.HandleFunc("GET /v1/services/{id}/logs", s.auth(s.serviceLogs))
 	s.mux.HandleFunc("/v1/services/{id}/preview-proxy", s.auth(s.servicePreviewProxy))
 	s.mux.HandleFunc("/v1/services/{id}/preview-proxy/{rest...}", s.auth(s.servicePreviewProxy))
@@ -503,7 +514,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /v1/shield/lockouts/{target}", s.requireRole("owner", s.deleteShieldLockout))
 	s.mux.HandleFunc("POST /v1/shield/ssh-failure", s.requireRole("owner", s.recordSSHFailure))
 	s.mux.HandleFunc("GET /v1/jobs", s.auth(s.listJobs))
+	s.mux.HandleFunc("GET /v1/jobs/config", s.requireRole("admin", s.getJobsConfig))
+	s.mux.HandleFunc("PUT /v1/jobs/config", s.requireRole("owner", s.putJobsConfig))
 	s.mux.HandleFunc("GET /v1/jobs/{id}", s.auth(s.getJob))
+	s.mux.HandleFunc("GET /v1/jobs/{id}/logs", s.auth(s.getJobLogs))
+	s.mux.HandleFunc("POST /v1/jobs/{id}/retry", s.auth(s.retryJob))
 	s.mux.HandleFunc("GET /v1/jobs/{id}/stream", s.auth(s.streamJob))
 	s.mux.HandleFunc("POST /v1/jobs/{id}/cancel", s.auth(s.cancelJob))
 	s.mux.HandleFunc("POST /v1/jobs/{id}/restore", s.auth(s.restoreJob))

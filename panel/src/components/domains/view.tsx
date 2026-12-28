@@ -19,6 +19,7 @@ import {
   isDomainFullyReady,
   isValidDomainInput,
 } from "@/components/domains/check";
+import { DatabaseDomainPanel } from "@/components/domains/database";
 import { PreviewPanel } from "@/components/domains/preview";
 import { RulesPanel } from "@/components/domains/rules";
 import { TlsDialog } from "@/components/domains/tls";
@@ -66,7 +67,7 @@ import {
 
 type Domain = components["schemas"]["DomainDTO"];
 
-export function DomainsView({ initialTab = "domains" }: { initialTab?: "domains" | "rules" | "preview" } = {}) {
+export function DomainsView({ initialTab = "domains" }: { initialTab?: "domains" | "database" | "rules" | "preview" } = {}) {
   const router = useRouter();
   const { href } = useOrgContext();
   const { data: services = [] } = useServices();
@@ -163,6 +164,7 @@ export function DomainsView({ initialTab = "domains" }: { initialTab?: "domains"
       >
         <TabsList>
           <TabsTrigger value="domains">Domains</TabsTrigger>
+          <TabsTrigger value="database">Database</TabsTrigger>
           <TabsTrigger value="rules">Rules</TabsTrigger>
           <TabsTrigger value="preview">Preview</TabsTrigger>
         </TabsList>
@@ -309,6 +311,14 @@ export function DomainsView({ initialTab = "domains" }: { initialTab?: "domains"
               </Table>
             </div>
           )}
+        </TabsContent>
+
+        <TabsContent value="database" className="pt-4">
+          <DatabaseDomainPanel
+            serverIpv4={serverIpv4}
+            serverIpv6={serverIpv6}
+            serverHostname={serverHostname}
+          />
         </TabsContent>
 
         <TabsContent value="rules" className="pt-4">

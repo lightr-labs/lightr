@@ -45,10 +45,11 @@ type CertPair struct {
 }
 
 type Options struct {
-	AdminListen      string
-	APIHostname      string
-	APIAddr          string
-	ACMEEmail        string
+	AdminListen        string
+	APIHostname        string
+	APIAddr            string
+	PanelAddr          string
+	ACMEEmail          string
 	AccessLog        string
 	HasRateLimit     bool
 	HasCloudflareDNS bool
@@ -105,11 +106,32 @@ func Compile(opts Options) (map[string]any, error) {
 	var dnsPolicies []map[string]any
 	if apiHost != "" {
 		subjects = append(subjects, apiHost)
-		routes = append(routes, map[string]any{
-			"match":    []map[string]any{{"host": []string{apiHost}}},
-			"handle":   []map[string]any{{"handler": "reverse_proxy", "upstreams": []map[string]any{{"dial": apiAddr}}}},
-			"terminal": true,
-		})
+		panelAddr := strings.TrimSpace(opts.PanelAddr)
+		if panelAddr != "" {
+			// Single-hostname appliance mode: /v1/*, /health, /healthz, and /__lightr/callback
+			// route to the Go engine; all panel UI paths route to the supervised Next.js standalone server.
+			routes = append(routes, map[string]any{
+				"match":    []map[string]any{{"host": []string{apiHost}, "path": []string{"/v1/*", "/health", "/healthz", "/__lightr/callback", "/__lightr_preview_cb"}}},
+				"handle":   []map[string]any{{"handler": "reverse_proxy", "upstreams": []map[string]any{{"dial": apiAddr}}}},
+				"terminal": true,
+			})
+			routes = append(routes, map[string]any{
+				"match":    []map[string]any{{"host": []string{apiHost}}},
+				"handle":   []map[string]any{{"handler": "reverse_proxy", "upstreams": []map[string]any{{"dial": panelAddr}}}},
+				"terminal": true,
+			})
+		} else {
+			routes = append(routes, map[string]any{
+				"match":    []map[string]any{{"host": []string{apiHost}, "path": []string{"/internal/*"}}},
+				"handle":   []map[string]any{{"handler": "static_response", "status_code": 404, "body": "Not Found"}},
+				"terminal": true,
+			})
+			routes = append(routes, map[string]any{
+				"match":    []map[string]any{{"host": []string{apiHost}}},
+				"handle":   []map[string]any{{"handler": "reverse_proxy", "upstreams": []map[string]any{{"dial": apiAddr}}}},
+				"terminal": true,
+			})
+		}
 	}
 
 	for _, dom := range domains {
@@ -256,23 +278,40 @@ func Compile(opts Options) (map[string]any, error) {
 			}
 		}
 		handlers = append(handlers, rp)
-		// Preview protection: route /__lightr/callback directly to backend API, and wrap
-		// all other paths with Caddy forward_auth enforcing logged-in-only access.
+		// Preview protection: strict no-index headers + /robots.txt disallow + callback routing
+		// + Caddy forward_auth enforcing logged-in owning-org access on every preview route.
 		if dom.Kind == "preview" {
-			authURL := opts.PreviewAuthURL
-			if authURL == "" {
-				authURL = "http://" + apiAddr + "/v1/preview/auth"
+			noIndexVal := "noindex, nofollow, noarchive, nosnippet"
+			noIndexHeader := map[string]any{
+				"handler":  "headers",
+				"response": map[string]any{"set": map[string][]string{"X-Robots-Tag": {noIndexVal}}},
 			}
-			cbRoute := map[string]any{
-				"match":    []map[string]any{{"host": []string{host}, "path": []string{"/__lightr/callback"}}},
-				"handle":   []map[string]any{{"handler": "reverse_proxy", "upstreams": []map[string]any{{"dial": apiAddr}}}},
+			robotsRoute := map[string]any{
+				"match": []map[string]any{{"host": []string{host}, "path": []string{"/robots.txt"}}},
+				"handle": []map[string]any{{
+					"handler":     "static_response",
+					"status_code": 200,
+					"headers": map[string][]string{
+						"Content-Type": {"text/plain; charset=utf-8"},
+						"X-Robots-Tag": {noIndexVal},
+					},
+					"body": "User-agent: *\nDisallow: /\n",
+				}},
 				"terminal": true,
 			}
-			routes = append(routes, cbRoute)
+			cbRoute := map[string]any{
+				"match": []map[string]any{{"host": []string{host}, "path": []string{"/__lightr_preview_cb", "/__lightr/callback"}}},
+				"handle": []map[string]any{
+					noIndexHeader,
+					{"handler": "reverse_proxy", "upstreams": []map[string]any{{"dial": apiAddr}}},
+				},
+				"terminal": true,
+			}
+			routes = append(routes, robotsRoute, cbRoute)
 			authHandler := map[string]any{
-				"handler": "reverse_proxy",
+				"handler":   "reverse_proxy",
 				"upstreams": []map[string]any{{"dial": apiAddr}},
-				"rewrite": map[string]any{"method": "GET", "uri": "/v1/preview/auth"},
+				"rewrite":   map[string]any{"method": "GET", "uri": "/internal/caddy/preview-auth"},
 				"headers": map[string]any{
 					"request": map[string]any{"set": map[string][]string{
 						"X-Forwarded-Method": {"{http.request.method}"},
@@ -288,8 +327,7 @@ func Compile(opts Options) (map[string]any, error) {
 					}},
 				}},
 			}
-			_ = authURL
-			handlers = append([]map[string]any{authHandler}, handlers...)
+			handlers = append([]map[string]any{noIndexHeader, authHandler}, handlers...)
 		}
 		routes = append(routes, map[string]any{
 			"match":    []map[string]any{{"host": []string{host}, "not": []map[string]any{{"path": []string{"/.well-known/acme-challenge/*"}}}}},

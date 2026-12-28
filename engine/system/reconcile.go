@@ -162,6 +162,11 @@ func (r *Reconciler) Once(ctx context.Context) {
 			}
 		}
 	}
+	if assigned, err := caddy.ReconcileAutoPreviewDomains(ctx, r.db); err != nil {
+		slog.Warn("auto preview domain reconcile warning", "err", err)
+	} else if assigned > 0 {
+		slog.Info("auto-assigned missing preview domains", "count", assigned)
+	}
 	if r.caddy != nil {
 		if err := r.caddy.SyncWithRetry(ctx, 4); err != nil {
 			slog.Warn("caddy sync after reconcile failed", "err", err)

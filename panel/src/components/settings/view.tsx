@@ -22,6 +22,7 @@ import { AuditView } from "@/components/audit/view";
 import { GitView } from "@/components/git/view";
 import { FadeIn } from "@/components/motion/motion";
 import { NotifyView } from "@/components/notify/view";
+import { ReleaseCard } from "@/components/settings/release";
 import { SecurityView } from "@/components/security/view";
 import { AvatarPicker, MediaAvatar } from "@/components/shared/avatar";
 import { StateBadge } from "@/components/shared/badge";
@@ -492,7 +493,7 @@ export function SettingsView({
                   Engine runtime
                 </CardTitle>
                 <CardDescription className="mt-1 font-mono text-xs">
-                  {engineStatus?.engineHost || "Configured via server environment"}
+                  {engineStatus?.engineHost || "Unified single-host appliance"}
                 </CardDescription>
               </div>
               <StateBadge
@@ -502,16 +503,16 @@ export function SettingsView({
             </CardHeader>
             <CardContent className="flex flex-col gap-2.5 py-4 text-xs">
               <div className="flex items-center justify-between">
-                <span className="text-muted-foreground">PANEL_URL</span>
-                <span className="font-mono">{engineStatus?.panelUrlSet ? "set" : "missing"}</span>
+                <span className="text-muted-foreground">Internal transport</span>
+                <span className="font-mono">
+                  {engineStatus?.internalSocket
+                    ? "Unix socket (/run/lightr/internal.sock)"
+                    : "Loopback HTTP (127.0.0.1:9090)"}
+                </span>
               </div>
               <div className="flex items-center justify-between">
-                <span className="text-muted-foreground">API_URL</span>
-                <span className="font-mono">{engineStatus?.apiUrlSet ? "set" : "missing"}</span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-muted-foreground">API_KEY</span>
-                <span className="font-mono">{engineStatus?.apiKeySet ? "set (server-only)" : "missing"}</span>
+                <span className="text-muted-foreground">Public API</span>
+                <span className="font-mono">/v1/* (scoped API keys)</span>
               </div>
               {engineStatus?.engineVersion && (
                 <div className="flex items-center justify-between">
@@ -529,20 +530,22 @@ export function SettingsView({
             {engineStatus?.state !== "connected" && (
               <CardFooter className="justify-end border-t py-3">
                 <Button size="sm" variant="outline" asChild>
-                  <Link href="/connect">Repair connection</Link>
+                  <Link href="/connect">Configure hostname</Link>
                 </Button>
               </CardFooter>
             )}
           </Card>
         </TabsContent>
 
-        {/* Security: Passkeys, 2FA, OAuth, Sessions, Scans */}
+        {/* Security: Passkeys, 2FA, OAuth, API Keys, Sessions, Scans */}
         <TabsContent value="security" className="pt-4">
           <SecurityView initialTab="providers" />
         </TabsContent>
 
-        {/* System: Maintenance + demoted optional License */}
+        {/* System: Release & updates + Maintenance + optional License */}
         <TabsContent value="system" className="flex w-full flex-col gap-4 pt-4">
+          <ReleaseCard />
+
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
             <SettingsLinkRow href={href("/storage")} icon={HardDriveIcon} title="Storage" meta="Images, volumes, prune" />
             <SettingsLinkRow href={href("/backups")} icon={CloudUploadIcon} title="Backups" meta="S3, local, retention" />

@@ -15,8 +15,12 @@ import (
 func (s *Server) listDomains(w http.ResponseWriter, r *http.Request) {
 	svcID := r.URL.Query().Get("service_id")
 	if svcID != "" {
-		if _, ok := s.requireServiceAccess(w, r, svcID, "viewer"); !ok {
+		sv, ok := s.requireServiceAccess(w, r, svcID, "viewer")
+		if !ok {
 			return
+		}
+		if sv.Kind == "app" {
+			_, _ = s.ensureAutoPreviewDomain(r.Context(), sv)
 		}
 	} else {
 		p, _ := currentPrincipal(r.Context())
