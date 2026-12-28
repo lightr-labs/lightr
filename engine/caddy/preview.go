@@ -47,3 +47,23 @@ func GeneratePreviewHost(serviceName, wildcardBase string) (string, error) {
 	}
 	return fmt.Sprintf("%s-%s.%s", slug, string(randPart), base), nil
 }
+
+// GenerateRandomPrefixPreviewHost builds a unique random-prefix preview subdomain under the
+// configured wildcard base domain: <6_random_alnum>-<sanitized_service_slug>.<wildcard_base>
+func GenerateRandomPrefixPreviewHost(serviceName, wildcardBase string) (string, error) {
+	base := normalizeWildcardBase(wildcardBase)
+	if base == "" {
+		return "", ErrNoWildcardPreview
+	}
+	slug := Slugify(serviceName)
+	randPart := make([]byte, 6)
+	maxIdx := big.NewInt(int64(len(previewAlphabet)))
+	for i := range randPart {
+		n, err := rand.Int(rand.Reader, maxIdx)
+		if err != nil {
+			return "", err
+		}
+		randPart[i] = previewAlphabet[n.Int64()]
+	}
+	return fmt.Sprintf("%s-%s.%s", string(randPart), slug, base), nil
+}

@@ -39,6 +39,7 @@ import (
 	"engine/migrate"
 	"engine/monitor"
 	"engine/notify"
+	"engine/router"
 	"engine/shield"
 	"engine/system"
 )
@@ -631,6 +632,9 @@ func (c *ServeCmd) Run() error {
 		})
 	}
 	cad := caddy.NewClient(cfg, db, cipher)
+	l4Router := router.New(db, cipher, cfg.DataDir)
+	l4Router.SetDocker(dkr)
+	defer l4Router.Close()
 	sb, err := files.NewSandbox(cfg.MountsDir(), cfg.VolumesDir())
 	if err != nil {
 		return err
@@ -670,7 +674,7 @@ func (c *ServeCmd) Run() error {
 
 	srv := api.NewServer(api.Deps{
 		Version: Version, Config: cfg, DB: db, Cipher: cipher, Runner: runner, Queue: q,
-		Docker: dkr, Caddy: cad, DNS: ver, Cron: cr, Notify: notif, Email: mailer, Files: sb,
+		Docker: dkr, Caddy: cad, Router: l4Router, DNS: ver, Cron: cr, Notify: notif, Email: mailer, Files: sb,
 		Metrics: col, Monitor: mon, Janitor: jan, BuildSem: sem, Cluster: cpx, ConfigPath: c.Config,
 	})
 	if n, rErr := q.Recover(ctx); rErr != nil {
@@ -705,6 +709,12 @@ func (c *ServeCmd) Run() error {
 			rec.Start(ctx)
 		}
 	}
+	go func() {
+		time.Sleep(1 * time.Second)
+		if err := l4Router.Reconcile(ctx); err != nil {
+			slog.Warn("l4 database router initial reconcile warning", "err", err)
+		}
+	}()
 
 	select {
 	case <-ctx.Done():

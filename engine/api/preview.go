@@ -18,6 +18,7 @@ import (
 	"engine/core"
 	"engine/crypto"
 	"engine/dns"
+	"engine/docker"
 )
 
 const (
@@ -309,10 +310,23 @@ func (s *Server) isAllowedPreviewHost(ctx context.Context, rawHost string) bool 
 		return false
 	}
 	dom, err := s.d.DB.GetDomainByHostname(ctx, host)
-	if err != nil || dom.Kind != "preview" {
+	if err != nil {
 		return false
 	}
-	if _, err := s.d.DB.GetService(ctx, dom.ServiceID); err != nil {
+	sv, err := s.d.DB.GetService(ctx, dom.ServiceID)
+	if err != nil {
+		return false
+	}
+	// Approve custom domains attached to externally exposed databases so Caddy On-Demand TLS
+	// issues trusted certificates consumed by the built-in L4 SNI database router.
+	if sv.Kind == "database" {
+		var dsp core.DBSpec
+		if json.Unmarshal([]byte(sv.SpecJSON), &dsp) == nil && dsp.ExposeExternal {
+			return true
+		}
+		return false
+	}
+	if dom.Kind != "preview" {
 		return false
 	}
 	if base, _, _ := s.previewConfig(ctx); base != "" {
@@ -379,6 +393,11 @@ func (s *Server) servicePreviewProxy(w http.ResponseWriter, r *http.Request) {
 	if s.forwardIfRemote(w, r, sv) {
 		return
 	}
+	if s.d.Docker != nil && sv.ContainerID != "" && sv.OrgID != "" {
+		if cip, _, bErr := s.d.Docker.BridgeIP(r.Context(), sv.ContainerID, docker.OrgNetwork(sv.OrgID)); bErr == nil && cip != "" && cip != sv.ContainerIP {
+			sv.ContainerIP = cip
+		}
+	}
 	dials := caddy.ResolveServiceUpstreams(*sv, core.Domain{Port: sv.Port})
 	if len(dials) == 0 {
 		writeErr(w, http.StatusServiceUnavailable, "no active container upstream")
@@ -423,8 +442,18 @@ func (s *Server) servicePreviewProxy(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		if loc := resp.Header.Get("Location"); strings.HasPrefix(loc, "/") && !strings.HasPrefix(loc, "//") && !strings.HasPrefix(loc, panelPrefix) {
-			resp.Header.Set("Location", panelPrefix+loc)
+		if loc := resp.Header.Get("Location"); loc != "" {
+			if strings.HasPrefix(loc, "/") && !strings.HasPrefix(loc, "//") && !strings.HasPrefix(loc, panelPrefix) {
+				resp.Header.Set("Location", panelPrefix+loc)
+			} else if strings.HasPrefix(loc, "http://"+target.Host) || strings.HasPrefix(loc, "https://"+target.Host) {
+				if lu, err := url.Parse(loc); err == nil {
+					rel := lu.RequestURI()
+					if !strings.HasPrefix(rel, "/") {
+						rel = "/" + rel
+					}
+					resp.Header.Set("Location", panelPrefix+rel)
+				}
+			}
 		}
 		resp.Header.Set("Cache-Control", "no-store")
 		return nil

@@ -937,6 +937,8 @@ export function useUpdateServiceAccess() {
     onSuccess: (_, vars) => {
       void qc.invalidateQueries({ queryKey: ["service", vars.id] });
       void qc.invalidateQueries({ queryKey: ["service-connection", vars.id] });
+      void qc.invalidateQueries({ queryKey: ["domains", vars.id] });
+      void qc.invalidateQueries({ queryKey: ["domains-meta", vars.id] });
     },
   });
 }

@@ -427,6 +427,24 @@ func DBConnURL(engine, user, password, internalCode string, port int, dbName str
 	return DBConnURLTLS(engine, user, password, internalCode, port, dbName, false)
 }
 
+// DBExternalPort returns the standard default external port routed by the built-in L4 router.
+func DBExternalPort(engine string) int {
+	switch strings.ToLower(strings.TrimSpace(engine)) {
+	case "postgres", "pgvector":
+		return 5432
+	case "mysql", "mariadb":
+		return 3306
+	case "redis", "valkey":
+		return 6379
+	case "mongo":
+		return 27017
+	case "clickhouse":
+		return 9440
+	default:
+		return 0
+	}
+}
+
 // DBConnURLTLS builds a native database connection string with URL-encoded credentials.
 // TLS query params / schemes are appended only when tlsEnabled is true (never forced on internal URIs).
 func DBConnURLTLS(engine, user, password, internalCode string, port int, dbName string, tlsEnabled bool) string {
@@ -485,7 +503,11 @@ func DBConnURLTLS(engine, user, password, internalCode string, port int, dbName 
 		if port <= 0 {
 			port = 9000
 		}
-		return fmt.Sprintf("clickhouse://%s%s:%d/%s", userinfo(user, password), host, port, encPath)
+		q := ""
+		if tlsEnabled {
+			q = "?secure=true"
+		}
+		return fmt.Sprintf("clickhouse://%s%s:%d/%s%s", userinfo(user, password), host, port, encPath, q)
 	default:
 		return fmt.Sprintf("%s:%d", host, port)
 	}
@@ -512,7 +534,10 @@ func DBHTTPURL(user, password, host string, port int, dbName string, tlsEnabled 
 			ui = url.UserPassword(user, password).String() + "@"
 		}
 	}
-	return fmt.Sprintf("%s://%s%s:%d/%s", scheme, ui, h, port, url.PathEscape(dbName))
+	if port > 0 && !(tlsEnabled && port == 443) && !(!tlsEnabled && port == 80) {
+		return fmt.Sprintf("%s://%s%s:%d/%s", scheme, ui, h, port, url.PathEscape(dbName))
+	}
+	return fmt.Sprintf("%s://%s%s/%s", scheme, ui, h, url.PathEscape(dbName))
 }
 
 // DBConnectionStrings holds deterministic internal and external (domain + IP) URIs.
@@ -529,49 +554,42 @@ type DBConnectionStrings struct {
 }
 
 // BuildDBConnections computes internal (private org network, never forcing TLS) and
-// external (custom domain when attached + public IP fallback) URIs for all 8 engines.
-// TLS query params / schemes are appended strictly when tlsEnabled is true.
-func BuildDBConnections(engine, user, password, internalHost string, internalPort int, dbName string, tlsEnabled, exposeExternal bool, externalPort int, customDomain, publicIP string) DBConnectionStrings {
+// external (domain-only on standard default ports — zero raw IP URLs, zero :20000 port pool)
+// URIs for all 8 engines.
+func BuildDBConnections(engine, user, password, internalHost string, internalPort int, dbName string, tlsEnabled, exposeExternal bool, _ int, customDomain, _ string) DBConnectionStrings {
 	eng := strings.ToLower(strings.TrimSpace(engine))
 	// Internal private Docker network URIs never force TLS query parameters or schemes.
 	intURL := DBConnURLTLS(eng, user, password, internalHost, internalPort, dbName, false)
 	if eng == "clickhouse" {
 		intURL = DBConnURLTLS(eng, user, password, internalHost, 9000, dbName, false)
 	}
-	extDomain := strings.TrimSpace(customDomain)
+	extDomain := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(customDomain)), ".")
 	if net.ParseIP(extDomain) != nil {
 		extDomain = ""
 	}
-	extIP := strings.TrimSpace(publicIP)
 	out := DBConnectionStrings{
 		InternalURL:    intURL,
+		ExternalHost:   extDomain,
 		ExternalDomain: extDomain,
-		ExternalIP:     extIP,
-	}
-	if extDomain != "" {
-		out.ExternalHost = extDomain
-	} else {
-		out.ExternalHost = extIP
 	}
 	if eng == "clickhouse" {
 		out.InternalHTTPURL = DBHTTPURL(user, password, internalHost, 8123, dbName, false)
 	}
-	if exposeExternal && externalPort > 0 {
-		if extIP != "" {
-			out.ExternalIPURL = DBConnURLTLS(eng, user, password, extIP, externalPort, dbName, tlsEnabled)
-		}
-		if extDomain != "" {
-			out.ExternalDomainURL = DBConnURLTLS(eng, user, password, extDomain, externalPort, dbName, tlsEnabled)
-			out.ExternalURL = out.ExternalDomainURL
+	if exposeExternal && extDomain != "" {
+		defPort := DBExternalPort(eng)
+		switch eng {
+		case "postgres", "pgvector":
+			// L4 router accepts both TLS SNI (SSLRequest / PG17 direct TLS) and plaintext StartupMessage.
+			out.ExternalDomainURL = DBConnURLTLS(eng, user, password, extDomain, defPort, dbName, tlsEnabled)
+		case "mysql", "mariadb":
+			out.ExternalDomainURL = DBConnURLTLS(eng, user, password, extDomain, defPort, dbName, false)
+		case "redis", "valkey", "mongo", "clickhouse":
+			out.ExternalDomainURL = DBConnURLTLS(eng, user, password, extDomain, defPort, dbName, true)
 			if eng == "clickhouse" {
-				out.ExternalHTTPURL = DBHTTPURL(user, password, extDomain, externalPort, dbName, tlsEnabled)
-			}
-		} else if out.ExternalIPURL != "" {
-			out.ExternalURL = out.ExternalIPURL
-			if eng == "clickhouse" {
-				out.ExternalHTTPURL = DBHTTPURL(user, password, extIP, externalPort, dbName, tlsEnabled)
+				out.ExternalHTTPURL = DBHTTPURL(user, password, extDomain, 443, dbName, true)
 			}
 		}
+		out.ExternalURL = out.ExternalDomainURL
 	}
 	return out
 }

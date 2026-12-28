@@ -20,8 +20,9 @@ func OrgNetwork(orgID string) string {
 	return "lightr_net_" + orgID
 }
 
-// ServiceExtraNetworks enforces strict network isolation: HTTP workloads join lightr-edge,
-// while databases remain strictly isolated inside their project bridge network.
+// ServiceExtraNetworks enforces strict zero-shared-DB-network isolation: HTTP workloads join
+// lightr-edge, while databases remain strictly isolated inside their organization's private
+// bridge network (lightr_net_<org_id>) and never join lightr-edge or any shared DB network.
 func ServiceExtraNetworks(kind string, requested []string) []string {
 	out := make([]string, 0, len(requested)+1)
 	seen := map[string]bool{}
@@ -30,7 +31,7 @@ func ServiceExtraNetworks(kind string, requested []string) []string {
 		if t == "" || seen[t] {
 			continue
 		}
-		if kind == "database" && t == EdgeNetwork {
+		if kind == "database" && (t == EdgeNetwork || t == "lightr-db-edge" || strings.HasSuffix(t, "-db-edge")) {
 			continue
 		}
 		seen[t] = true

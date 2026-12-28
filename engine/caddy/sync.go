@@ -100,6 +100,8 @@ func (c *Client) Compile(ctx context.Context) (map[string]any, error) {
 	upstreams := make(map[string]string)
 	multi := make(map[string][]string)
 	proxies := make(map[string]*core.ProxySpec)
+	var httpDomains []core.Domain
+	var extraOnDemand []string
 	if svcs, err := c.db.ListServices(ctx, "", ""); err == nil {
 		svcMap := make(map[string]core.Service, len(svcs))
 		for _, s := range svcs {
@@ -110,6 +112,24 @@ func (c *Client) Compile(ctx context.Context) (map[string]any, error) {
 			if !ok {
 				continue
 			}
+			if s.Kind == "database" {
+				var dsp core.DBSpec
+				if json.Unmarshal([]byte(s.SpecJSON), &dsp) != nil || !dsp.ExposeExternal {
+					continue
+				}
+				// ClickHouse HTTP endpoint (8123) is served over Caddy :443; all other DB protocols
+				// terminate TLS on the built-in L4 SNI router using Caddy-issued certificates.
+				if strings.EqualFold(s.Engine, "clickhouse") && s.ContainerIP != "" {
+					httpDomains = append(httpDomains, d)
+					dial := fmt.Sprintf("%s:8123", s.ContainerIP)
+					multi[d.ID] = []string{dial}
+					upstreams[d.ID] = dial
+				} else if d.TLSMode != "custom" && d.TLSMode != "dns01" {
+					extraOnDemand = append(extraOnDemand, d.Hostname)
+				}
+				continue
+			}
+			httpDomains = append(httpDomains, d)
 			if s.Kind == "app" {
 				var sp core.AppSpec
 				if json.Unmarshal([]byte(s.SpecJSON), &sp) == nil && sp.Proxy != nil {
@@ -121,6 +141,8 @@ func (c *Client) Compile(ctx context.Context) (map[string]any, error) {
 				upstreams[d.ID] = dials[0]
 			}
 		}
+	} else {
+		httpDomains = domains
 	}
 	allRules, err := c.db.ListRules(ctx, "")
 	if err != nil {
@@ -243,9 +265,10 @@ func (c *Client) Compile(ctx context.Context) (map[string]any, error) {
 		TrustedProxies:   extraProxies,
 		PreviewAskURL:    LoopbackAskURL(c.cfg.APIAddr, "/internal/caddy/ask"),
 		PreviewAuthURL:   "http://" + c.cfg.APIAddr + "/v1/preview/auth",
-		PreviewWildcard:  previewBase,
-		PreviewDNSToken:  previewDNSTok,
-		Domains:          domains,
+		PreviewWildcard:    previewBase,
+		PreviewDNSToken:    previewDNSTok,
+		ExtraOnDemandHosts: extraOnDemand,
+		Domains:            httpDomains,
 		Upstreams:        upstreams,
 		Multi:            multi,
 		Proxies:          proxies,
